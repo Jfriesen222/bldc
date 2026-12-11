@@ -21,6 +21,7 @@
 #include "ema.h"
 #include "utils_math.h"
 #include "utils_sys.h"
+#include "conf_general.h"
 #include "hw.h"
 #include <math.h>
 
@@ -348,7 +349,7 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	return angle;
 }
 
-void foc_run_fw(motor_all_state_t *motor, float dt) {
+FOC_ICODERAM void foc_run_fw(motor_all_state_t *motor, float dt) {
 	if (!motor->p_fw_enabled) {
 		return;
 	}
@@ -402,7 +403,7 @@ void foc_run_fw(motor_all_state_t *motor, float dt) {
 	}
 }
 
-void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt) {
+FOC_ICODERAM void foc_hfi_adjust_angle(float ang_err, motor_all_state_t *motor, float dt) {
 	mc_configuration *conf = motor->m_conf;
 	utils_truncate_number_abs(&ang_err, conf->foc_hfi_max_err);
 
