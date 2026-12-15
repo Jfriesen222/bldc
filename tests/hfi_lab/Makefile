@@ -36,7 +36,7 @@ low:
 compact:
 	$(MAKE) BUILD=$(BUILD)/compact COMPACT=1 check demo
 
-check: both settings adapter normal
+check: both settings adapter normal geared
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
@@ -48,6 +48,11 @@ settings: | $(BUILD)
 	$(BUILD)/stock_conf $(BUILD)/test.eeprom
 	$(BUILD)/paired_conf $(BUILD)/test.eeprom
 	$(BUILD)/stock_conf $(BUILD)/test.eeprom
+
+.PHONY: geared
+geared: $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) geared.c $^ $(LDLIBS) -o $(BUILD)/geared
+	gzip -dc data/geared.txt.gz | $(BUILD)/geared
 
 # Substitute host peripherals, retaining the complete adapter body.
 BOARD_PLANT := $(addprefix $(BUILD)/,plant.o delta.o hysteresis.o inverter.o relaxation.o cases.o)

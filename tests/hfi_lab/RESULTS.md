@@ -1,6 +1,6 @@
 # Low-speed HFI results
 
-**The paired comparison is simulated.** A 60 MK3 also drove one unloaded 6374 with a separate test fixture at 30 kHz. The physical tests checked polarity, tracking and repeatability against coarse Hall transitions. There was no precision shaft encoder, applied load or physical dual-motor test.
+**The paired comparison is simulated.** On a 60 MK3 at 30 kHz, a 6374 provided coarse Hall transitions for a repeatability check. A second geared inrunner exercised automatic commissioning and normal current commands with no independent position feedback. Neither had a precision encoder, dynamometer or physical dual-motor controller.
 
 ## Main paired test
 
@@ -75,3 +75,21 @@ The [stock sweep results](evidence/hall.csv) are separate from all estimator inp
 
 * On a direct change between +40 and −40 A, 589 of 2,592 runs slipped with 06. The revision had no slips, missed reversals or repeated handoffs. Peak simulated current fell from 89.20 to 44.32 A. The worst angle error still reached 44.94° in the perturbed set. The test varies load, inertia, direction, initial angle and speed. The perturbed half also varies resistance, inductance, PM flux and current measurement.
 * For a restart against the previous direction, 203 of 3,600 cases slipped with 06. The revision had no slips and initiated no stationary scans at or above 360 electrical rad/s. Off intervals spanned 0.2–50 ms and imposed coasting speeds reached 3,000 electrical rad/s. The largest revised peak during pickup was 41.84 A. Imposed speed isolates pickup from acceleration and braking dynamics.
+
+## Geared inrunner on the MK3
+
+The controller held 38.52 mΩ, 10.07 µH, a 0.37 µH gap and 3.585 mWb. Tests used a battery near 24 V, the phase shunts, V0 control and a 31 A reference. The gearbox remained attached. Hall code 7 gave no position reference. All angles and speeds below are electrical estimates from the controller.
+
+[Selected command replies](evidence/geared.csv) separate three failure mechanisms. Op 1 means calibration, op 2 means a stationary scan. The profile in a scan reply is the stored setting. A rejected reply can leave the angle and quality fields at zero.
+
+1. **Peak current.** Build 06 stopped a stationary scan after 29 ms with result 10, at 33.142 A sampled peak against a 28.04 A limit. Before and after connector work, a 7 A resistance measurement gave 48.535 and 42.989 mΩ. A separate 13% duty measurement gave 6.61 and 6.17 µH. Current, rotor position, contacts, temperature and pulse width all affect those measurements. They are consistent with a stronger short-pulse response than the saved inductance predicts. The revised pilot reduces pulse voltage without raising the cutoff.
+2. **Motion.** After correcting the scan, three diagnostic calibrations stopped with result 3. The first move changed the estimated angle by 1.4–2.5°, below the 8° requirement. Increasing the field alone to roughly 10 A was insufficient. At about 11.7 A with a wider target angle the first move shifted the estimate 33–35° and two trials succeeded. This is consistent with breakaway torque. Gear friction and cogging were not isolated.
+3. **Polarity.** At one position near −126°, build 08a accepted one of five scans. The line was clear, while the reciprocal pole terms were weak. With the bounded extension, 08b accepted all nine attempts in that region. This was a development position, not a blind holdout. Calibration then selected Axis with normal polarity three times in 6.77–8.39 s. Peaks were 24.36–25.21 A. The small A coefficient varied between 0.00223 and 0.00679, B stayed zero. Saving the last result and rebooting preserved the profile, other motor settings apart from sensor offsets, and application settings.
+
+[Replay](geared.c) reads [four recordings](data/geared.txt.gz) in two pairs. Rows contain pair number, trigger index, three calibrated phase currents in A, bus V and three timer compares out of 5,600. Each pair joins a two-sweep capture to two sweeps recorded separately at a 45° grid offset at the same resting position. This tests the actual estimator on measured inputs. It does not measure the probability of a correct start. The four-sweep outputs were −126.42° and −126.24°. Separate deterministic tests reject a line with no pole, contradictory resolved votes, a shifted line and a quadratic common-mode artifact.
+
+### Normal current commands
+
+[Ten reversals](evidence/geared_reversals.csv) used 08b and the saved profile. Seven switched directly from the listed q command to its negative. Three sent zero first for 11–12 ms and recorded 10–11 consecutive zero-current samples. The configured handover was 3,000 ERPM. The two direct 16 A runs peaked at −3,084 and +3,026 ERPM. In the two corresponding coasting runs the speed at pickup was −3,056 and +2,978 ERPM. All ten reached opposite estimated rotation with no reported fault. The largest sampled current vector was 18.06 A. Sampling at roughly 1 ms over USB can miss fast peaks.
+
+The table records host elapsed time. Mean reported q current excludes the first 7 ms after engagement and after reversal, and the last 7 ms before releasing or reversing the first command. The 90% column measures time from the opposite command until the first USB sample past 90% in that direction. No internal branch flag or independent shaft sensor was logged. These observations cannot exclude a short phase error or quantify torque ripple.
