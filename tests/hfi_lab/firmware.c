@@ -14,9 +14,13 @@ _Static_assert(sizeof(1.0) == sizeof(float), "Firmware requires single-precision
 #define CURRENT_FILTER_OFF() ((void)0)
 #define TIMER_UPDATE_DUTY_M1(a, b, c) (((controller_t *)motor)->write = (pwm_t){a, b, c})
 #define TIMER_UPDATE_DUTY_M2(a, b, c) TIMER_UPDATE_DUTY_M1(a, b, c)
-#define ADC_V_L1_VOLTS 0
-#define ADC_V_L2_VOLTS 0
-#define ADC_V_L3_VOLTS 0
+static float phase_voltage[3];
+#define ADC_V_L1_VOLTS (phase_voltage[0] * .5f)
+#define ADC_V_L2_VOLTS (phase_voltage[1] * .5f)
+#define ADC_V_L3_VOLTS (phase_voltage[2] * .5f)
+#ifdef HFI_SAT_FOC
+#define foc_correct_hall(...) (abort(), 0.f)
+#endif
 #define ADC_VOLTS_PH_FACTOR 1
 #define VIN_R1 1
 #define VIN_R2 1
@@ -142,6 +146,7 @@ static void speed_update(motor_all_state_t *m, float angle) {
 	utils_truncate_number_abs(&delta, M_PI / 3.0);
 	foc_pll_run(angle, m->p_dt, &m->m_pll_phase, &m->m_pll_speed, m->m_conf);
 	ema_step(&m->m_speed_est_fast, delta * m->p_fs, m->p_alpha_speed_fast);
+	ema_step(&m->m_speed_est_faster, delta * m->p_fs, m->p_alpha_speed_faster);
 	utils_truncate_number_abs(&m->m_pll_speed, fabsf(m->m_speed_est_fast) * 3.0);
 	m->m_phase_before_speed_est = angle;
 }

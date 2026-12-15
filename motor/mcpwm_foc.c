@@ -3473,7 +3473,16 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	FOC_PROFILE_LINE_FINE();
 
-	if (motor_now->m_state == MC_STATE_RUNNING) {
+	bool running = motor_now->m_state == MC_STATE_RUNNING;
+#ifdef HFI_SAT_FOC
+	bool use_sat = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			!motor_now->m_phase_override && motor_now->m_control_mode < CONTROL_MODE_HANDBRAKE;
+	// Finish measuring the direction of rotation before re-enabling PWM.
+	if (use_sat && motor_now->m_pwm_mode == FOC_PWM_DISABLED && m_sat.coast_time < HFI_COAST_TIME) {
+		running = false;
+	}
+#endif
+	if (running) {
 		if (full_clarke) {
 			// Full Clarke Transform
 			state_now->i_alpha = (2.0 / 3.0) * ia - (1.0 / 3.0) * ib - (1.0 / 3.0) * ic;
@@ -3560,8 +3569,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		// Set motor phase
 		{
 #ifdef HFI_SAT_FOC
-			if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT && !motor_now->m_phase_override &&
-					control_mode < CONTROL_MODE_HANDBRAKE) {
+			if (use_sat) {
 				if (!hfi_foc_sample(&m_sat, motor_now, hfi_abc, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f)) {
 					mcpwm_foc_stop_pwm(false);
 					mc_interface_mc_timer_isr(false, dt);
@@ -5213,6 +5221,12 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 
 	// Track back emf
 	update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus, false);
+#ifdef HFI_SAT_FOC
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+		hfi_foc_coast(&m_sat, motor_now);
+		state_now->iq_target = 0.f;
+	}
+#endif
 
 	// Run observer
 	foc_observer_update(state_now->v_alpha, state_now->v_beta,
@@ -5678,7 +5692,7 @@ static float sensor_mode_other(motor_all_state_t *motor_now, const mc_configurat
 
 static void stop_pwm_hw(motor_all_state_t *motor) {
 #ifdef HFI_SAT_FOC
-	hfi_foc_reset(&m_sat);
+	hfi_foc_stop(&m_sat, motor);
 #endif
 	motor->m_id_set = 0.0;
 	motor->m_iq_set = 0.0;

@@ -85,7 +85,7 @@ bool hfi_lab_config_ok(const mc_configuration *c) {
 	return c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT || (supported(c) && has_profile(c));
 }
 
-static void reply_status(hfi_reply_t reply, unsigned op, unsigned state, unsigned code,
+static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, unsigned state, unsigned code,
 		const hfi_cal_t *found) {
 	if (!reply) {
 		return;
@@ -134,7 +134,7 @@ static void reserve(unsigned op) {
 	timeout_reset();
 }
 
-bool hfi_lab_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool busy) {
+__attribute__((cold)) bool hfi_lab_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool busy) {
 	if (len != 5 || memcmp(data, "HFI\1", 4) || data[4] > LAB_STOP) {
 		return false;
 	}
@@ -458,7 +458,7 @@ static unsigned guard(void) {
 
 // Runs on the existing blocking command thread. The ADC owns all drive
 // state between the two barriers, including the final PWM shutdown.
-static bool execute(hfi_fixture_t *fixture, hfi_step_t step, void *pattern) {
+static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t step, void *pattern) {
 	drive_t *d = fixture->context;
 	motor_all_state_t *m = d->motor;
 	d->ticks = d->start = 0;
@@ -519,7 +519,7 @@ static bool execute(hfi_fixture_t *fixture, hfi_step_t step, void *pattern) {
 	return !d->error;
 }
 
-static unsigned prepare(drive_t *d) {
+static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	const volatile mc_configuration *c = mc_interface_get_configuration();
 	if (!supported(c) || timeout_get_timeout_msec() < 800 || timeout_get_timeout_msec() > 1500 ||
 			timeout_get_brake_current() != 0.f) {
@@ -565,7 +565,7 @@ static unsigned prepare(drive_t *d) {
 	return HFI_CAL_OK;
 }
 
-void hfi_lab_execute(hfi_reply_t reply) {
+__attribute__((cold)) void hfi_lab_execute(hfi_reply_t reply) {
 	unsigned op = operation;
 	if (!op) {
 		return;

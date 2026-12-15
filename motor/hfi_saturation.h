@@ -16,6 +16,11 @@
 #define HFI_SAT_EXTENDED 1
 #endif
 
+// Electrical rad/s. Limit the delay of the speed filter to one
+// electrical radian at the top of the tracker's operating range.
+#define HFI_SAT_MAX_SPEED 400.f
+#define HFI_SAT_SPEED_TAU (1.f / HFI_SAT_MAX_SPEED)
+
 // Rotate at this fraction of the configured phase-current limit when
 // identifying the axis under load. The single-harmonic tracker retains
 // this operating point because its saliency at zero bias can vanish.
@@ -127,7 +132,7 @@ typedef struct {
 	// types. Calibration clears the carrier whenever it changes probe.
 	union {
 		struct {
-			float half_inv_current, dead_ratio, min_run, load_shape;
+			float half_inv_current, dead_ratio, min_run, load_shape, mean_error;
 		};
 		struct {
 			hfi_vec_t edge, lag0, div[2], mix;

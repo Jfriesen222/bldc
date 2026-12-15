@@ -28,6 +28,7 @@ The first target builds phase and three-low-side shunt variants. It checks physi
 | `battery` and `laptop` | Replay each 6374 idle capture at the recorded sampling rate, 160 pairs per layout per recording. |
 | `distortion` | Compare pole scans with commissioning on non-magnetic controls and a weak PM motor under shunt nonlinearity. |
 | `report` | Summarize the completed matrix, followup, drift, battery and laptop campaigns in `native.csv`. |
+| `reversals` | Run 2,592 direct current reversals and 3,600 restarts after coasting through the switched FOC model. |
 | `normal`, `adapter`, `settings` | Exercise the FOC handover, MK3 fixture and stock–experimental–stock EEPROM round trip separately. |
 | `field`, `fit`, `noise` | Run just the field replay, AC coefficient fit or noise analysis. |
 
@@ -45,6 +46,6 @@ make fw_60_mk3 BUILD_DIR="$PWD/build/hfi_mk3" app_custom_mkfile=motor/hfi_lab.mk
 
 This experimental build pairs with the matching desktop VESC Tool. The **HFI Saturation** entry in **Motor Settings → FOC → General → Sensor Mode** runs the new estimator with ordinary FOC commands. The numbered HFI modes are the stock methods. The HFI tab also has separate, short bench operations. They use their own test drive, independent of a normal throttle command.
 
-On the 06 build, start with the motor's own measured parameters, 30 kHz zero-vector frequency and V0 control. If the saved mode is Hall or another sensor, write Sensorless first. With the rotor free to turn, **FOC → HFI → Calibrate** energizes the motor, identifies a profile and selects HFI Saturation in the editor. Write the motor configuration to keep it. An empty profile cannot enable the mode. Recalibrate after swapping motors or changing the normalization current. The two optional controls are tracker gain and carrier scale. The saved profile includes its reference current, sign, response type and at most two measured coefficients.
+On the MK3 test build, start with the motor's own measured parameters, 30 kHz zero-vector frequency and V0 control. If the saved mode is Hall or another sensor, write Sensorless first. With the rotor free to turn, **FOC → HFI → Calibrate** energizes the motor, identifies a profile and selects HFI Saturation in the editor. Write the motor configuration to keep it. An empty profile cannot enable the mode. Recalibrate after swapping motors or changing the normalization current. The two optional controls are tracker gain and carrier scale. The saved profile includes its reference current, sign, response type and at most two measured coefficients.
 
 The bench adapter in [hfi_lab.c](../../motor/hfi_lab.c) is specific to the test rig. It checks the controller state, motor parameters, PI gains, application timeout, voltage, temperature and current limits. It uses a test current scale of at most 31 A and limits the two test moves to 5 A of requested q current. Those restrictions do **not** cap normal motor commands. The physical evidence below comes from a free shaft. No load rating or road qualification follows from it.

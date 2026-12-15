@@ -32,6 +32,7 @@ static void setup(float angle, int rate, int observer) {
 	c->foc_sl_erpm_hfi = 3000;
 	c->foc_observer_type = observer;
 	c->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
+	foc_precalc_values(&d.motor);
 	d.motor.m_gamma_now = 4.f * MCCONF_FOC_OBSERVER_GAIN * MCCONF_FOC_OBSERVER_GAIN_SLOW;
 	d.motor.m_pwm_mode = FOC_PWM_ENABLED;
 	hfi_foc_reset(&m_sat);
@@ -158,6 +159,250 @@ static void free_shaft(int rate, int direction) {
 	assert(changes == 3 && forward > 350 && direction * plant.x.speed < -350 && worst < 35);
 }
 
+// A high-current command can accelerate the free rotor all the way
+// through the observer handover in a few milliseconds. Exercise both
+// directions and catch repeated transitions near the hysteresis band.
+static void pulses(int rate, bool free_rotor) {
+	const float coupling[] = {.055321831f, .0416261f};
+	double worst = 0, peak = 0, rms = 0;
+	int trials = 0;
+	for (unsigned j = 0; j < sizeof(coupling) / sizeof(*coupling); j++) {
+		for (int k = 0; k < 24; k++) {
+			setup(.119f + (k / 2) * (float)(M_PI / 6.), rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+			d.conf.foc_hfi_sat_a = coupling[j];
+			plant.driven = !free_rotor;
+			int dir = (k & 1) ? 1 : -1;
+			int start = 0, changes = 0, count = 0;
+			double sum = 0, speed = 0, reverse = 0, iq = 0;
+			for (int n = 0; n < rate * 12 / 100; n++) {
+				bool before = m_sat.observer;
+				int ms = start ? (n - start) * 1000 / rate : 0;
+				float amps = ms < 21 ? 40 : ms < 25 ? 0 : ms < 67 ? -40 : ms < 71 ? 0 : ms < 92 ? 40 : 0;
+				assert(tick(n & 1, dir * amps));
+				if (!start && m_sat.locked) start = n;
+				changes += before != m_sat.observer;
+				if (!start || (n & 1)) continue;
+				double e = error();
+				sum += e * e;
+				count++;
+				worst = fmax(worst, fabs(e));
+				speed = fmax(speed, dir * plant.x.speed);
+				reverse = fmin(reverse, dir * plant.x.speed);
+				if (ms >= 5 && ms < 19) iq += dir * plant.at.iq;
+			}
+			assert(start && start < rate / 40 && count && !plant.outside && !plant.inv.early);
+			assert(changes == (free_rotor ? 4 : 0) && iq / (.007 * rate) > 35.);
+			assert(!free_rotor || (speed > 400. && reverse < -400.));
+			peak = fmax(peak, plant.max_current);
+			rms += sqrt(sum / count);
+			trials++;
+		}
+	}
+	printf("%dHz 40A %s %d cases mean RMS %.2f worst %.2f peak %.2f A\n",
+			rate, free_rotor ? "free" : "held", trials, rms / trials, worst, peak);
+	fflush(stdout);
+	assert(peak < 50. && worst < (free_rotor ? 25. : 5.));
+}
+
+
+// Exercise the response to an immediate current reversal. Only the
+// simulated test operator sees speed, to decide when to reverse the
+// request. The PI, observer and HFI receive just the two current steps.
+static void motor_6374(double theta, int rate, int model, bool stress, int seed) {
+	setup(theta, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	// Window dependence of the free-shaft fit, in A s² per radian.
+	const double inertia[] = {.000400, .001047, .001518};
+	double kt = 1.5 * plant.m.pairs * plant.m.pm;
+	plant.m.inertia = kt * plant.m.pairs * inertia[model];
+	plant.friction = 0.;
+	plant.coulomb = kt * 2.235127;
+	// Approximate the 1 ms settings calculated by motor detection.
+	mc_configuration *c = &d.conf;
+	c->foc_current_kp = c->foc_motor_l * 1000.f;
+	c->foc_current_ki = c->foc_motor_r * 1000.f;
+	c->foc_observer_gain = 1e3f / SQ(c->foc_motor_flux_linkage);
+	c->foc_observer_gain_slow = .05f;
+	foc_precalc_values(&d.motor);
+	if (stress) {
+		plant.rng = 6261 + seed * 321;
+		plant.inv.noise = .062;
+		plant.inv.filter = 1.6e-6;
+		plant.inv.gain[1] = .008;
+		plant.inv.gain[2] = -.006;
+		plant.m.pm *= seed % 2 ? .89 : 1.07;
+		plant.m.r *= seed % 3 == 0 ? 1.3 : 1.03;
+		plant.m.ld *= 1. + .05 * sin(seed);
+		plant.m.lq *= 1. + .05 * cos(seed);
+	}
+	initialize(&plant, theta, 0);
+}
+
+// Same duty dependence as the 1 kHz observer gain update.
+static void observer_gain(void) {
+	const motor_state_t *st = &d.motor.m_motor_state;
+	float duty = NORM2_f(st->mod_d, st->mod_q) * d.motor.p_duty_norm;
+	d.motor.m_gamma_now = 4.f * d.conf.foc_observer_gain *
+			fmaxf(d.conf.foc_observer_gain_slow, duty * st->v_bus / 40.f);
+}
+
+typedef struct {
+	int count, missed, slips, chatter;
+	double sum, worst, peak;
+} summary_t;
+
+static void reverse_current(summary_t *p, int rate, int model, int load, int dir, double theta,
+		double goal, bool stress, int seed) {
+	motor_6374(theta, rate, model, stress, seed);
+	double kt = 1.5 * plant.m.pairs * d.conf.foc_motor_flux_linkage;
+	int lock = 0, reverse = 0, done = 0, changes = 0, samples = 0;
+	double worst = 0., sum = 0.;
+	for (int n = 0; n < rate * 35 / 100; n++) {
+		double speed = dir * plant.x.speed;
+		if (!reverse && speed > goal) reverse = n;
+		if (reverse && !done && speed < -goal) done = n;
+		if (done && n - done > rate / 500) break;
+		if (reverse && n - reverse > rate / 5) break;
+		double a = 2. * plant.x.theta;
+		plant.load = -kt * (1.747357 * sin(a) + .841846 * cos(a));
+		if (load == 1) plant.stiction = kt * 14.;
+		if (load == 2) plant.stiction = lock && n - lock >= rate / 50 ? 0. : kt * 52.;
+		if (n % (rate / 1000) == 0) observer_gain();
+		bool was = m_sat.observer;
+		if (!tick(n & 1, dir * (reverse ? -40.f : 40.f))) {
+			done = 0;
+			break;
+		}
+		if (!lock && m_sat.locked) lock = n;
+		changes += was != m_sat.observer;
+		if ((n & 1) || !lock) continue;
+		double e = error();
+		worst = fmax(worst, fabs(e));
+		sum += e * e;
+		samples++;
+	}
+	p->count++;
+	p->missed += !lock || !reverse || !done || !samples || plant.outside || plant.inv.early;
+	p->slips += worst > 90.;
+	p->chatter += changes > 3;
+	p->peak = fmax(p->peak, plant.max_current);
+	p->worst = fmax(p->worst, worst);
+	p->sum += sqrt(sum / fmax(1, samples));
+}
+
+static bool reversals(int rate, bool stress, bool full) {
+	const double goal[] = {160., 295., 360., 520., 800., 1350.};
+	summary_t p = {0};
+	int id = 0;
+	for (int m = 0; m < 3; m++) {
+		for (int k = 0; k < 6; k++) {
+			for (int l = 0; l < 3; l++) {
+				for (int i = 0; i < 6; i++) {
+					id++;
+					if (!full && (k > 1 || i != 2 * m + (k & 1))) continue;
+					reverse_current(&p, rate, m, l, k & 1 ? 1 : -1, k * 1.07 + .222, goal[i], stress, id);
+				}
+			}
+		}
+	}
+	printf("%dHz %s reversal %s %d cases %d missed %d slips %d repeated handoffs, mean RMS %.2f worst %.2f peak %.2f A\n",
+			rate, HFI_SAT_LOW_SIDE ? "low" : "phase", stress ? "perturbed" : "nominal",
+			p.count, p.missed, p.slips, p.chatter, p.sum / p.count, p.worst, p.peak);
+	fflush(stdout);
+	return !p.missed && !p.slips && !p.chatter && p.peak < 50. && p.worst < (stress ? 65. : 25.);
+}
+
+
+// Measure only unpowered terminal voltages during a coast. A single
+// low-clamped phase is common on a floating star. Sweep the zero-sequence
+// voltage, quantize and add a fixed offset and ADC noise before Clarke.
+static void undriven_sample(double theta, double speed, bool clipped) {
+	motor_all_state_t *m = &d.motor;
+	double v[3], emf = plant.m.pm * speed;
+	phase_currents((vec_t){-sin(theta) * emf, cos(theta) * emf}, v);
+	double drop = clipped ? .38 : .18;
+	double floor_v = fmin(v[0], fmin(v[1], v[2]));
+	double step = (3.3 * 41200.) / (2200. * 4095.);
+	for (int i = 0; i < 3; i++) {
+		double offset = (.5 - .5 * i + random_signed(&plant.rng)) * (clipped ? 2.5 : 1.);
+		phase_voltage[i] = step * fmax(0., round((v[i] - fmin(0., floor_v + drop)) / step + offset));
+	}
+	control_loop_off(m, m->p_dt, false);
+	speed_update(m, m->m_motor_state.phase);
+}
+
+// Include power-up into a spinning rotor, release from HFI and release
+// from the observer. The torque request always opposes the shaft here.
+static bool restarts(int rate, bool full) {
+	const double speed[] = {0., 45., 120., 210., 305., 360., 520., 900., 1650., 3000.};
+	const int gap_us[] = {200, 1000, 4000, 10000, 50000};
+	int count = 0, missed = 0, scans = 0, slips = 0;
+	double worst = 0., peak = 0.;
+	for (int trial = 0; trial < 900; trial++) {
+		int k = trial % 6;
+		int warm = trial / 6 % 3;
+		int i = trial / 18 % 10;
+		int gap = trial / 180;
+		if (!full && (k != (warm + i) % 6 || gap != (warm + i) % 5)) continue;
+		int dir = k & 1 ? 1 : -1;
+		double w = speed[i] * dir;
+		double theta = .139 + k * 1.0472;
+		motor_6374(theta, rate, 1, false, 0);
+		plant.driven = true;
+		motor_all_state_t *m = &d.motor;
+		bool ok = true;
+		if (warm) {
+			int begin = rate / 60;
+			int ramp = ceil(speed[i] * rate / (warm == 2 ? 80000. : 10000.));
+			int end = (begin + ramp + (warm == 2 ? 3 : rate / 100 + 1)) & ~1;
+			for (int n = 0; n < end; n++) {
+				plant.acceleration = n >= begin && n < begin + ramp ? w * rate / ramp : 0;
+				if (n % (rate / 1000) == 0) observer_gain();
+				float amps = n < end - rate / 1000 ? dir * (warm == 2 ? 35 : 10) : 0;
+				if (!tick(n & 1, amps)) {
+					ok = false;
+					break;
+				}
+			}
+			theta = plant.x.theta;
+		}
+		hfi_foc_stop(&m_sat, m);
+		m->m_state = MC_STATE_OFF;
+		m->m_control_mode = CONTROL_MODE_NONE;
+		m->m_pwm_mode = FOC_PWM_DISABLED;
+		int samples = round(gap_us[gap] * 1e-6 / m->p_dt);
+		for (int n = 0; n < samples || m_sat.coast_time < HFI_COAST_TIME; n++) {
+			if (n > rate / 20) abort();
+			theta += w * m->p_dt;
+			undriven_sample(theta, w, (k + i + warm + gap) & 1);
+		}
+		// The rotor is externally driven at constant speed. Ignore any
+		// transient from the imposed run-up when scoring the restart.
+		initialize(&plant, theta + w * m->p_dt, w);
+		plant.max_current = plant.acceleration = 0.;
+		uint32_t mid = m->p_svm_top / 2;
+		d.write = (pwm_t){mid, mid, mid};
+		m->m_state = MC_STATE_RUNNING;
+		m->m_control_mode = CONTROL_MODE_CURRENT;
+		m->m_pwm_mode = FOC_PWM_ENABLED;
+		double err = 0.;
+		for (int n = 0; ok && n < rate / 60; n++) {
+			if (n % (rate / 1000) == 0) observer_gain();
+			ok = tick(n & 1, -25.f * dir);
+			if (!n && speed[i] >= 360. && m_sat.injecting && !m_sat.locked) scans++;
+			if (!(n & 1) && (m_sat.locked || m_sat.observer)) err = fmax(err, fabs(error()));
+		}
+		slips += err > 90.;
+		missed += !ok || !(m_sat.locked || m_sat.observer) || dir * plant.at.iq > -12.;
+		peak = fmax(peak, plant.max_current);
+		worst = fmax(worst, err);
+		count++;
+	}
+	printf("%dHz %s restart %d cases %d missed %d slips %d scans at speed, worst %.2f peak %.2f A\n",
+			rate, HFI_SAT_LOW_SIDE ? "low" : "phase", count, missed, slips, scans, worst, peak);
+	fflush(stdout);
+	return !missed && !slips && !scans && worst < 40. && peak < 50.;
+}
+
 // A falling speed crossing provides a pole. Slots and Curvature still
 // have to measure their own reference before applying the torque request.
 static void reenter(int rate, hfi_response_t mode, int direction) {
@@ -181,8 +426,17 @@ static void reenter(int rate, hfi_response_t mode, int direction) {
 	assert(d.motor.m_motor_state.iq_target == (settle ? 0.f : direction * 5.f));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+	bool full = argc == 2 && !strcmp(argv[1], "reversals");
+	if (argc != 1 && !full) return 2;
+	bool ok = true;
 	for (int rate = 30000; rate <= 40000; rate += 10000) {
+		ok &= reversals(rate, false, full);
+		ok &= reversals(rate, true, full);
+		ok &= restarts(rate, full);
+		if (full) continue;
+		pulses(rate, false);
+		pulses(rate, true);
 		for (int dir = -1; dir <= 1; dir += 2) {
 			for (int mode = HFI_AXIS; mode <= HFI_AXIS_SIX; mode++) {
 				reenter(rate, mode, dir);
@@ -193,6 +447,7 @@ int main(void) {
 			run(rate, dir, true, FOC_OBSERVER_MXV);
 		}
 	}
+	if (!ok || full) return !ok;
 	setup(1.f, 30000, FOC_OBSERVER_MXV);
 	d.conf.foc_hfi_sat_mode = 0;
 	assert(!tick(false, 5.f));

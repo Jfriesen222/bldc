@@ -68,3 +68,10 @@ The [stock sweep results](evidence/hall.csv) are separate from all estimator inp
 ### Normal FOC
 
 [The integration test](normal.c) exercises the normal PI, observer and HFI adapter in a switched simulation, separately from both the paired matrix and the physical fixture. It uses measured 6374 resistance and inductances. The magnet flux, inertia and nonlinear coefficients are estimates. Both shunt layouts acquire, hold positive and negative q current, reverse and cross into and out of the normal observer at 30 and 40 kHz. Low-side V7 gets a null current pointer. The free-shaft runs had peak errors up to 15.2° at 30 kHz and 23.3° at 40 kHz. The MXV ramps reached 27.4°. The sub-degree hold error in this particular test should not be extrapolated to the handover or the physical motor.
+
+### Direct reversals and restarts
+
+[Matched simulation runs](evidence/reversal.csv) use the same test driver against the 06 code and the revised handover. Run `make reversals` in this directory for the current implementation. Both layouts at 30 and 40 kHz use a switched approximation to the 6374. A slip means the absolute electrical angle error exceeded 90° while controlling the motor. These runs do not qualify hardware timing.
+
+* On a direct change between +40 and −40 A, 589 of 2,592 runs slipped with 06. The revision had no slips, missed reversals or repeated handoffs. Peak simulated current fell from 89.20 to 44.32 A. The worst angle error still reached 44.94° in the perturbed set. The test varies load, inertia, direction, initial angle and speed. The perturbed half also varies resistance, inductance, PM flux and current measurement.
+* For a restart against the previous direction, 203 of 3,600 cases slipped with 06. The revision had no slips and initiated no stationary scans at or above 360 electrical rad/s. Off intervals spanned 0.2–50 ms and imposed coasting speeds reached 3,000 electrical rad/s. The largest revised peak during pickup was 41.84 A. Imposed speed isolates pickup from acceleration and braking dynamics.

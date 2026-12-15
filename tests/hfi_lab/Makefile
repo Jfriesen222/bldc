@@ -51,7 +51,12 @@ settings: | $(BUILD)
 
 # Substitute host peripherals, retaining the complete adapter body.
 BOARD_PLANT := $(addprefix $(BUILD)/,plant.o delta.o hysteresis.o inverter.o relaxation.o cases.o)
-.PHONY: normal
+.PHONY: normal reversals
+reversals: normal
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal
+	$(BUILD)/normal reversals
+	$(BUILD)/low/normal reversals
+
 normal: $(BUILD)/production.inc $(BOARD_PLANT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
 		normal.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c \

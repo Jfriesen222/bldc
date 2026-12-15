@@ -6,7 +6,6 @@
 #include <string.h>
 
 #define SCAN 32
-#define MAX_SPEED 400.f // rad/s. Observer handover is normally at 3000 ERPM.
 
 enum { ADC_ZERO, SAMPLE, VOLTAGE, ADC_SEVEN };
 
@@ -74,7 +73,8 @@ static inline float max_f(float a, float b) {
 	return a > b ? a : b;
 }
 
-static inline float clip(float x, float lo, float hi) {
+// A single copy saves about 650 bytes on Cortex-M4F.
+static __attribute__((noinline)) float clip(float x, float lo, float hi) {
 	return max_f(lo, min_f(x, hi));
 }
 
@@ -106,7 +106,7 @@ HFI_COLD hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, h
 	// the speed band this is at least sin(1). Reject a large deficit,
 	// including integer turns, before testing the standstill threshold.
 	if (!finite_f(rms) || rms < 0.f || !finite_f(e) || rms + .001f < e ||
-			rms > 1.3f * e + .08f || rms > 1.3f * MAX_SPEED * c->flux + .08f) {
+			rms > 1.3f * e + .08f || rms > 1.3f * HFI_SAT_MAX_SPEED * c->flux + .08f) {
 		return HFI_WAIT;
 	}
 	float apparent = e / c->flux;
@@ -117,7 +117,7 @@ HFI_COLD hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, h
 	float delta = argument(turn);
 	float speed = delta / width;
 	float slope = fabsf(speed);
-	if (slope >= MAX_SPEED) {
+	if (slope >= HFI_SAT_MAX_SPEED) {
 		return HFI_WAIT;
 	}
 	if (!(slope > .45f * apparent && slope < 1.85f * apparent && fabsf(delta) < 2.20f &&
@@ -177,7 +177,7 @@ __attribute__((noinline)) void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration)
 void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed) {
 	hfi_sat_init(s, cal);
 	if (!hfi_sat_valid(c, cal) || !finite_f(angle) || fabsf(angle) > 4.f * (float)M_PI ||
-			!finite_f(speed) || fabsf(speed) > MAX_SPEED) {
+			!finite_f(speed) || fabsf(speed) > HFI_SAT_MAX_SPEED) {
 		s->status = HFI_BAD_CONFIG;
 		return;
 	}
@@ -359,7 +359,7 @@ void hfi_sat_adc(
 	}
 	if (!s->configured) {
 		if (!hfi_sat_valid(c, s->cal) || !finite_f(s->angle) || fabsf(s->angle) > 4.f * (float)M_PI ||
-				!finite_f(s->speed) || fabsf(s->speed) > MAX_SPEED) {
+				!finite_f(s->speed) || fabsf(s->speed) > HFI_SAT_MAX_SPEED) {
 			s->status = HFI_BAD_CONFIG;
 			return;
 		}
@@ -859,8 +859,18 @@ static void adjust(hfi_sat_t *s, const hfi_settings_t *c, float e, float periods
 		limit = 820.f;
 	}
 	float wn = min_f(limit * c->gain, .6f / dt);
-	s->speed = clip(s->speed + wn * wn * dt * e, -MAX_SPEED, MAX_SPEED);
-	s->clipped_time = fabsf(s->speed) >= MAX_SPEED ? s->clipped_time + dt : 0.f;
+	// At constant acceleration the PI tracker trails by roughly a/wn².
+	// A sustained signed error on the plain axis is evidence of lag.
+	// Average over a loop time constant to reject pulse jitter. Leave
+	// spatial carriers alone because they have angle-periodic errors.
+	if (s->cal.mode == HFI_AXIS && !s->cal.b && !s->probing) {
+		hfi_carrier_t *t = &s->carrier;
+		t->mean_error += wn * dt * (e - t->mean_error);
+		float boost = clip(20.f * (fabsf(t->mean_error) - .02f), 0.f, 1.5f);
+		wn = min_f(wn * (1.f + boost), .6f / dt);
+	}
+	s->speed = clip(s->speed + wn * wn * dt * e, -HFI_SAT_MAX_SPEED, HFI_SAT_MAX_SPEED);
+	s->clipped_time = fabsf(s->speed) >= HFI_SAT_MAX_SPEED ? s->clipped_time + dt : 0.f;
 	if (s->clipped_time > .012f) {
 		s->status = HFI_OUT_OF_RANGE;
 		return;

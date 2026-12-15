@@ -5,6 +5,9 @@ endif
 CSRC += motor/hfi_saturation.c motor/hfi_calibration.c motor/hfi_lab.c motor/hfi_foc.c
 USE_OPT += -DHFI_LAB -DHFI_SAT_FOC -DHFI_SAT_LOW_SIDE=0 -fstack-usage
 $(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_calibration.o hfi_lab.o hfi_foc.o): COPT += -ffp-contract=off
+# Keep the word stores in hfi_sat_init. With -Os the compiler calls
+# the byte-wise memset in newlib-nano on every observer handover.
+$(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_lab.o): COPT += -fno-inline-small-functions
 
 # Keep real-time paths and the interpreter at -O2. Save space on flash
 # image handling, serialization and free-shaft identification instead.
