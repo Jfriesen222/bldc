@@ -91,7 +91,7 @@ typedef struct {
 static hfi_drive_t scan_step(hfi_fixture_t *d, void *pattern, int k) {
 	scan_t *p = pattern;
 	if (k >= p->prefix) {
-		bool done = d->state->status != HFI_ACQUIRING || k - p->prefix >= 390;
+		bool done = d->state->status != HFI_ACQUIRING || k - p->prefix >= 800;
 		return (hfi_drive_t){.mode = done ? HFI_END : HFI_PROBE};
 	}
 	if (p->width) {

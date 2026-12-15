@@ -497,14 +497,15 @@ static int direction(const hfi_sat_t *s, const hfi_settings_t *c, int i) {
 	int stride = hfi_sat_low_side(c) && c->ld < .45f * c->lq ? 2 : 6;
 	// Revisit the same bins in reverse order to change the phase of
 	// time-synchronous contamination relative to each Fourier sum.
-	if (s->prior.variance > 0.f) {
+	if (s->prior.count & 1) {
 		stride = SCAN - stride;
 	}
 	// The two halves of a probe pair are interchangeable. A length-32
 	// Rudin-Shapiro sign sequence spreads the odd response while
 	// preserving the exact even-harmonic quadrature of each block.
 	uint32_t code = (s->cal.mode == HFI_SLOTS) ? 0x4748b848u : 0u;
-	return (i * stride + i / 16 + 16 * ((code >> (i & 31)) & 1u)) & 31;
+	int offset = 4 * (s->prior.count / 2);
+	return (i * stride + offset + i / 16 + 16 * ((code >> (i & 31)) & 1u)) & 31;
 }
 
 // The saliency phases advance by 2 delta per block. Pole phases advance
@@ -655,7 +656,9 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	// even response at +1 and -1. These bins are orthogonal to the PM
 	// terms (0 and ±2) on a stationary 32-point scan. Remove their
 	// energy, charging two fit terms, without changing the pole vote.
-	if (fabsf(s->sweep.delta) < .01f) {
+	bool steady = s->sweep.width == 1 && fabsf(s->sweep.delta) < .05f &&
+			s->cal.mode == HFI_AXIS && length(w->second) > .12f * w->mean;
+	if (steady || fabsf(s->sweep.delta) < .01f) {
 		float leak = inv * inv * (dot(w->forward, w->forward) + dot(w->backward, w->backward));
 		var = max_f(.10f * var, var - leak) * ((SCAN - 3.f) / (SCAN - 5.f));
 	}
@@ -672,9 +675,10 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		return;
 	}
 	hfi_vec_t h0 = scale(w->dc, inv), h1 = scale(w->first, inv);
+	hfi_vec_t h3 = scale(w->third, inv);
 	const hfi_evidence_t *prior = &s->prior;
-	bool twice = prior->variance > 0.f;
-	if (twice) {
+	unsigned n = prior->count;
+	if (n) {
 		// Align the older pole using a different observable. A strong
 		// saliency line can be followed modulo pi over this short gap.
 		// Near a round rotor, use the measured motion of the new scan.
@@ -684,8 +688,15 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 			delta = .5f * argument(diff);
 		}
 		hfi_vec_t rotation = unit(delta);
-		hfi_vec_t old = mul(prior->pole, rotation);
-		if (fabsf(delta) > .86f || dot(pole, old) < .5f * length(pole) * length(old)) {
+		hfi_vec_t old = mul(scale(add(prior->first, scale(prior->dc, 2.f)), .2f), rotation);
+		steady = steady && fabsf(delta) < .15f;
+		// A noisy vector alone is a poor rotation reference. With a
+		// stationary, resolved line we can transport even weak votes.
+		// Never pool contradictory poles that are individually resolved.
+		bool resolved = dot(pole, pole) * (10.f * (SCAN - 3)) > 16.f * var &&
+				dot(old, old) * (10.f * (SCAN - 3)) > 16.f * prior->variance;
+		if (fabsf(delta) > .86f || (n > 1 && !steady) ||
+				((!steady || resolved) && dot(pole, old) < .5f * length(pole) * length(old))) {
 			s->status = HFI_INCONCLUSIVE;
 			return;
 		}
@@ -693,12 +704,14 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		// coefficient using the measured excursions as regressors.
 		float ratio = prior->amplitude / avg;
 		float x = ratio * ratio;
-		float norm = 1.f / (1.f + x * x);
-		hfi_vec_t rotor = scale(rotation, x);
+		float weight = n * x;
+		float norm = 1.f / (1.f + weight * x);
+		hfi_vec_t rotor = scale(rotation, weight);
 		h0 = scale(add(h0, mul(prior->dc, rotor)), norm);
 		h1 = scale(add(h1, mul(prior->first, rotor)), norm);
-		pole = scale(add(pole, scale(old, x)), norm);
-		var = norm * norm * (var + x * x * prior->variance);
+		h3 = scale(add(h3, mul(prior->third, mul(rotor, mul(rotation, rotation)))), norm);
+		pole = scale(add(pole, scale(old, weight)), norm);
+		var = norm * norm * (var + weight * weight * prior->variance);
 	}
 	s->snr = length(pole) * sqrtf(10.f * (SCAN - 3) / max_f(var, 1e-10f));
 	s->confidence = length(pole) / avg;
@@ -708,11 +721,12 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 
 	if (!finite_f(s->snr) || s->confidence < .001f || s->snr < 6.f || s->axial < 2.25f || s->lag < 4.0f ||
 			s->axial < .20f * s->lag || s->axial > 1.25f * s->lag) {
-		// One bounded extension for weak evidence. Torque stays
-		// inhibited through both scans. The two pole estimates must
-		// agree and their combined response must pass the same test.
-		if (!twice && finite_f(s->snr) && s->snr >= 2.5f && s->lag > 1.f && s->sweep.width <= 2 &&
-				fabsf(s->sweep.delta) < .2f) {
+		// Only a strong stationary line justifies the longer average.
+		// Eight short sweeps take 53 ms at 30 kHz. Torque stays off
+		// until the combined response meets the original pole tests.
+		bool retry = !n && s->snr >= 2.5f && s->lag > 1.f && s->sweep.width <= 2 &&
+				fabsf(s->sweep.delta) < .2f;
+		if (finite_f(s->snr) && (retry || (steady && n < 7))) {
 			// Low-side ADCs miss the peak at V7. Limit any increase by
 			// the largest observed V0 as well as the average response.
 			float boost = 1.f;
@@ -720,7 +734,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 				float limit = max_f(avg / .65f, sqrtf(w->peak_squared) / .78f);
 				boost = clip(c->current / limit, 1.f, 1.20f);
 			}
-			s->prior = (hfi_evidence_t){h0, h1, w->second, pole, max_f(var, 1e-10f), avg, boost};
+			s->prior = (hfi_evidence_t){h0, h1, w->second, h3, max_f(var, 1e-10f), avg, boost, n + 1};
 			restart_scan(s);
 			s->snr = 0;
 			s->pending = (hfi_pulse_t){0};
@@ -732,7 +746,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 
 	s->correction = scale(calibrate_gain(w), (s->cal.mode == HFI_SLOTS ? .5f : 1.f));
 	s->spatial = add(scale(w->second, 1.f / w->mean), s->correction);
-	hfi_vec_t third = add(scale(w->third, inv), mul(s->correction, pole));
+	hfi_vec_t third = add(h3, mul(s->correction, pole));
 	float theta = argument(pole);
 	s->pole = theta;
 	hfi_vec_t d = unit(theta);
@@ -1576,7 +1590,7 @@ HFI_COLD static void pulse_scan(
 	// first. Leave a quiet cycle and discard the pilot before the DFT.
 	if (w->sent == 4 && !s->sweep.stage && !s->sweep.scale) {
 		float peak = sqrtf(w->peak_squared);
-		float target = .36f * c->current;
+		float target = .38f * c->current;
 		s->sweep.scale = peak > target ? target / peak : 1.f;
 		restart_scan(s);
 		*p = (hfi_pulse_t){0};
@@ -1600,7 +1614,7 @@ HFI_COLD static void pulse_scan(
 		}
 		float loss = c->resistance * c->dt / c->ld;
 		float span = .60f - (c->ld > .87f * c->lq ? .07f * clip((loss - .235f) * 9.f, 0, 1) : 0.f);
-		if (s->prior.variance > 0.f) {
+		if (s->prior.count) {
 			span *= s->prior.boost;
 		}
 		if (s->sweep.width != 1) {

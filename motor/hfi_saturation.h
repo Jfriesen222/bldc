@@ -118,11 +118,12 @@ typedef struct {
 	bool primed, complete;
 } hfi_sweep_t;
 
-// Only used if the first directional sweep was inconclusive.
-// Store sufficient statistics, not another copy of the ADC history.
+// A weak pole can take more than one sweep. Store sufficient statistics
+// for the joint fit without keeping any ADC history.
 typedef struct {
-	hfi_vec_t dc, first, second, pole;
+	hfi_vec_t dc, first, second, third;
 	float variance, amplitude, boost;
+	unsigned count;
 } hfi_evidence_t;
 
 typedef struct {
