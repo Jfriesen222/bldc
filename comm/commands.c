@@ -234,13 +234,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		if (!hfi_lab_request(data, len, reply_func, is_blocking)) {
 			return;
 		}
-	} else if (packet_id == COMM_SET_CURRENT &&
-			mc_interface_get_configuration()->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
-		int32_t pos = 0;
-		if (len != 4 || !hfi_lab_current(buffer_get_float32(data, 1e3f, &pos), reply_func, is_blocking)) {
-			return;
-		}
-		packet_id = COMM_HFI_SAT;
 	} else if (hfi_lab_busy()) {
 		// Keep the drive settings stable for the duration of a bounded test.
 		switch (packet_id) {
@@ -1775,8 +1768,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_BM_MEM_WRITE:
 	case COMM_CAN_UPDATE_BAUD_ALL:
 		if (!is_blocking) {
-			blocking_thread_cmd_buffer[0] = packet_id;
-			memcpy(blocking_thread_cmd_buffer + 1, data, len);
+			memcpy(blocking_thread_cmd_buffer, data - 1, len + 1);
 			blocking_thread_cmd_len = len + 1;
 			is_blocking = true;
 			blocking_thread_motor = mc_interface_get_motor_thread();

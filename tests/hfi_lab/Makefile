@@ -36,7 +36,7 @@ low:
 compact:
 	$(MAKE) BUILD=$(BUILD)/compact COMPACT=1 check demo
 
-check: both settings adapter
+check: both settings adapter normal
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
 
@@ -50,6 +50,13 @@ settings: | $(BUILD)
 
 # Substitute host peripherals, retaining the complete adapter body.
 BOARD_PLANT := $(addprefix $(BUILD)/,plant.o delta.o hysteresis.o inverter.o relaxation.o cases.o)
+.PHONY: normal
+normal: $(BUILD)/production.inc $(BOARD_PLANT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DHFI_SAT_LOW_SIDE=0 \
+		normal.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c \
+		$(ROOT)/util/utils_math.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/normal
+	$(BUILD)/normal
+
 adapter: $(BUILD)/production.inc $(BOARD_PLANT)
 	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >$(BUILD)/adapter.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_LOW_SIDE=0 \

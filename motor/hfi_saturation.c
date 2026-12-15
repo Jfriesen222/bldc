@@ -160,8 +160,17 @@ HFI_COLD void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal) {
 	c->gain = .30f;
 }
 
-void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration) {
-	memset(s, 0, sizeof(*s));
+static void configure_carrier(hfi_sat_t *s, const hfi_settings_t *c);
+
+__attribute__((noinline)) void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration) {
+	// This also runs on the observer-to-HFI crossing. The byte loop in
+	// newlib-nano memset alone takes more than a whole PWM half-period.
+	_Static_assert(sizeof(*s) % 4 == 0, "word-sized HFI state");
+	size_t i = 0;
+	for (; i + 16 <= sizeof(*s); i += 16) {
+		__builtin_memset((unsigned char *)s + i, 0, 16);
+	}
+	__builtin_memset((unsigned char *)s + i, 0, sizeof(*s) - i);
 	s->cal = calibration;
 }
 
@@ -178,6 +187,7 @@ void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float an
 	s->saliency = (c->lq - c->ld) / c->lq;
 	s->cross = cal.a;
 	s->status = cal.mode == HFI_CURVATURE || cal.mode == HFI_SLOTS ? HFI_SETTLING : HFI_TRACKING;
+	configure_carrier(s, c);
 }
 
 // During non-overlap the sign of current at the switching instant selects
@@ -330,6 +340,18 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	}
 }
 
+HFI_COLD static void configure_carrier(hfi_sat_t *s, const hfi_settings_t *c) {
+	// These three reciprocals are invariant until the next reset.
+	s->inv_l = 2.f / (c->ld + c->lq);
+	s->inv_band = 1.f / (.03f * c->current);
+	s->dv = (c->ld + c->lq) / c->dt;
+	s->v0_only = hfi_sat_low_side(c);
+	if (s->status == HFI_TRACKING && axis_mode(s->cal.mode)) {
+		prepare_axis(s, c);
+	}
+	s->configured = true;
+}
+
 void hfi_sat_adc(
 		hfi_sat_t *s, const hfi_settings_t *c, bool v7, const float abc[3], const float duty[3], float bus) {
 	if (!hfi_sat_active(s)) {
@@ -341,15 +363,7 @@ void hfi_sat_adc(
 			s->status = HFI_BAD_CONFIG;
 			return;
 		}
-		// These three reciprocals are invariant until the next reset.
-		s->inv_l = 2.f / (c->ld + c->lq);
-		s->inv_band = 1.f / (.03f * c->current);
-		s->dv = (c->ld + c->lq) / c->dt;
-		s->v0_only = hfi_sat_low_side(c);
-		if (s->status == HFI_TRACKING && axis_mode(s->cal.mode)) {
-			prepare_axis(s, c);
-		}
-		s->configured = true;
+		configure_carrier(s, c);
 	}
 	if (!duty || s->next != (v7 ? ADC_SEVEN : ADC_ZERO) || hfi_sat_low_side(c) != s->v0_only) {
 		s->status = HFI_BAD_SAMPLE;

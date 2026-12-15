@@ -9,7 +9,6 @@ typedef void (*hfi_reply_t)(unsigned char *data, unsigned int len);
 
 // Only a true return reserves a job on the blocking thread.
 bool hfi_lab_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool busy);
-bool hfi_lab_current(float current, hfi_reply_t reply, bool busy);
 void hfi_lab_alive(hfi_reply_t reply);
 void hfi_lab_cancel(void);
 bool hfi_lab_busy(void);

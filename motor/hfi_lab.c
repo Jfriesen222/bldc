@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Opt-in bench drive for a secured, unloaded motor. One USB request owns
 // the ADC until completion, cancellation or a watchdog trip. There is no
-// automatic restart, rolling acquisition or handover to the flux observer.
+// interception of normal motor commands outside a bench operation.
 #include "mcpwm_foc.h"
 #include "hal.h"
 #include "hfi_lab.h"
@@ -19,7 +19,7 @@
 #error "The HFI Lab adapter requires the single-motor VESC 6 MK3 with hardware limits"
 #endif
 
-enum { LAB_STATUS, LAB_CALIBRATE, LAB_SCAN, LAB_FORWARD, LAB_REVERSE, LAB_STOP, LAB_CURRENT };
+enum { LAB_STATUS, LAB_CALIBRATE, LAB_SCAN, LAB_FORWARD, LAB_REVERSE, LAB_STOP };
 enum { LAB_IDLE, LAB_BUSY, LAB_SUCCESS, LAB_FAILED };
 // Codes 0..6 have the same values as hfi_cal_result_t.
 enum { LAB_CONFIG = 7, LAB_NOT_IDLE, LAB_TIMING, LAB_LIMIT, LAB_FAULT, LAB_TIMEOUT, LAB_NO_PROFILE };
@@ -53,8 +53,6 @@ FOC_CCMRAM static drive_t drive;
 static volatile unsigned operation;
 static volatile bool cancelled;
 static volatile systime_t heartbeat;
-static volatile float requested;
-static bool released = true;
 volatile bool hfi_lab_active;
 
 static float normalization(const volatile mc_configuration *c) {
@@ -124,7 +122,7 @@ void hfi_lab_cancel(void) {
 }
 
 void hfi_lab_alive(hfi_reply_t reply) {
-	if (reply == comm_usb_send_packet && operation != LAB_CURRENT) {
+	if (reply == comm_usb_send_packet) {
 		heartbeat = chVTGetSystemTimeX();
 	}
 }
@@ -155,33 +153,6 @@ bool hfi_lab_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool 
 		return true;
 	}
 	return false;
-}
-
-// The native current control is a short manual jog. Holding a command
-// cannot re-arm the motor after a stop, a fault or the one-second limit.
-bool hfi_lab_current(float current, hfi_reply_t reply, bool busy) {
-	if (reply != comm_usb_send_packet || !(fabsf(current) <= LAB_MAX_IQ)) {
-		hfi_lab_cancel();
-		return false;
-	}
-	if (fabsf(current) < .001f) {
-		released = true;
-		hfi_lab_cancel();
-		return false;
-	}
-	if (operation == LAB_CURRENT && !cancelled) {
-		requested = current;
-		heartbeat = chVTGetSystemTimeX();
-		timeout_reset();
-		return false;
-	}
-	if (!released || busy || operation) {
-		return false;
-	}
-	released = false;
-	requested = current;
-	reserve(LAB_CURRENT);
-	return true;
 }
 
 static void finish(unsigned code) {
@@ -252,24 +223,18 @@ static bool track(drive_t *d) {
 		return false;
 	}
 	float t = (d->ticks - d->start) * (1.f / LAB_RATE);
-	float iq;
-	if (operation == LAB_CURRENT) {
-		iq = requested * (d->motor->m_conf->m_invert_direction ? -1.f : 1.f);
-		iq *= ramp((.97f - t) / .08f);
-	} else {
-		float z = (t - .080f) * 2.f;
-		float span = operation == LAB_FORWARD ? 2.f * (float)M_PI : -2.f * (float)M_PI;
-		float ref = d->origin + span * ramp(z);
-		utils_norm_angle_rad(&ref);
-		float speed = z > 0.f && z < 1.f ? 12.f * span * z * (1.f - z) : 0.f;
-		float error = utils_angle_difference_rad(ref, s->angle);
-		if (fabsf(error) > 1.67f) {
-			return false;
-		}
-		iq = 6.5f * error + .055f * (speed - d->speed);
-		utils_truncate_number_abs(&iq, LAB_MAX_IQ);
-		iq *= ramp((.75f - t) / .08f);
+	float z = (t - .080f) * 2.f;
+	float span = operation == LAB_FORWARD ? 2.f * (float)M_PI : -2.f * (float)M_PI;
+	float ref = d->origin + span * ramp(z);
+	utils_norm_angle_rad(&ref);
+	float speed = z > 0.f && z < 1.f ? 12.f * span * z * (1.f - z) : 0.f;
+	float error = utils_angle_difference_rad(ref, s->angle);
+	if (fabsf(error) > 1.67f) {
+		return false;
 	}
+	float iq = 6.5f * error + .055f * (speed - d->speed);
+	utils_truncate_number_abs(&iq, LAB_MAX_IQ);
+	iq *= ramp((.75f - t) / .08f);
 	float max_iq = fminf(.30f * d->cfg.current, LAB_MAX_IQ);
 	utils_truncate_number_abs(&iq, max_iq);
 	d->iq = iq * ramp(t / .06f);
@@ -507,7 +472,7 @@ static bool execute(hfi_fixture_t *fixture, hfi_step_t step, void *pattern) {
 		return false;
 	}
 	d->settle = d->command.mode == HFI_PROBE && d->sat.status == HFI_ACQUIRING ? 32 : 0;
-	d->finish = step ? 42900 : operation == LAB_CURRENT ? LAB_RATE : operation == LAB_SCAN ?
+	d->finish = step ? 42900 : operation == LAB_SCAN ?
 			d->settle + LAB_MAX_SCAN : 24200;
 	d->error = guard();
 	if (d->error) {
@@ -571,7 +536,7 @@ static unsigned prepare(drive_t *d) {
 		return LAB_LIMIT;
 	}
 	hfi_cal_t cal = {0};
-	if (operation == LAB_FORWARD || operation == LAB_REVERSE || operation == LAB_CURRENT) {
+	if (operation == LAB_FORWARD || operation == LAB_REVERSE) {
 		if (!has_profile(c)) {
 			return LAB_NO_PROFILE;
 		}
@@ -631,8 +596,6 @@ void hfi_lab_execute(hfi_reply_t reply) {
 		}
 		mc_interface_unlock();
 	}
-	if (op != LAB_CURRENT) {
-		reply_status(reply, op, code ? LAB_FAILED : LAB_SUCCESS, code, &found);
-	}
+	reply_status(reply, op, code ? LAB_FAILED : LAB_SUCCESS, code, &found);
 	operation = LAB_STATUS;
 }
