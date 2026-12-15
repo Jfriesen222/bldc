@@ -673,10 +673,6 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_vec_t artifact = scale(w->common_second, inv);
 	float common = w->even_sum * inv;
 	float variance = w->even_power * inv - common * common;
-	if (dot(artifact, artifact) > .20f * variance && dot(artifact, pole) > .40f * dot(pole, pole)) {
-		s->status = HFI_INCONCLUSIVE;
-		return;
-	}
 	hfi_vec_t h0 = scale(w->dc, inv), h1 = scale(w->first, inv);
 	hfi_vec_t h3 = scale(w->third, inv);
 	const hfi_evidence_t *prior = &s->prior;
@@ -715,6 +711,19 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		h3 = scale(add(h3, mul(prior->third, mul(rotor, mul(rotation, rotation)))), norm);
 		pole = scale(add(pole, scale(old, weight)), norm);
 		var = norm * norm * (var + weight * weight * prior->variance);
+		// A shunt error is fixed in the stator frame. Combine it over
+		// the same observations as the pole, without rotating it.
+		artifact = scale(add(artifact, scale(prior->artifact, weight)), norm);
+		variance = norm * norm * (variance + weight * weight * prior->common_variance);
+	}
+	// The projected shunt term must account for a substantial part
+	// of a *detectable* pole and be resolved against common-mode
+	// noise. The second harmonic has 32 complex samples per sweep.
+	float residual = dot(artifact, pole);
+	float base = max_f(dot(pole, pole), 1e-6f * avg * avg);
+	if (residual > .40f * base && residual * residual > (2.f / SCAN) * variance * base) {
+		s->status = HFI_INCONCLUSIVE;
+		return;
 	}
 	s->snr = length(pole) * sqrtf(10.f * (SCAN - 3) / max_f(var, 1e-10f));
 	s->confidence = length(pole) / avg;
@@ -737,7 +746,8 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 				float limit = max_f(avg / .65f, sqrtf(w->peak_squared) / .78f);
 				boost = clip(c->current / limit, 1.f, 1.20f);
 			}
-			s->prior = (hfi_evidence_t){h0, h1, w->second, h3, max_f(var, 1e-10f), avg, boost, n + 1};
+			s->prior = (hfi_evidence_t){h0, h1, w->second, h3, max_f(var, 1e-10f), avg, boost, n + 1,
+					artifact, variance};
 			restart_scan(s);
 			s->snr = 0;
 			s->pending = (hfi_pulse_t){0};

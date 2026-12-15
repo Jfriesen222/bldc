@@ -30,8 +30,7 @@ all: $(BUILD)/lab
 both: all low
 low:
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low all
-	cp $(BUILD)/low/lab $(BUILD)/lab_low.tmp
-	mv -f $(BUILD)/lab_low.tmp $(BUILD)/lab_low
+	tmp=$(BUILD)/lab_low.$$$$; cp $(BUILD)/low/lab $$tmp && mv -f $$tmp $(BUILD)/lab_low
 
 compact:
 	$(MAKE) BUILD=$(BUILD)/compact COMPACT=1 check demo
@@ -99,8 +98,8 @@ clean:
 	rm -f $(BUILD)/low/*.o $(BUILD)/low/*.d $(BUILD)/low/lab $(BUILD)/low/production.inc
 	rm -f $(BUILD)/acfit $(BUILD)/noise $(BUILD)/motionfit
 	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/paired_conf
-	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal
-	rm -f $(addprefix $(BUILD)/,adapter.d normal.d stock_conf.d paired_conf.d)
+	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal $(BUILD)/geared
+	rm -f $(addprefix $(BUILD)/,adapter.d normal.d geared.d stock_conf.d paired_conf.d)
 	rm -f $(BUILD)/low/normal $(BUILD)/low/normal.d
 
 -include $(OBJECTS:.o=.d)
@@ -112,10 +111,10 @@ $(BUILD)/hfi_calibration.o: $(ROOT)/motor/hfi_calibration.c | $(BUILD)
 # overrides from leaking into the advertised comparisons.
 .PHONY: demo matrix followup
 demo matrix followup: both
-	gzip -dc data/primary.txt.gz >$(BUILD)/all.plan
+	gzip -dc data/primary.txt.gz >$(BUILD)/all-$@.plan
 	$(AWK) -v name=$@ 'name == "demo" {if ($$2 == "adc10" && $$3 % 5000 == 0 && \
 		$$1 ~ /^(skate|hub|lrk_ac|wide|roundpm|magnet_hot)$$/) print; next} \
-		(name == "followup") == ($$1 == "short" || $$1 == "short_dc")' $(BUILD)/all.plan >$(BUILD)/$@.plan
+		(name == "followup") == ($$1 == "short" || $$1 == "short_dc")' $(BUILD)/all-$@.plan >$(BUILD)/$@.plan
 	@set -e; for exe in lab_low lab; do \
 		out=$(BUILD)/$@-$$exe.csv; \
 		env -i PATH="$$PATH" MOTOR_ERR=0.5 DRAG=0.006 $(BUILD)/$$exe study <$(BUILD)/$@.plan >$$out; \
@@ -191,15 +190,16 @@ distortion: both
 		for (j=1;j<=4;j++) for (i=0;i<32;i++) \
 			print m[j],"new identify bench",5001+i,10+11.25*i,0,0,1,.3,"1.333333333333"}' >$(BUILD)/distortion.plan
 	@set -e; for exe in lab lab_low; do \
-		for q in 0 .01 .02 .03 .05; do \
+		for q in 0 .01 .02 .03 .05 -.02 0,.02,0 0,0,-.02 .02,0,-.02 0,-.02,.02 \
+				.02,.02,.02 -.015,-.015,-.015 .01,0,.01 0,.01,-.01 -.01,.02,.005 .007,-.004,.011; do \
 			for cmd in scan cal; do \
 				out=$(BUILD)/$$exe-$$cmd-$$q.csv; \
 				env -i PATH="$$PATH" QUAD=$$q $(BUILD)/$$exe $${cmd%scan} <$(BUILD)/distortion.plan >$$out; \
 				$(AWK) -F, -v exe=$$exe -v op=$$cmd -v q=$$q 'NR>1 { \
 					ok=(op=="cal" ? !$$5 : !$$12); \
 					if ($$1=="magnet_weak") good+=ok; else bad+=ok \
-				} END {printf "%s %.0f%% %s  false poles %d/96, weak PM accepted %d/32\n",exe,100*q,op,bad,good; \
-					if (NR!=129 || (op=="cal" && (bad || (q<=.02 && good!=32)))) exit 1}' $$out; \
+				} END {printf "%s %s %s  false poles %d/96, weak PM accepted %d/32\n",exe,q,op,bad,good; \
+					if (NR!=129 || (op=="cal" && (bad || (q!~/[,-]/ && q<=.02 && good!=32)))) exit 1}' $$out; \
 			done; \
 		done; \
 	done

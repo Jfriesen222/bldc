@@ -165,8 +165,20 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		m->stops = small ? lrk_loops : skate_loops;
 	}
 	inverter_t *inv = &p->inv;
-	if (getenv("QUAD")) {
-		inv->quadratic[0] = atof(getenv("QUAD")) / m->rated;
+	// A single value distorts shunt A. A triple specifies all three
+	// signed gain errors at rated current, e.g. QUAD=0,-.02,.01.
+	const char *quad = getenv("QUAD");
+	if (quad) {
+		double q[3] = {0};
+		char tail;
+		if (sscanf(quad, "%lf,%lf,%lf%c", &q[0], &q[1], &q[2], &tail) != 3 &&
+				sscanf(quad, "%lf%c", &q[0], &tail) != 1) {
+			fprintf(stderr, "Expected QUAD=a or QUAD=a,b,c\n");
+			exit(1);
+		}
+		for (int i = 0; i < 3; i++) {
+			inv->quadratic[i] = q[i] / m->rated;
+		}
 	}
 	uint32_t seed = hardware_id(j) * 2654435761u + 1u;
 	uint32_t noise = (uint32_t)j->seed * 2654435761u + 1u;

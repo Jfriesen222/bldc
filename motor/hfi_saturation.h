@@ -125,6 +125,8 @@ typedef struct {
 	hfi_vec_t dc, first, second, third;
 	float variance, amplitude, boost;
 	unsigned count;
+	hfi_vec_t artifact;
+	float common_variance;
 } hfi_evidence_t;
 
 typedef struct {
