@@ -10,6 +10,7 @@ typedef enum { CLASSIC = 1, V2, V3, V4, V5, RESEARCH, REFERENCE } algorithm_t;
 typedef struct {
 	algorithm_t algo;
 	float r, ld, lq, pm, max_current, bus, f_zv, v_start, v_run, v_max;
+	float reference; // Optional HFI calibration current, independent of the drive limit.
 	float gain, bandwidth;
 	int samples, start_count, ambiguity;
 	bool both_zero, three;

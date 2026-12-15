@@ -222,12 +222,20 @@ static void setup_board(setup_t s) {
 
 // Exercise the actual USB selection and its board limits. Supply only
 // nameplate and electrical parameters. The expected result stays here.
-static void select_response(const char *name, int expected, float amps) {
+static void select_response(const char *name, int expected, float amps, double scale) {
 	job_t j = {.method = "new", .env = "adc10", .profile = "hold", .freq = 1, .volts = 1, .gain = .3, .seed = 68};
 	snprintf(j.motor, sizeof(j.motor), "%s", name);
 	setup_t s;
 	prepare(&j, &plant, &s);
 	machine_t *m = &plant.m;
+	// Scale an analytic winding and its load together. In the ideal
+	// circuit the voltage, flux and trajectory would be unchanged.
+	// Keep the same real shunts, ADC resolution, offsets and inverter.
+	m->rated *= scale;
+	m->inertia *= scale;
+	m->r /= scale;
+	m->ld /= scale;
+	m->lq /= scale;
 	plant.inv = (inverter_t){.bus = 24.4, .adc_step = FAC_CURRENT1, .noise = .010, .dead = 360e-9,
 			.diode = .75, .ron = .0018, .filter = 1.2e-6, .substeps = 1, .sample_delay = .37e-6, .slices = 4};
 	plant.driven = false;
@@ -237,12 +245,16 @@ static void select_response(const char *name, int expected, float amps) {
 	initialize(&plant, .61, 0);
 	setup_board((setup_t){.algo = RESEARCH, .r = m->r, .ld = m->ld, .lq = m->lq, .pm = m->pm,
 			.max_current = amps, .bus = 24.4f, .f_zv = 30000, .bandwidth = 1000});
+	board.conf.l_abs_current_max = fminf(160.f, 1.5f * amps);
 	unsigned start = ms;
 	job(LAB_CALIBRATE, MODEL, HFI_CAL_OK, -1);
 	int32_t i = 12;
 	float a = buffer_get_float32_auto(response, &i);
 	float b = buffer_get_float32_auto(response, &i);
-	printf("MK3 calibration %s -> %u, a %.5f b %.5f (%u ms)\n", name, response[8], a, b, ms - start);
+	float ref = buffer_get_float32_auto(response, &i);
+	printf("MK3 calibration %s %.1f A -> %u, a %.5f b %.5f (%u ms)\n", name, (double)ref,
+			response[8], a, b, ms - start);
+	assert(fabsf(ref - amps) < .01f && plant.max_current < amps);
 	fflush(stdout);
 	assert(response[8] == expected + 1 && isfinite(a) && isfinite(b));
 	assert(starts && stops == starts && ms - start < 15000 && !plant.outside && !plant.inv.early);
@@ -258,7 +270,7 @@ int main(void) {
 		}
 	}
 	setup_board((setup_t){.algo = RESEARCH, .r = .023315f, .ld = 9.07e-6f, .lq = 14.77e-6f,
-			.pm = .00245f, .max_current = 60.f, .f_zv = 30000, .bus = 24.4f, .bandwidth = 2500.f});
+			.pm = .00245f, .max_current = 31.f, .f_zv = 30000, .bus = 24.4f, .bandwidth = 2500.f});
 	mc_configuration *c = &board.conf;
 	c->foc_current_kp = .03f;
 	c->foc_current_ki = 50.f;
@@ -289,6 +301,21 @@ int main(void) {
 	c->foc_hfi_sat_a = a;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	assert(hfi_lab_config_ok(c));
+	// The same stored profile remains usable if the motor current
+	// increases, but a later reduction cannot silently rescale it.
+	c->l_current_max = c->lo_current_max = 120.f;
+	c->l_current_min = c->lo_current_min = -80.f;
+	assert(current_limit(c) == 80.f && hfi_lab_config_ok(c));
+	c->l_current_min_scale = .25f;
+	assert(current_limit(c) == 20.f && !hfi_lab_config_ok(c));
+	c->l_current_min_scale = 1.f;
+	c->l_abs_current_max = 30.f;
+	assert(!hfi_lab_config_ok(c));
+	c->l_abs_current_max = 100.f;
+	c->l_current_max_scale = NAN;
+	assert(!hfi_lab_config_ok(c));
+	c->l_current_max_scale = 1.f;
+	assert(hfi_lab_config_ok(c));
 	// The electrical scale is from the 6374. The inertia, friction,
 	// higher derivatives and switching parasitics are assumptions.
 	for (int dir = -1; dir <= 1; dir += 2) {
@@ -309,12 +336,15 @@ int main(void) {
 	}
 	if (HFI_SAT_EXTENDED) {
 		load_map("data/lrk.bin");
-		select_response("interior", HFI_AXIS, 31.f);
-		select_response("salient", HFI_ROTATING, 31.f);
-		select_response("roundpm", HFI_CURVATURE, 31.f);
-		select_response("lrk", HFI_SLOTS, 14.f);
-		select_response("lrk_ac", HFI_ECHO, 14.f);
-		select_response("wide", HFI_AXIS_SIX, 31.f);
+		const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};
+		for (unsigned k = 0; k < sizeof(current) / sizeof(current[0]); k++) {
+			select_response("interior", HFI_AXIS, current[k], current[k] / 31.);
+		}
+		select_response("salient", HFI_ROTATING, 31.f, 1.);
+		select_response("roundpm", HFI_CURVATURE, 31.f, 1.);
+		select_response("lrk", HFI_SLOTS, 14.f, 1.);
+		select_response("lrk_ac", HFI_ECHO, 14.f, 1.);
+		select_response("wide", HFI_AXIS_SIX, 31.f, 1.);
 	}
 	return 0;
 }

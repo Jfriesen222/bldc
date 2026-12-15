@@ -55,18 +55,20 @@ static volatile bool cancelled;
 static volatile systime_t heartbeat;
 volatile bool hfi_lab_active;
 
-static float normalization(const volatile mc_configuration *c) {
+static float current_limit(const volatile mc_configuration *c) {
 	float high = c->l_current_max * c->l_current_max_scale;
 	float low = -c->l_current_min * c->l_current_min_scale;
-	float limit = fminf(31.f, fminf(high, low));
-	return floorf(limit * 10.f) * .1f;
+	if (!(high > 0.f && low > 0.f && c->l_abs_current_max > 0.f)) {
+		return 0.f;
+	}
+	return fminf(c->l_abs_current_max, fminf(high, low));
 }
 
 static bool has_profile(const volatile mc_configuration *c) {
 	return c->foc_hfi_sat_mode >= 1 && c->foc_hfi_sat_mode <= HFI_AXIS_SIX + 1 &&
 			fabsf(c->foc_hfi_sat_a) < 100.f && fabsf(c->foc_hfi_sat_b) < 100.f &&
-			c->foc_hfi_sat_current >= 5.f &&
-			fabsf(c->foc_hfi_sat_current - normalization(c)) < .05f;
+			c->foc_hfi_sat_current >= 32.f * FAC_CURRENT1 &&
+			c->foc_hfi_sat_current <= current_limit(c);
 }
 
 static bool supported(const volatile mc_configuration *c) {
@@ -313,10 +315,7 @@ FOC_ICODERAM void hfi_lab_adc(bool v7, const float *sample) {
 	}
 	hfi_drive_t p = d->ticks >= d->settle ? d->command : (hfi_drive_t){.mode = HFI_FORCE};
 	bool probe = p.mode == HFI_PROBE || p.mode == HFI_PROBE_FAST || p.mode == HFI_WIND;
-	float limit = !probe ? 15.f : d->start ? 21.f : .84f * d->cfg.current + 2.f;
-	if (limit > d->cfg.current) {
-		limit = d->cfg.current;
-	}
+	float limit = (!probe ? .49f : d->start ? .68f : .90f) * d->cfg.current;
 	if (!(bus >= 21.8f && bus <= 26.f && st->v_bus >= 21.8f && st->v_bus <= 26.f &&
 			bus > c->l_min_vin && bus < c->l_max_vin &&
 			c->lo_current_max >= d->cfg.current && -c->lo_current_min >= d->cfg.current &&
@@ -386,7 +385,7 @@ FOC_ICODERAM void hfi_lab_adc(bool v7, const float *sample) {
 		} else if (p.mode == HFI_ALIGN) {
 			st->vq_int = 0.f;
 		}
-		if (!(fabsf(phase) < 7.f && fabsf(alpha) < 70.f && fabsf(beta) < 70.f &&
+		if (!(fabsf(phase) < 7.f && fabsf(alpha) < c->l_abs_current_max && fabsf(beta) < c->l_abs_current_max &&
 				id * id + iq * iq <= .5f * d->cfg.current * d->cfg.current)) {
 			finish(LAB_LIMIT);
 			return;
@@ -530,13 +529,12 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	}
 	float bus = mc_interface_get_input_voltage_filtered();
 	float temp = mc_interface_temp_fet_filtered();
-	float current = normalization(c);
-	if (!(bus > 22.f && bus < 25.8f && temp > 10.f && temp < 42.f && current >= 5.f &&
-			c->lo_current_max >= current && -c->lo_current_min >= current)) {
+	if (!(bus > 22.f && bus < 25.8f && temp > 10.f && temp < 42.f)) {
 		return LAB_LIMIT;
 	}
 	hfi_cal_t cal = {0};
-	if (operation == LAB_FORWARD || operation == LAB_REVERSE) {
+	bool move = operation == LAB_FORWARD || operation == LAB_REVERSE;
+	if (move) {
 		if (!has_profile(c)) {
 			return LAB_NO_PROFILE;
 		}
@@ -549,9 +547,18 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	if (!d->motor) {
 		return LAB_NOT_IDLE;
 	}
-	d->cfg = (hfi_settings_t){.dt = d->motor->p_dt, .current = current,
+	d->cfg = (hfi_settings_t){.dt = d->motor->p_dt,
 			.ld = d->motor->p_ld, .lq = d->motor->p_lq, .flux = c->foc_motor_flux_linkage,
 			.resistance = c->foc_motor_r, .deadtime = HW_DEAD_TIME_NSEC * 1e-9f};
+	// The wire format stores tenths of an amp. Quantize before we fit
+	// the profile. A change in available current must never rescale it.
+	float room = fminf(9.f, (1.f - 2.f * LAB_MARGIN / LAB_TOP) * ONE_BY_SQRT3 * bus);
+	float current = move ? c->foc_hfi_sat_current :
+			floorf(10.f * hfi_sat_reference(&d->cfg, current_limit(c), .805f * room)) / 10.f;
+	if (!(current >= 32.f * FAC_CURRENT1 && c->lo_current_max >= current && -c->lo_current_min >= current)) {
+		return LAB_LIMIT;
+	}
+	d->cfg.current = current;
 	hfi_sat_defaults(&d->cfg, bus, cal);
 	d->cfg.startup = fminf(d->cfg.startup, 7.9f);
 	d->cfg.gain = c->foc_hfi_sat_gain;

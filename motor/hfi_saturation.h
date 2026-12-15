@@ -215,6 +215,10 @@ typedef enum { HFI_USE_SCAN, HFI_USE_EMF, HFI_WAIT } hfi_launch_t;
 hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, hfi_vec_t second,
 		float rms, float width, hfi_motion_t *motion);
 
+// Commission once with the available phase current and pulse voltage.
+// Store this current with the profile, including when drive limits rise.
+float hfi_sat_reference(const hfi_settings_t *c, float limit, float volts);
+
 // Use the motor measurements and automatic profile (zero for a first
 // scan). The only optional adjustments are running voltage and gain.
 void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal);

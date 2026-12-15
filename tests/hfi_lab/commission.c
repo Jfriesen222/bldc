@@ -38,7 +38,7 @@ static bool cycle(void *context, hfi_drive_t req) {
 		if (!h || !r->p.inv.low_side) {
 			r->peak = fmax(r->peak, hypot(a, b));
 		}
-		if (r->peak > r->s.max_current || r->p.time > 8.) {
+		if (r->peak > r->s.reference || r->p.time > 8.) {
 			return false;
 		}
 		pwm_t next = interrupt_step(d, h, abc, r->p.inv.bus, req.iq, 0);
@@ -89,7 +89,7 @@ int commission(job_t *j, bool report, bool detail) {
 	if (report && !detail) {
 		printf("%s,%s,%d,%.6g,%d,%d,%d,%.8g,%.8g,%.6f,%.6g,%.6g,%.6g,%.6g,%d\n", j->motor, j->env, j->seed,
 				j->angle, code, result.mode, result.invert, result.a, result.b, r.p.time,
-				r.peak / r.s.max_current, r.p.max_current / r.s.max_current, r.travel, r.speed * 30 / M_PI,
+				r.peak / r.s.reference, r.p.max_current / r.s.reference, r.travel, r.speed * 30 / M_PI,
 				r.p.outside);
 	}
 	j->cal = result;

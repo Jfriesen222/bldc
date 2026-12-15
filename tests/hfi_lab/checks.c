@@ -380,6 +380,13 @@ static void check_interface(bool low) {
 		return;
 	}
 	CHECK(hfi_sat_valid(&cfg, cal));
+	CHECK(hfi_sat_reference(&cfg, 4.f, 12.f) == 4.f);
+	CHECK(hfi_sat_reference(&cfg, 150.f, 12.f) == 150.f);
+	CHECK(fabsf(hfi_sat_reference(&cfg, 600.f, 90.f) - 400.f) < .001f);
+	float ramp = .4f * cfg.ld / ((low ? 3.f : 2.5f) * cfg.dt) + cfg.resistance;
+	CHECK(fabsf(hfi_sat_reference(&cfg, 150.f, 1.f) * ramp - 1.f) < 1e-6f);
+	CHECK(!hfi_sat_reference(&cfg, 0.f, 12.f));
+	CHECK(!hfi_sat_reference(&cfg, 150.f, NAN));
 	CHECK(!hfi_sat_valid(NULL, cal));
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.mode = 55}));
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.a = NAN}));

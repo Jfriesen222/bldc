@@ -122,7 +122,16 @@ static void settings(const job_t *j, setup_t *s) {
 		s->lq *= l * (1.f + scale * .01f * random_signed(&r));
 	}
 	s->bandwidth = fminf(2500.f, .1f * s->f_zv) * fminf(1.f, 2.3f * fminf(s->ld, s->lq) / (s->ld + s->lq));
-	hfi_settings_t cfg = {.dt = 2.f / s->f_zv, .current = s->max_current, .ld = s->ld, .lq = s->lq};
+	hfi_settings_t cfg = {.dt = 2.f / s->f_zv, .ld = s->ld, .lq = s->lq, .flux = s->pm, .resistance = s->r};
+	float span = .40f;
+#ifdef HFI_LAB_LOW_SIDE
+	cfg.low_side = true;
+	span = .69f * fminf(.9f, .96f - 960.f / (168000000.f / s->f_zv)) / sqrtf(3.f);
+#endif
+	if (!s->reference) {
+		s->reference = hfi_sat_reference(&cfg, s->max_current, span * s->bus);
+	}
+	cfg.current = s->reference;
 	hfi_sat_defaults(&cfg, s->bus, s->cal);
 	s->ld = cfg.ld;
 	s->lq = cfg.lq;

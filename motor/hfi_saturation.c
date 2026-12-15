@@ -133,6 +133,20 @@ HFI_COLD hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, h
 	return HFI_USE_EMF;
 }
 
+// Use the detected phase-current limit as the unit for calibration.
+// Even the widest scan pulse should reach 40% of that unit. Reserve
+// the full IR drop and keep Ld * I below the measured PM linkage.
+// This is a commissioning calculation. Keep the result with the fit.
+HFI_COLD float hfi_sat_reference(const hfi_settings_t *c, float limit, float volts) {
+	if (!(limit > 0.f && volts > 0.f && c->ld > 0.f && c->dt > 0.f &&
+			c->flux > 0.f && c->resistance >= 0.f)) {
+		return 0.f;
+	}
+	float width = hfi_sat_low_side(c) ? (c->ld < .45f * c->lq ? 4.f : 6.f) : 5.f;
+	float slope = .40f * c->ld / (.5f * c->dt * width);
+	return min_f(limit, min_f(c->flux / c->ld, volts / (c->resistance + slope)));
+}
+
 HFI_COLD void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal) {
 	// Separate measurements on a round rotor can disagree in the
 	// last percent. Leave the axis decision to the directional scan.

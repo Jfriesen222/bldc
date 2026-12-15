@@ -119,7 +119,7 @@ void configure(controller_t *d, setup_t s, float angle) {
 	m->m_pll_phase = angle;
 	d->next_worker = .0005;
 	d->cfg = (hfi_settings_t){.dt = m->p_dt,
-			.current = s.max_current,
+			.current = s.reference > 0 ? s.reference : s.max_current,
 			.sample_limit = c->l_abs_current_max,
 			.ld = s.ld,
 			.lq = s.lq,
@@ -286,7 +286,7 @@ pwm_t current_tick(controller_t *d, bool v7, const float abc[3], float bus, floa
 	// Upstream limits the current vector before control_current(). Keep
 	// the requested d bias, with only the remaining current available for q.
 	if (d->algo == RESEARCH) {
-		float limit = d->cfg.current;
+		float limit = c->l_current_max;
 		utils_truncate_number_abs(&s->id_target, limit);
 		float room = limit * limit - s->id_target * s->id_target;
 		if (iq * iq > room) {
