@@ -37,6 +37,7 @@ compact:
 	$(MAKE) BUILD=$(BUILD)/compact COMPACT=1 check demo
 
 check: both settings adapter normal
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
 
@@ -52,7 +53,7 @@ settings: | $(BUILD)
 BOARD_PLANT := $(addprefix $(BUILD)/,plant.o delta.o hysteresis.o inverter.o relaxation.o cases.o)
 .PHONY: normal
 normal: $(BUILD)/production.inc $(BOARD_PLANT)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DHFI_SAT_LOW_SIDE=0 \
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
 		normal.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c \
 		$(ROOT)/util/utils_math.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/normal
 	$(BUILD)/normal
@@ -88,7 +89,9 @@ clean:
 	rm -f $(BUILD)/low/*.o $(BUILD)/low/*.d $(BUILD)/low/lab $(BUILD)/low/production.inc
 	rm -f $(BUILD)/acfit $(BUILD)/noise
 	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/paired_conf
-	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter
+	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal
+	rm -f $(addprefix $(BUILD)/,adapter.d normal.d stock_conf.d paired_conf.d)
+	rm -f $(BUILD)/low/normal $(BUILD)/low/normal.d
 
 -include $(OBJECTS:.o=.d)
 

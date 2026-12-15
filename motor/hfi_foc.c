@@ -43,7 +43,8 @@ static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool movin
 		m->m_pll_speed = m->m_speed_est_fast = m->m_speed_est_faster = 0.f;
 	}
 	h->prime = moving ? 0 : 4;
-	h->locked = moving;
+	// A seeded tracker can still be measuring its zero-load reference.
+	h->locked = h->sat.status == HFI_TRACKING;
 	h->observer = false;
 	h->injecting = true;
 	return hfi_sat_active(&h->sat);

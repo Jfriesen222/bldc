@@ -38,7 +38,7 @@ static void setup(float angle, int rate, int observer) {
 	plant = (plant_t){.m = {.r = .023315, .ld = 9.07e-6, .lq = 14.77e-6, .pm = .00245,
 			.pairs = 7, .rated = 31, .inertia = .00026, .a30 = .027, .a12 = .0276,
 			.a40 = .007, .a22 = .012, .a04 = .006, .damper = .035, .tau = 90e-6},
-			.inv = {.bus = 24.4, .adc_step = .0805860758, .noise = .010, .dead = 360e-9,
+			.inv = {.bus = 24.4, .low_side = HFI_SAT_LOW_SIDE, .adc_step = .0805860758, .noise = .010, .dead = 360e-9,
 			.diode = .75, .ron = .0018, .filter = 1.2e-6, .substeps = 2, .sample_delay = .37e-6,
 			.slices = 5}, .friction = .00015, .coulomb = .003, .rng = 991};
 	init_poles(&plant.inv, 1.);
@@ -57,7 +57,7 @@ static bool tick(bool v7, float target) {
 		if (m_sat.injecting) {
 			uint32_t duty[3];
 			if (!hfi_foc_voltage(&m_sat, m, true, duty) ||
-					!hfi_foc_seven(&m_sat, abc, st->v_bus, duty)) {
+					!hfi_foc_seven(&m_sat, HFI_SAT_LOW_SIDE ? NULL : abc, st->v_bus, duty)) {
 				return false;
 			}
 			d.write = (pwm_t){duty[0], duty[1], duty[2]};
@@ -158,9 +158,35 @@ static void free_shaft(int rate, int direction) {
 	assert(changes == 3 && forward > 350 && direction * plant.x.speed < -350 && worst < 35);
 }
 
+// A falling speed crossing provides a pole. Slots and Curvature still
+// have to measure their own reference before applying the torque request.
+static void reenter(int rate, hfi_response_t mode, int direction) {
+	setup(.8f, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	d.conf.foc_hfi_sat_mode = mode + 1;
+	d.conf.foc_hfi_sat_b = .025f;
+	d.motor.m_speed_est_fast = direction * 340.f;
+	d.motor.m_phase_now_observer = .8f;
+	assert(hfi_foc_sample(&m_sat, &d.motor, NULL, 24.4f, 360e-9f));
+	assert(m_sat.observer && !m_sat.injecting);
+	d.motor.m_speed_est_fast = direction * 200.f;
+	if (!HFI_SAT_EXTENDED && mode != HFI_AXIS && mode != HFI_AXIS_SIX && mode != HFI_ECHO) {
+		assert(!tick(false, direction * 5.f));
+		return;
+	}
+	assert(tick(false, direction * 5.f));
+	assert(!m_sat.observer && m_sat.injecting);
+	bool settle = mode == HFI_SLOTS || mode == HFI_CURVATURE;
+	assert(m_sat.sat.status == (settle ? HFI_SETTLING : HFI_TRACKING));
+	assert(m_sat.locked == !settle);
+	assert(d.motor.m_motor_state.iq_target == (settle ? 0.f : direction * 5.f));
+}
+
 int main(void) {
 	for (int rate = 30000; rate <= 40000; rate += 10000) {
 		for (int dir = -1; dir <= 1; dir += 2) {
+			for (int mode = HFI_AXIS; mode <= HFI_AXIS_SIX; mode++) {
+				reenter(rate, mode, dir);
+			}
 			free_shaft(rate, dir);
 			run(rate, dir, false, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
 			run(rate, dir, true, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
