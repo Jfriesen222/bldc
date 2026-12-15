@@ -1,0 +1,66 @@
+# Pull complete definitions from this checkout, in dependency order.
+# Require a unique body and the stock shunt-selection markers so that a
+# firmware refactor cannot silently change which controller is compared.
+BEGIN {
+	n = split("foc_precalc_values foc_precalc_live_values foc_precalc_svm " \
+		"update_hfi_samples hfi_update hfi_inject_v1 hfi_inject " \
+		"update_valpha_vbeta control_current", name, " ")
+}
+
+function origin(   path) {
+	path = FILENAME
+	sub(/^.*\/motor\//, "motor/", path)
+	return sprintf("#line %d \"%s\"\n", FNR, path)
+}
+
+/^#define [A-Za-z0-9_]+_CUTOFF_HZ/ { constants = constants $0 "\n" }
+/^#define SHUNT_PICK_THR / { threshold = $0; thresholds++ }
+/else if \(conf_now->foc_current_sample_mode == FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO\) \{$/ {
+	pick = origin() "\n"
+	starts++
+	copying = 1
+	next
+}
+copying && /} else if \(conf_now->foc_current_sample_mode == FOC_CURRENT_SAMPLE_MODE_BEST_SENSOR\)/ {
+	copying = 0
+	stops++
+}
+copying { pick = pick $0 "\n" }
+
+/^(void |static |FOC_ICODERAM )/ {
+	for (i = 1; i <= n; i++) {
+		if (!index($0, " " name[i] "(")) continue
+		definition = origin() $0 "\n"
+		while ($0 !~ /[;{]/ && getline > 0) definition = definition $0 "\n"
+		if ($0 !~ /\) \{$/) next
+		while (getline > 0) {
+			definition = definition $0 "\n"
+			if ($0 == "}") break
+		}
+		if ($0 == "}") {
+			body[i] = definition
+			found[i]++
+		}
+		next
+	}
+}
+
+END {
+	if (thresholds != 1 || starts != 1 || stops != 1 || copying) {
+		print "Unexpected FOC shunt-selection block" > "/dev/stderr"
+		exit 1
+	}
+	print "#ifdef HFI_PICK_SHUNTS"
+	print threshold
+	printf "%s", pick
+	print "#else"
+	printf "%s", constants
+	for (i = 1; i <= n; i++) {
+		if (found[i] != 1) {
+			print "Expected one definition of " name[i] > "/dev/stderr"
+			exit 1
+		}
+		printf "%s", body[i]
+	}
+	print "#endif"
+}

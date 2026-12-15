@@ -1,0 +1,138 @@
+// Host-only plant. All angles and angular speeds are electrical, in SI units.
+#ifndef HFI_LAB_PLANT_H_
+#define HFI_LAB_PLANT_H_
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+	double x, y;
+} vec_t;
+
+typedef enum {
+	ANALYTIC,
+	SMOOTH,
+	STEEP,
+	BIASED,
+	SIXTH,
+	LRK,
+	TEN,
+	SKATE,
+	WIDE,
+	SHORT_STACK,
+	FADED,
+	LRK_AC,
+	TEN_AC,
+	SKATE_AC,
+	WIDE_AC,
+	SHORT_STACK_AC,
+	FADED_AC,
+	SKATE_DELTA,
+	BALDOR,
+	BRUSA
+} model_t;
+
+#define STOPS 3
+
+typedef struct {
+	double radius, rate, gain;
+} stop_t;
+
+typedef struct {
+	const char *name;
+	double r, ld, lq, pm, rated, inertia;
+	int pairs;
+	// Normalized cubic and quartic energy coefficients.
+	double a30, a12, a40, a22, a04;
+	double pm_cos, pm_sin, slot;
+	double damper, tau;
+	model_t model;
+	const stop_t *stops;
+} machine_t;
+
+#define CHARGE_BINS 32
+
+typedef struct {
+	// Charge relative to the bottom rail, and its voltage integral.
+	double q[CHARGE_BINS + 1], area[CHARGE_BINS + 1];
+	double bus, pair, slope;
+} pole_curve_t;
+
+typedef struct {
+	double bus, dead, diode, ron, adc_step, noise, filter;
+	double offset[3], gain[3], pedestal[3];
+	int substeps;
+	bool average, replay, low_side, continuous, supply;
+	uint8_t recording;
+	double tone, tone_phase;
+	double ring, ring_omega, decay_time, kick[3], ring_phase[3];
+	double shunt[3];
+	bool conducting[3];
+	double window, sample_delay;
+	pole_curve_t pole;
+	int slices, early;
+	unsigned clipped;
+	unsigned sample[2];
+} inverter_t;
+
+#define RELAXATION_POLES 8
+
+typedef struct {
+	// d,q are flux linkage states, including magnets.
+	double d, q, z, zd, zq, theta, speed;
+	vec_t lag[RELAXATION_POLES]; // rotor flux minus each slow internal state
+	double lag_z[RELAXATION_POLES];
+	vec_t memory[STOPS];
+} state_t;
+
+typedef struct {
+	double id, iq, iz, torque, loss, energy, ac_loss;
+	vec_t i;
+	double pd, pq, gdd, gdq, gqq, static_d, static_q;
+	bool invalid;
+} field_t;
+
+// Simulator-only waveform integrals over the scoring window.
+typedef struct {
+	bool running, score;
+	double target;
+	double d_mean, q_mean, t_mean, turn_on, diode;
+	double id, iq, id2, iq2, iz2, iq_err, torque, torque2;
+	double i_hp2, t_hp2, loss, max_current, max_torque, duration;
+} waveform_t;
+
+typedef struct {
+	waveform_t wave;
+	machine_t m;
+	inverter_t inv;
+	state_t x;
+	field_t at;
+	vec_t sensed;
+	double load, friction, coulomb, stiction, acceleration;
+	bool driven, outside;
+	uint32_t rng;
+	double time, work, heat, shaft_work, max_current;
+} plant_t;
+
+typedef struct {
+	uint32_t a, b, c;
+} pwm_t;
+
+void load_delta(void);
+double delta_energy(state_t s, field_t *f, double *dtheta);
+void load_noise(void);
+void load_map(const char *path);
+void stop_field(const machine_t *m, const state_t *x, field_t *f);
+double stop_advance(const machine_t *m, const state_t *a, state_t *b, double dt);
+field_t magnetic_field(const machine_t *m, state_t x);
+void initialize(plant_t *p, double theta, double speed);
+vec_t predict_current(const plant_t *p, vec_t v, double dt);
+void apply_voltage(plant_t *p, vec_t v, double dt);
+void phase_currents(vec_t ab, double abc[3]);
+void init_poles(inverter_t *inv, double scale);
+double slew(const pole_curve_t *c, double *fraction, double step, double diode);
+void switch_half(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt);
+void sample_adc(plant_t *p, bool v7, double currents[3]);
+double random_signed(uint32_t *state);
+
+#endif

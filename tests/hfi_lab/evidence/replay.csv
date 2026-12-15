@@ -1,0 +1,9 @@
+rate,shunts,test,motors,triggers,max_urad,max_uv,max_ticks,state_bytes,max_cycles,warm_max
+40000,low,estimator,7,9382,0,0,,924,2954,3179
+40000,phase,estimator,7,8792,0,0,,924,3146,3386
+40000,low,controller,7,9382,0,0,0,924,3302,3696
+40000,phase,controller,7,8792,0,0,0,924,3405,3700
+native,low,estimator,7,7371,0,0,,924,2954,3179
+native,phase,estimator,7,7037,0,0,,924,3146,3386
+native,low,controller,7,7371,0,0,0,924,3302,3695
+native,phase,controller,7,7037,0,0,0,924,3405,3700

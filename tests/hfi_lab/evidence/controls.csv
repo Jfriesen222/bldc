@@ -1,0 +1,7 @@
+rate,shunts,motor,n,accepted
+40000,low,linear,30,0
+40000,low,magnet_linear,30,0
+40000,low,round,30,0
+40000,phase,linear,30,0
+40000,phase,magnet_linear,30,0
+40000,phase,round,30,0

@@ -1,0 +1,86 @@
+// Reproduce the inductance measurement on a free shaft. Use the real HFI
+// injection and FFT functions, with a deterministic polling phase in place
+// of the firmware's RTOS sleeps. No estimator under test sees the rotor.
+#include "cases.h"
+#include "mcconf_default.h"
+#include <math.h>
+#include <stdio.h>
+
+typedef struct {
+	double ld, lq, current, peak;
+} estimate_t;
+
+static void sample(estimate_t *e, hfi_state_t *h) {
+	float re, im, offset, current;
+	h->fft_bin0_func((float *)h->buffer, &offset, &im);
+	h->fft_bin0_func((float *)h->buffer_current, &current, &im);
+	h->fft_bin2_func((float *)h->buffer, &re, &im);
+	float amplitude = 2.f * hypotf(re, im);
+	e->ld += 0.9 / (offset + amplitude);
+	e->lq += 0.9 / (offset - amplitude);
+	e->current += current;
+}
+
+static estimate_t measure(plant_t p, setup_t s, double duty, int n) {
+	s.algo = CLASSIC;
+	s.samples = 32;
+	s.both_zero = false;
+	s.ambiguity = FOC_AMB_MODE_SIX_VECTOR;
+	s.start_count = MCCONF_FOC_HFI_START_SAMPLES;
+	s.f_zv = fmin(30000., s.f_zv);
+	s.v_max = s.v_start = s.v_run = duty * s.bus / sqrt(3.);
+	controller_t drive;
+	configure(&drive, s, 0);
+	unsigned top = drive.motor.p_svm_top;
+	pwm_t command = {top / 2, top / 2, top / 2};
+	estimate_t est = {0};
+	double dt = 1. / s.f_zv;
+	hfi_state_t *h = &drive.motor.m_hfi;
+	double read = 0;
+	for (int count = 0; count < n && p.time < .23;) {
+		for (int half = 0; half < 2; half++) {
+			double abc[3];
+			sample_adc(&p, half, abc);
+			pwm_t next = interrupt_step(&drive, half, abc, p.inv.bus, 0, 0);
+			switch_half(&p, command, top, half, dt);
+			command = next;
+		}
+		if (!read && h->ready) {
+			read = .001 * ceil(p.time * 1000) + .010;
+		}
+		if (read && p.time >= read) {
+			sample(&est, h);
+			count++;
+			read += .010;
+		}
+	}
+	est.ld /= n;
+	est.lq /= n;
+	est.current /= n;
+	est.peak = p.max_current;
+	return est;
+}
+
+measurement_t detect(const job_t *j, bool report) {
+	plant_t p;
+	setup_t s;
+	prepare(j, &p, &s);
+	initialize(&p, j->angle * M_PI / 180., 0.);
+	p.driven = false;
+	p.friction = .00015;
+	double use = 0;
+	for (double duty = .02; duty < .5; duty *= 1.5) {
+		estimate_t e = measure(p, s, duty, 1);
+		use = duty;
+		if (e.current >= .512578125 * s.max_current) {
+			break;
+		}
+	}
+	estimate_t e = measure(p, s, use, 10);
+	if (report) {
+		printf("%s,%s,%d,%.6g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g\n", j->motor, j->env, j->seed,
+				j->angle, use, e.current / s.max_current, e.peak / s.max_current, e.ld, e.lq, e.ld / p.m.ld,
+				e.lq / p.m.lq, s.bus, s.max_current, s.f_zv);
+	}
+	return (measurement_t){e.ld, e.lq, s.bus, s.max_current, s.f_zv};
+}

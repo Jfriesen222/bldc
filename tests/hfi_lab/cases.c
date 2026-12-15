@@ -1,0 +1,378 @@
+#include "cases.h"
+#include "mcconf_default.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The first two magnetic fits use measured constants from Jebai et al.
+// (arXiv:1207.5743, table I). Drive settings, rotor inertias and the VESC-size
+// examples are simulation assumptions. lrk uses the independent FE solution.
+// Positive current limits from the minor-loop FE fits. Divide by flux
+// threshold for the incremental reluctances.
+static const stop_t lrk_loops[STOPS] = {{14.e-6, 1.e5, .00961518 / 14.e-6}, {42.e-6, 0., .00269542 / 42.e-6},
+		{126.e-6, 0., .01159452 / 126.e-6}};
+static const stop_t skate_loops[STOPS] = {{25.125e-6, 1.e5, .01326977 / 25.125e-6},
+		{75.375e-6, 0., .02720257 / 75.375e-6}, {226.125e-6, 0., .08602975 / 226.125e-6}};
+
+static const spec_t models[] = {{{"ipm750", 1.52, 9.15e-3, 13.58e-3, .196, 4.51, .006, 3, .039, .053, .0051,
+										 .0171, .0060, 0, 0, 0, 0, 0, ANALYTIC, NULL},
+										400, .005, 8000},
+		{{"spm1500", 2.10, 7.86e-3, 8.18e-3, .155, 5.19, .009, 5, .056, .055, .0164, .027, .0067, 0, 0, 0, 0, 0,
+				 ANALYTIC, NULL},
+				400, .005, 8000},
+		{{"interior", .025, 25e-6, 35e-6, .005, 50, .0015, 7, .039, .045, .007, .016, .007, .002, -.002, .004,
+				 .035, 95e-6, ANALYTIC, NULL},
+				48, .16117, 30000},
+		{{"outrunner", .018, 14e-6, 16.2e-6, .0038, 60, .00095, 7, .043, .032, .008, .013, .005, .0025, -.001,
+				 .006, .025, 90e-6, ANALYTIC, NULL},
+				48, .16117, 30000},
+		{{"hub", .067, 77e-6, 99e-6, .014, 40, .04, 15, .026, .022, .006, .009, .006, .003, .002, .005, .04,
+				 125e-6, ANALYTIC, NULL},
+				60, .08058, 25000},
+		{{"lrk", .075, 24.8e-6, 26.3e-6, .00113, 14, .000004, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, LRK, NULL}, 24,
+				.04029, 30000},
+		{{"lrk_ac", .075, 24.8e-6, 26.3e-6, .00113, 14, .000004, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, LRK_AC, NULL},
+				24, .04029, 30000},
+		{{"ten", .075, 15.2e-6, 22.0e-6, .00137, 14, .000004, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEN, NULL}, 24,
+				.04029, 30000},
+		{{"ten_ac", .075, 15.2e-6, 22.0e-6, .00137, 14, .000004, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEN_AC, NULL},
+				24, .04029, 30000},
+		{{"skate", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SKATE_AC,
+				 NULL},
+				48, .08058, 30000},
+		{{"faded", .01335, 9.59e-6, 11.57e-6, .00402, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, FADED_AC,
+				 NULL},
+				48, .08058, 30000},
+		{{"faded_dc", .01335, 9.59e-6, 11.57e-6, .00402, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, FADED,
+				 NULL},
+				48, .08058, 30000},
+		{{"skate_delta", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				 SKATE_DELTA, NULL},
+				48, .08058, 30000},
+		{{"skate_dc", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SKATE,
+				 NULL},
+				48, .08058, 30000},
+		{{"wide", .01335, 12.1e-6, 12.7e-6, .00406, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, WIDE_AC,
+				 NULL},
+				48, .08058, 30000},
+		{{"wide_dc", .01335, 12.1e-6, 12.7e-6, .00406, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, WIDE,
+				 NULL},
+				48, .08058, 30000},
+		{{"short", .0125, 11.4e-6, 12.1e-6, .00354, 67., .00023, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				 SHORT_STACK_AC, NULL},
+				48, .08058, 30000},
+		{{"short_dc", .0125, 11.4e-6, 12.1e-6, .00354, 67., .00023, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				 SHORT_STACK, NULL},
+				48, .08058, 30000},
+		{{"baldor", .63, .024465, .13843, .44521143, 12.45, .034, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BALDOR,
+				 NULL},
+				660, .014, 8000},
+		{{"brusa", .047, .00009, .001156, .04171608, 110.31, .04, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BRUSA, NULL},
+				400, .16117, 16000},
+		{{"smooth", .02, 22e-6, 22e-6, .0041, 45, .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, .03, 80e-6, SMOOTH, NULL},
+				48, .08058, 30000},
+		{{"steep", .02, 22e-6, 22e-6, .0041, 45, .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, .03, 80e-6, STEEP, NULL}, 48,
+				.08058, 30000},
+		{{"roundpm", .02, 22e-6, 22e-6, .0041, 45, .0011, 7, .056, .055, .0164, .027, .0067, 0, 0, 0, .03,
+				 80e-6, ANALYTIC, NULL},
+				48, .08058, 30000},
+		// Rotor geometry is isotropic. The entire differential gap is
+		// produced by magnet bias, with the same parameters in the two
+		// high-armature-reaction examples but a different B-H curve.
+		{{"magnet", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BIASED,
+				 NULL},
+				48, .08058, 30000},
+		{{"magnet_hot", .02, 19.64e-6, 22.e-6, .0012, 45., .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BIASED,
+				 NULL},
+				48, .08058, 30000},
+		{{"magnet_six", .02, 19.64e-6, 22.e-6, .0012, 45., .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SIXTH, NULL},
+				48, .08058, 30000},
+		{{"magnet_weak", .02, 21.1e-6, 22.e-6, .0021, 45., .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BIASED,
+				 NULL},
+				48, .08058, 30000},
+		{{"magnet_linear", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				 ANALYTIC, NULL},
+				48, .08058, 30000},
+		{{"linear", .025, 25e-6, 35e-6, .005, 50, .002, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ANALYTIC, NULL}, 48,
+				.16117, 30000},
+		{{"round", .025, 30e-6, 30e-6, .005, 50, .002, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ANALYTIC, NULL}, 48,
+				.16117, 30000}};
+
+static void unknown(const char *s) {
+	fprintf(stderr, "Unknown experiment parameter '%s'\n", s);
+	exit(2);
+}
+
+static uint32_t hardware_id(const job_t *j) {
+	return j->board ? (uint32_t)j->board : (uint32_t)j->seed;
+}
+
+static void settings(const job_t *j, setup_t *s) {
+	if (j->ld > 0 && j->lq > 0) {
+		s->ld = j->ld;
+		s->lq = j->lq;
+	}
+	if (getenv("MOTOR_ERR")) {
+		uint32_t r = (hardware_id(j) * 2654435761u + 34897u);
+		float scale = atof(getenv("MOTOR_ERR"));
+		s->pm *= 1.f + scale * .12f * random_signed(&r);
+		s->r *= 1.f + scale * .20f * random_signed(&r);
+		float l = 1.f + scale * .09f * random_signed(&r);
+		s->ld *= l * (1.f + scale * .01f * random_signed(&r));
+		s->lq *= l * (1.f + scale * .01f * random_signed(&r));
+	}
+	s->bandwidth = fminf(2500.f, .1f * s->f_zv) * fminf(1.f, 2.3f * fminf(s->ld, s->lq) / (s->ld + s->lq));
+	hfi_settings_t cfg = {.dt = 2.f / s->f_zv, .current = s->max_current, .ld = s->ld, .lq = s->lq};
+	hfi_sat_defaults(&cfg, s->bus, s->cal);
+	s->v_start = cfg.startup;
+	s->v_run = cfg.run * j->volts;
+	s->v_max = s->v_run;
+	if (j->running > 0 && s->algo <= V5) {
+		s->v_start = j->startup;
+		s->v_run = j->running;
+		s->v_max = j->maximum;
+		if (s->start_count && j->scans > 0) {
+			s->start_count = j->scans;
+		}
+	}
+	s->gain = j->gain;
+}
+
+bool stress_supply(const job_t *j) {
+	return !strcmp(j->env, "stress") || !strcmp(j->env, "mk3plus") || !strcmp(j->env, "supply") ||
+			!strcmp(j->env, "ring") || !strcmp(j->env, "ringplus");
+}
+
+void prepare(const job_t *j, plant_t *p, setup_t *s) {
+	const spec_t *cfg = NULL;
+	bool small = !strcmp(j->motor, "lrk_hy"), large = !strcmp(j->motor, "skate_hy");
+	bool drift = !strcmp(j->motor, "drift");
+	const char *name = small ? "lrk_ac" : large ? "skate" : drift ? "faded" : j->motor;
+	for (size_t i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+		if (!strcmp(models[i].motor.name, name)) {
+			cfg = &models[i];
+		}
+	}
+	if (!cfg) {
+		unknown(j->motor);
+	}
+	memset(p, 0, sizeof(*p));
+	p->m = cfg->motor;
+	machine_t *m = &p->m;
+	if (small || large) {
+		m->stops = small ? lrk_loops : skate_loops;
+	}
+	inverter_t *inv = &p->inv;
+	uint32_t seed = hardware_id(j) * 2654435761u + 1u;
+	uint32_t noise = (uint32_t)j->seed * 2654435761u + 1u;
+	p->rng = noise ^ 0xd1189ec5u;
+	p->driven = true;
+	inv->substeps = 2;
+#ifdef HFI_LAB_LOW_SIDE
+	inv->low_side = true;
+#endif
+	inv->bus = cfg->bus;
+	// Default settings use the same voltage scale. The pulse shape,
+	// actual current ripple and dissipation differ between carriers.
+	// The configured inductances follow the 0.9 multiplier in detection.
+	*s = (setup_t){.r = m->r,
+			.ld = .9 * m->ld,
+			.lq = .9 * m->lq,
+			.pm = drift ? .00416 : m->pm, // Preserve the original measurement after remanence changes.
+			.max_current = m->rated,
+			.bus = cfg->bus,
+			.f_zv = cfg->zv * j->freq,
+			.samples = 16,
+			.start_count = 0,
+			.ambiguity = FOC_AMB_MODE_SIX_VECTOR};
+	s->cal = j->cal;
+	if (getenv("J")) {
+		m->inertia *= atof(getenv("J"));
+	}
+	if (getenv("DRAG")) {
+		p->coulomb = atof(getenv("DRAG")) * 1.5 * m->pairs * m->pm * m->rated;
+	}
+	if (getenv("STICK")) {
+		p->stiction = atof(getenv("STICK")) * 1.5 * m->pairs * m->pm * m->rated;
+	}
+	s->deadtime = cfg->bus > 200 ? 1e-6f : 360e-9f;
+	// Real board gain and nominal dead time for the ARM-in-the-loop
+	// comparison. Use the same scale during detection and commissioning.
+	const char *board = getenv("HFI_BOARD");
+	double lsb = cfg->adc;
+	if (board) {
+		if (cfg->bus > 60) {
+			unknown(j->motor);
+		}
+		if (inv->low_side && !strcmp(board, "75_100")) {
+			lsb = 3.3 / 4095 / .01;
+			s->deadtime = 660e-9f;
+		} else if (inv->low_side && !strcmp(board, "duet")) {
+			lsb = 3.3 / 4095 / .005;
+			s->deadtime = 300e-9f;
+		} else if (inv->low_side && !strcmp(board, "hv200")) {
+			lsb = 3.44 / 4095 / (.01 / 3.);
+			s->deadtime = 660e-9f;
+		} else if (!inv->low_side && !strcmp(board, "60_mk3")) {
+			lsb = 3.3 / 4095 / .01;
+		} else {
+			unknown(board);
+		}
+		// Host-only counterfactual for the board sensitivity study.
+		// Keep the gain, ADC aperture and seed fixed while changing
+		// the configured blanking interval on both drive and plant.
+		if (getenv("BLANK_NS")) {
+			s->deadtime = atof(getenv("BLANK_NS")) * 1e-9;
+		}
+	}
+	if (!strcmp(j->method, "fft")) {
+		s->algo = CLASSIC;
+	} else if (!strcmp(j->method, "v2")) {
+		s->algo = V2;
+	} else if (!strcmp(j->method, "v3")) {
+		s->algo = V3;
+	} else if (!strcmp(j->method, "v4")) {
+		s->algo = V4;
+	} else if (!strcmp(j->method, "v4abc") || !strcmp(j->method, "v2abc")) {
+		s->algo = !strcmp(j->method, "v4abc") ? V4 : V2;
+		s->three = true;
+	} else if (!strcmp(j->method, "v5")) {
+		s->algo = V5;
+	} else if (!strcmp(j->method, "v5both")) {
+		s->algo = V5;
+		s->both_zero = true;
+#ifdef HFI_LAB_LOW_SIDE
+		unknown("V7 current is unavailable with low-side shunts");
+#endif
+	} else if (!strcmp(j->method, "v4double") || !strcmp(j->method, "v4single")) {
+		s->algo = V4;
+		s->ambiguity =
+				!strcmp(j->method, "v4double") ? FOC_AMB_MODE_D_DOUBLE_PULSE : FOC_AMB_MODE_D_SINGLE_PULSE;
+	} else if (!strcmp(j->method, "new")) {
+		s->algo = RESEARCH;
+	} else if (!strcmp(j->method, "encoder")) {
+		s->algo = REFERENCE;
+	} else {
+		unknown(j->method);
+	}
+	if (j->samples > 0) {
+		s->samples = j->samples;
+	}
+	if (j->ambiguity) {
+		s->ambiguity = j->ambiguity == 1 ? FOC_AMB_MODE_D_SINGLE_PULSE : FOC_AMB_MODE_D_DOUBLE_PULSE;
+	}
+	if (s->algo != REFERENCE && strncmp(j->profile, "warm_", 5) && strcmp(j->profile, "acquire")) {
+		s->start_count = s->ambiguity == FOC_AMB_MODE_SIX_VECTOR ? MCCONF_FOC_HFI_START_SAMPLES : 32;
+	}
+	if (!strcmp(j->env, "average") || !strcmp(j->env, "ideal")) {
+		inv->average = !strcmp(j->env, "average");
+		s->deadtime = 0;
+		settings(j, s);
+		return;
+	}
+	inv->recording = !strcmp(j->env, "pack") ? 1 : !strcmp(j->env, "laptop") ? 2 : 0;
+	bool replay = inv->recording || !strcmp(j->env, "mk3") || !strcmp(j->env, "mk3plus");
+	bool stress = stress_supply(j);
+	bool quiet = !strcmp(j->env, "battery5") || !strcmp(j->env, "battery10");
+	bool analog = !strcmp(j->env, "adc5") || !strcmp(j->env, "adc10");
+	bool cell = !strcmp(j->env, "cell5") || !strcmp(j->env, "cell10");
+	if (!stress && !replay && !quiet && !analog && !cell && strcmp(j->env, "bench") && strcmp(j->env, "fine")) {
+		unknown(j->env);
+	}
+	bool industrial = cfg->bus > 200;
+	inv->substeps = !strcmp(j->env, "fine") ? 4 : 2;
+	inv->dead = board ? s->deadtime : industrial ? 1.0e-6 : 300e-9;
+	inv->diode = industrial ? 1.2 : .75;
+	inv->ron = industrial ? .035 : .0018;
+	inv->adc_step = lsb;
+	inv->noise = lsb * (stress ? 1.10 : .42);
+	inv->filter = industrial ? 3e-6 : 1.2e-6;
+	for (int i = 0; i < 3; i++) {
+		inv->gain[i] = (stress ? .012 : .003) * random_signed(&seed);
+		inv->offset[i] = (stress ? 2 : .4) * lsb * random_signed(&seed);
+		inv->pedestal[i] = (stress ? 1.75 : .18) * lsb * random_signed(&seed);
+	}
+	// Noise at the shunt, in A RMS per phase. The effective-resolution
+	// scenarios retain clipping and gain mismatch. The adc scenarios put
+	// the noise ahead of each board's original 12-bit quantizer.
+	if (quiet || analog || cell) {
+		inv->noise = strchr(j->env, '5') ? .005 : .010;
+		inv->continuous = !analog;
+		memset(inv->offset, 0, sizeof(inv->offset));
+		memset(inv->pedestal, 0, sizeof(inv->pedestal));
+	}
+	if (!strcmp(j->env, "supply") || !strcmp(j->env, "ringplus")) {
+		// Synthetic switching supply aggressor. This is a stress case,
+		// not a measurement of a particular bench supply.
+		inv->supply = true;
+		inv->tone = (2.0 + .46 * random_signed(&seed)) * s->f_zv;
+		inv->tone_phase = M_PI * random_signed(&seed);
+		if (j->board) {
+			inv->tone_phase = M_PI * random_signed(&noise);
+		}
+		if (getenv("TONE")) {
+			inv->tone = (2. + atof(getenv("TONE"))) * s->f_zv;
+		}
+		if (getenv("NO_TONE")) {
+			inv->supply = false;
+		}
+	}
+	if (replay || cell) {
+		if (industrial) {
+			unknown("MK3 recording is for low-voltage cases");
+		}
+		inv->replay = replay;
+		inv->dead = 360e-9;
+		uint32_t start = j->board ? noise : seed;
+		inv->sample[0] = start % 24000;
+		inv->sample[1] = (inv->sample[0] + 7139 + start % 9111) % 24000;
+		s->f_zv = 30000;
+		s->bus = inv->recording ? 24.5 : 26.1;
+		inv->bus = s->bus;
+		inv->adc_step = 3.3 / 4095 / .01;
+		if (replay && !stress) {
+			inv->noise = 0;
+			memset(inv->offset, 0, sizeof(inv->offset));
+			memset(inv->pedestal, 0, sizeof(inv->pedestal));
+		}
+	}
+	if (stress) {
+		double scale = 1 + .15 * random_signed(&seed);
+		s->ld *= scale * (1 + .02 * random_signed(&seed));
+		s->lq *= scale * (1 + .02 * random_signed(&seed));
+		inv->bus *= 1 + .15 * random_signed(&seed);
+		inv->filter *= 1.4 + .65 * random_signed(&seed);
+		inv->dead *= 1.2 + .6 * random_signed(&seed);
+		m->r *= 1.17 + .23 * random_signed(&seed);
+		if (m->model != LRK && m->model != TEN && m->model != LRK_AC && m->model != TEN_AC) {
+			if (m->model == ANALYTIC) {
+				m->pm *= 1 - .05 * random_signed(&seed);
+			}
+			m->damper += .018 * (1 + random_signed(&seed));
+			m->tau = 3.5 / s->f_zv;
+		}
+	}
+	// Unmeasured switching pickup. A deliberately demanding independent
+	// disturbance, specified in equivalent shunt amps at a fresh edge.
+	if (!strncmp(j->env, "ring", 4) || getenv("RING")) {
+		inv->ring = getenv("RING") ? atof(getenv("RING")) : .05;
+		inv->ring *= m->rated;
+		inv->ring_omega = 2. * M_PI * (.9 + .45 * random_signed(&seed)) * 1.e6;
+		inv->decay_time = (1.35 + .70 * random_signed(&seed)) * 1.e-6;
+		for (int j = 0; j < 3; j++) {
+			inv->ring_phase[j] = M_PI * random_signed(&seed);
+		}
+	}
+	if (board && getenv("EXACT_BLANK")) {
+		inv->dead = s->deadtime;
+	}
+	inv->sample_delay = getenv("SHIFT") ? atof(getenv("SHIFT")) * 1.e-6 : .37e-6;
+	inv->slices = getenv("SLICES") ? atoi(getenv("SLICES")) : 8;
+	if (getenv("SUB")) {
+		inv->substeps = atoi(getenv("SUB"));
+	}
+	if (!industrial) {
+		init_poles(inv, getenv("COSS") ? atof(getenv("COSS")) : 1.);
+	}
+	settings(j, s);
+}

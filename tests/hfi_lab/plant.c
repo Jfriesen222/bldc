@@ -1,0 +1,572 @@
+// Nonlinear PMSM and switching inverter. This is deliberately independent of
+// the float controller: no plant state (including the rotor angle) is an input
+// to the estimator.
+#include "plant.h"
+#include "relaxation.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define SQRT3 1.7320508075688772935
+#define NT 24
+#define NX 24
+#define NY 25
+
+typedef struct {
+	const char *path;
+	double pm, reference_current, reference_l, limit;
+} fe_scale_t;
+
+static const fe_scale_t fe_scale[] = {{"data/lrk.bin", .00113, 20, 25e-6, 26},
+		{"data/ten.bin", .00137, 20, 25e-6, 26}, {"data/skate.bin", .00416, 75, 12.5e-6, 100},
+		{"data/wide.bin", .00406, 100, 12.5e-6, 100}, {"data/short.bin", .00354, 100, 12.5e-6, 100},
+		{"data/faded.bin", .00402, 75, 12.5e-6, 100}};
+static float fe[FADED - LRK + 1][NT][NX][NY];
+static bool loaded;
+static float baldor[23 * 29], brusa[33 * 33];
+static void read_surface(const char *path, float *values, size_t size) {
+	FILE *f = fopen(path, "rb");
+	if (!f || fread(values, size, 1, f) != 1 || fgetc(f) != EOF) {
+		fprintf(stderr, "Cannot read coenergy surface %s\n", path);
+		exit(2);
+	}
+	fclose(f);
+}
+
+void load_map(const char *path) {
+	load_spectra();
+	load_delta();
+	read_surface("data/baldor.bin", baldor, sizeof(baldor));
+	read_surface("data/brusa.bin", brusa, sizeof(brusa));
+	for (int i = 0; i <= FADED - LRK; i++) {
+		read_surface(i == 0 ? path : fe_scale[i].path, (float *)fe[i], sizeof(fe[i]));
+	}
+	loaded = true;
+}
+
+static double clamp(double x, double lo, double hi) {
+	return fmin(hi, fmax(x, lo));
+}
+
+static int basis(double v, double *b, double *d) {
+	if (!isfinite(v)) {
+		v = 1;
+	}
+	int i = (int)floor(v);
+	double t = v - i;
+	double u = 1.0 - t;
+	b[0] = u * u * u / 6.0;
+	b[1] = (4.0 - t * t * (6.0 - 3.0 * t)) / 6.0;
+	b[2] = (4.0 - u * u * (6.0 - 3.0 * u)) / 6.0;
+	b[3] = t * t * t / 6.0;
+	d[0] = -0.5 * u * u;
+	d[1] = t * (1.5 * t - 2.0);
+	d[2] = u * (2.0 - 1.5 * u);
+	d[3] = 0.5 * t * t;
+	return i - 1;
+}
+
+// Cubic tensor spline of the residual after subtracting a linear machine.
+// Differentiate the same potential with respect to flux and angle.
+static void fe_energy(const machine_t *m, state_t s, field_t *f, double *dtheta) {
+	int index = m->model - LRK;
+	if (spectrum(m->model)) {
+		index = m->model == SKATE_DELTA ? SKATE - LRK : m->model - LRK_AC;
+	}
+	const fe_scale_t *cfg = &fe_scale[index];
+	const double scale = cfg->reference_l * cfg->reference_current;
+	double x = (s.d - cfg->pm) / scale;
+	double y = s.q / scale;
+	double a = remainder(s.theta, M_PI / 3.) * (3.0 * NT / M_PI);
+	double bx[4], by[4], bt[4], dx[4], dy[4], dt[4];
+	int i = basis(clamp(x / 0.15 + 14, 1, NX - 2.001), bx, dx);
+	int j = basis(clamp(y / 0.15 + 12, 1, NY - 2.001), by, dy);
+	int k = basis(a, bt, dt);
+	double h = 0, hx = 0, hy = 0, ht = 0;
+	for (int t = 0; t < 4; t++) {
+		int plane = ((k + t) % NT + NT) % NT;
+		for (int r = 0; r < 4; r++) {
+			const float *row = &fe[index][plane][i + r][j];
+			double v = 0, w = 0;
+			for (int c = 0; c < 4; c++) {
+				v += by[c] * row[c];
+				w += dy[c] * row[c];
+			}
+			h += v * bt[t] * bx[r];
+			hx += v * bt[t] * dx[r];
+			hy += w * bt[t] * bx[r];
+			ht += v * dt[t] * bx[r];
+		}
+	}
+	f->id = cfg->reference_current * (x + hx / 0.15);
+	f->iq = cfg->reference_current * (y + hy / 0.15);
+	f->energy = scale * cfg->reference_current * (0.5 * (x * x + y * y) + h);
+	*dtheta = scale * cfg->reference_current * ht * (3.0 * NT / M_PI);
+	f->invalid =
+			fabs(f->id) > cfg->limit || fabs(f->iq) > cfg->limit || x < -1.95 || x >= 1.2 || fabs(y) >= 1.65;
+}
+
+// Evaluate a scalar coenergy W(i). The gradient gives flux linkage and
+// the Hessian gives differential inductance.
+static void coenergy(model_t model, state_t s, field_t *f) {
+	bool small = model == BALDOR;
+	const float *table = small ? baldor : brusa;
+	int nx = small ? 23 : 33, ny = small ? 29 : 33;
+	double step = small ? 2. : 10., ref = small ? .03 : .0004;
+	double x[4], y[4], u[4], v[4];
+	int i = basis(clamp(s.d / step + nx / 2, 1, nx - 2.0000001), x, u);
+	int j = basis(clamp(s.q / step + ny / 2, 1, ny - 2.0000001), y, v);
+	double a = clamp(s.d / step + nx / 2, 1, nx - 2.0000001) - i - 1;
+	double b = clamp(s.q / step + ny / 2, 1, ny - 2.0000001) - j - 1;
+	double uu[4] = {1 - a, 3 * a - 2, 1 - 3 * a, a};
+	double vv[4] = {1 - b, 3 * b - 2, 1 - 3 * b, b};
+	double w = 0, pd = 0, pq = 0, dd = 0, dq = 0, qq = 0;
+	for (int r = 0; r < 4; r++) {
+		const float *row = &table[(i + r) * ny + j];
+		double h = 0, hy = 0, hyy = 0;
+		for (int c = 0; c < 4; c++) {
+			h += row[c] * y[c];
+			hy += row[c] * v[c];
+			hyy += row[c] * vv[c];
+		}
+		w += x[r] * h;
+		pd += u[r] * h;
+		pq += x[r] * hy;
+		dd += uu[r] * h;
+		dq += u[r] * hy;
+		qq += x[r] * hyy;
+	}
+	f->id = s.d;
+	f->iq = s.q;
+	f->pd = ref * step * pd;
+	f->pq = ref * step * pq;
+	double scale = 1. / (ref * (dd * qq - dq * dq));
+	f->gdd = qq * scale;
+	f->gdq = -dq * scale;
+	f->gqq = dd * scale;
+	f->energy = s.d * f->pd + s.q * f->pq - ref * step * step * w;
+}
+
+// Solve psi = grad W(i) in the two measured maps. Keeping psi as the
+// integrator state is important. Even an isolated switching interval can
+// span a large change in differential inductance. A forward step in i would
+// not necessarily return to the same flux after a balanced pulse pair.
+static void invert_flux(const machine_t *m, state_t s, field_t *f, const field_t *last) {
+	double md = m->model == BALDOR ? 20 : 145;
+	double mq = m->model == BALDOR ? 26 : 145;
+	double d = 0, q = 0;
+	if (last) {
+		double x = s.d - last->pd, y = s.q - last->pq;
+		d = last->static_d + last->gdd * x + last->gdq * y;
+		q = last->static_q + last->gdq * x + last->gqq * y;
+	}
+	double prev_d = 0, prev_q = 0, prev_cost = 0;
+	for (int it = 0; it < 32; it++) {
+		d = clamp(d, -md, md);
+		q = clamp(q, -mq, mq);
+		coenergy(m->model, (state_t){.d = d, .q = q}, f);
+		double x = s.d - f->pd, y = s.q - f->pq;
+		double cost = -f->energy - d * x - q * y;
+		if (it && cost > prev_cost + 1e-13) {
+			d = .5 * (prev_d + d);
+			q = .5 * (prev_q + q);
+			continue;
+		}
+		double a = f->gdd * x + f->gdq * y;
+		double b = f->gdq * x + f->gqq * y;
+		if (a * a + b * b < 1e-18) {
+			f->energy = -cost;
+			f->static_d = d;
+			f->static_q = q;
+			return;
+		}
+		prev_d = d;
+		prev_q = q;
+		prev_cost = cost;
+		d += a;
+		q += b;
+		if (clamp(d, -md, md) == prev_d && clamp(q, -mq, mq) == prev_q) {
+			break;
+		}
+	}
+	f->invalid = true;
+}
+
+// H is normalized to the amplitude-invariant Clarke transform. Stator currents
+// are grad_psi(H). The explicit angle derivative accounts for slotting and PM
+// harmonics; the rotating frame contributes the usual cross product.
+static field_t evaluate(const machine_t *m, state_t s, const field_t *last, tensor_t *k) {
+	field_t f = {.pd = s.d, .pq = s.q};
+	double ct = cos(s.theta), st = sin(s.theta);
+	// Delta branch vector leads the line vector by 30 degrees:
+	// i_a = (w_ab-w_ca)/sqrt(3). Evaluate winding harmonics in that
+	// frame, but rotate the returned balanced current by the line angle.
+	if (m->model == SKATE_DELTA) {
+		s.theta += M_PI / 6.;
+	}
+	double c6 = 0, s6 = 0;
+	if (m->pm_cos || m->pm_sin || m->slot) {
+		c6 = cos(6 * s.theta);
+		s6 = sin(6 * s.theta);
+	}
+	double fd = s.d - m->pm * (1 + m->pm_cos * c6);
+	double fq = s.q - m->pm * m->pm_sin * s6;
+	double ht = 0;
+	if (m->model >= BALDOR) {
+		invert_flux(m, s, &f, last);
+		fd = f.pd - m->pm;
+		fq = f.pq;
+	} else if (m->model >= LRK) {
+		fe_energy(m, s, &f, &ht);
+		if (m->model == SKATE_DELTA) {
+			delta_energy(s, &f, &ht);
+		}
+	} else if (m->model == BIASED || m->model == SIXTH) {
+		// Isotropic steel plus a fixed magnet MMF. With total flux psi,
+		// H = F(|psi|^2) - Im * psi_d + const. Write it around the
+		// zero-current solution to avoid subtracting large numbers.
+		// Delta L here is entirely due to PM bias. The incremental
+		// tensor points along i + Im*d for either order of F.
+		double magnet = m->pm / m->lq;
+		double x = fd / m->pm, y = fq / m->pm;
+		double strength = .5 * (m->lq / m->ld - 1.);
+		double delta = 2 * x + x * x + y * y;
+		double sixth = m->model == SIXTH ? delta : 0.;
+		double knee = strength * delta * (1. + .5 * sixth);
+		f.energy = magnet * m->pm * (.5 * (x * x + y * y) + .25 * strength * delta * delta * (1. + sixth / 3.));
+		f.id = magnet * (x + knee * (1. + x));
+		f.iq = magnet * y * (1. + knee);
+	} else if (m->model == SMOOTH || m->model == STEEP) {
+		// Another material law for an independent test. Start with a
+		// radially symmetric stator biased by a permanent magnet. Remove
+		// the tangent and Hessian at rest to set Ld and Lq independently.
+		double base = m->ld * m->rated;
+		double x = fd / base, y = fq / base;
+		double bias = .9;
+		double d = x + bias;
+		double r = sqrt(1. + d * d + y * y);
+		double r0 = sqrt(1. + bias * bias);
+		bool steep = m->model == STEEP;
+		double scale = steep ? .03 : .16;
+		double order = steep ? 5. : 3.;
+		double v = steep ? r * r * r : r;
+		double v0 = steep ? r0 * r0 * r0 : r0;
+		double h = (order - 2.) * v0 * bias * bias / (r0 * r0);
+		double dw = (v * r * r - v0 * r0 * r0) / order - v0 * bias * x - .5 * ((v0 + h) * x * x + v0 * y * y);
+		double k = m->ld / m->lq;
+		f.energy = base * m->rated * (.5 * (x * x + k * y * y) + scale * dw);
+		f.id = m->rated * (x + scale * (d * (v - v0) - h * x));
+		f.iq = m->rated * y * (k + scale * (v - v0));
+	} else {
+		// Jebai et al. (2012), Table I normalization. Positive and negative
+		// currents need not saturate equally due to the magnet's bias.
+		double x = fd / (m->ld * m->rated);
+		double y = fq / (m->lq * m->rated);
+		double rho = m->lq / m->ld;
+		double scale = m->rated * m->rated * m->ld;
+		double kd = 1 + m->slot * c6;
+		double kq = 1 - m->slot * c6;
+		f.energy = scale *
+				(x * x * (0.5 * kd + x * (m->a30 + m->a40 * x)) +
+						rho * y * y * (0.5 * kq + m->a12 * x + m->a04 * y * y) + m->a22 * x * x * y * y);
+		f.id = m->rated *
+				(x * (kd + x * (3 * m->a30 + 4 * m->a40 * x)) + y * y * (rho * m->a12 + 2 * m->a22 * x));
+		f.iq = m->rated * y * (kq + 2 * m->a12 * x + 4 * m->a04 * y * y + 2 * m->a22 / rho * x * x);
+		ht = -3 * scale * m->slot * s6 * (x * x - rho * y * y);
+	}
+	if (m->damper > 0) {
+		// A passive rotor relaxation branch. At DC z follows flux. At high
+		// frequency eddy currents increase differential reluctance.
+		double ed = (fd - s.zd) * m->damper / m->ld;
+		double eq = (fq - s.zq) * m->damper / m->lq;
+		double a = ed * (fd - s.zd) + eq * (fq - s.zq);
+		f.energy += 0.5 * a;
+		f.id += ed;
+		f.iq += eq;
+		f.loss = 1.5 * a / m->tau;
+	}
+	if (spectrum(m->model)) {
+		ht += ac_energy(m, &s, &f, k);
+	}
+	ht += 6 * m->pm * (f.id * m->pm_cos * s6 - f.iq * m->pm_sin * c6);
+	f.torque = 1.5 * m->pairs * (f.pd * f.iq - f.pq * f.id - ht);
+	f.energy *= 1.5;
+	f.i = (vec_t){ct * f.id - st * f.iq, st * f.id + ct * f.iq};
+	if (m->stops) {
+		stop_field(m, &s, &f);
+	}
+	return f;
+}
+
+field_t magnetic_field(const machine_t *m, state_t s) {
+	return evaluate(m, s, NULL, NULL);
+}
+
+void initialize(plant_t *p, double theta, double speed) {
+	const machine_t *m = &p->m;
+	if (m->model != ANALYTIC && !loaded) {
+		fprintf(stderr, "Missing magnetic map\n");
+		exit(2);
+	}
+	p->x = (state_t){.d = m->pm * (1 + m->pm_cos * cos(6 * theta)),
+			.q = m->pm * m->pm_sin * sin(6 * theta),
+			.theta = theta,
+			.speed = speed};
+	if (m->model >= BALDOR) {
+		p->x.d = p->x.q = 0;
+		field_t f;
+		coenergy(m->model, p->x, &f);
+		p->x.d = f.pd;
+		p->x.q = f.pq;
+		p->x.zd = f.pd - m->pm;
+		p->x.zq = f.pq;
+	} else if (m->model >= LRK) {
+		if (m->model == SKATE_DELTA) {
+			p->x.theta += M_PI / 6.;
+		}
+		// Find the no-load PM flux, including harmonics, at this angle.
+		for (int i = 0; i < 12; i++) {
+			field_t f;
+			double ht;
+			fe_energy(m, p->x, &f, &ht);
+			p->x.d -= m->ld * f.id;
+			p->x.q -= m->lq * f.iq;
+		}
+		if (m->model == SKATE_DELTA) {
+			p->x.z = delta_energy(p->x, NULL, NULL);
+			p->x.theta = theta;
+		}
+		p->x.zd = p->x.d - m->pm;
+		p->x.zq = p->x.q;
+	}
+	p->at = magnetic_field(m, p->x);
+	p->sensed = p->at.i;
+}
+
+static state_t advance(const plant_t *p, vec_t v, state_t x, field_t f, double dt) {
+	double c = cos(x.theta), s = sin(x.theta);
+	const machine_t *m = &p->m;
+	double r = m->r + p->inv.ron;
+	state_t y = p->x;
+	double dd = v.x * c + v.y * s - r * f.id + x.speed * f.pq;
+	double dq = v.y * c - v.x * s - r * f.iq - x.speed * f.pd;
+	y.d += dt * dd;
+	y.q += dt * dq;
+	y.z -= dt * m->r * f.iz;
+	y.theta += dt * x.speed;
+	if (p->driven) {
+		y.speed += dt * p->acceleration;
+	} else {
+		double drag = p->friction * x.speed / m->pairs;
+		if (p->coulomb > 0.) {
+			// Smooth the sign transition over 0.5 mechanical rad/s.
+			drag += p->coulomb * tanh(2. * x.speed / m->pairs);
+		}
+		y.speed += dt * (f.torque - p->load - drag) * m->pairs / m->inertia;
+		if (p->stiction > 0.) {
+			// Project the free angular impulse onto dry sliding or sticking.
+			// At rest the static reaction can cancel the entire drive torque.
+			// Breakaway drops to 70% kinetic friction (sensitivity case).
+			double limit = dt * p->stiction * m->pairs / m->inertia;
+			if (p->x.speed == 0. && fabs(y.speed) <= limit) {
+				y.speed = 0.;
+			} else {
+				y.speed = copysign(fmax(0., fabs(y.speed) - .7 * limit), y.speed);
+			}
+		}
+	}
+	if (m->damper > 0) {
+		double d = f.pd - m->pm, q = f.pq;
+		if (m->pm_cos || m->pm_sin) {
+			d -= m->pm * m->pm_cos * cos(6 * x.theta);
+			q -= m->pm * m->pm_sin * sin(6 * x.theta);
+		}
+		y.zd += dt * (d - x.zd) / m->tau;
+		y.zq += dt * (q - x.zq) / m->tau;
+	}
+	return y;
+}
+
+// Evaluate time-weighted current and torque on every linear PWM segment.
+// Sampling only at timer extrema can exaggerate a triangular ripple or
+// miss it entirely. The 1 ms low-pass used to separate the fast component
+// is stepped with two trapezoidal substeps. Integrate with Simpson weights.
+static inline double integral(double a, double b, double c) {
+	return a + 4 * b + c;
+}
+
+static inline double squares(double a, double b, double c) {
+	return a * a + 4 * b * b + c * c;
+}
+
+static inline double high_pass(double a, double b, double c, double *mean, double k) {
+	double u = a - *mean;
+	*mean += k * (u + b - *mean);
+	double v = b - *mean;
+	*mean += k * (v + c - *mean);
+	double w = c - *mean;
+	return squares(u, v, w);
+}
+
+static void integrate(
+		waveform_t *s, const field_t *a, const field_t *b, const field_t *c, double dt, double peak) {
+	double w = dt / 6;
+	double k = dt / (.004 + dt);
+	double hp = high_pass(a->id, b->id, c->id, &s->d_mean, k) + high_pass(a->iq, b->iq, c->iq, &s->q_mean, k);
+	double th = high_pass(a->torque, b->torque, c->torque, &s->t_mean, k);
+	if (s->score) {
+		s->duration += dt;
+		s->id += w * integral(a->id, b->id, c->id);
+		s->iq += w * integral(a->iq, b->iq, c->iq);
+		s->id2 += w * squares(a->id, b->id, c->id);
+		s->iq2 += w * squares(a->iq, b->iq, c->iq);
+		s->iz2 += w * squares(a->iz, b->iz, c->iz);
+		s->iq_err += w * squares(a->iq - s->target, b->iq - s->target, c->iq - s->target);
+		s->torque += w * integral(a->torque, b->torque, c->torque);
+		s->torque2 += w * squares(a->torque, b->torque, c->torque);
+		s->i_hp2 += w * hp;
+		s->t_hp2 += w * th;
+		s->loss += w * integral(a->loss, b->loss, c->loss);
+		s->max_current = fmax(s->max_current, peak);
+		s->max_torque = fmax(s->max_torque, fmax(fabs(b->torque), fabs(c->torque)));
+	}
+}
+
+// First-order flux prediction with exact affine relaxation, for the
+// midpoint current while one or more half bridges are floating.
+vec_t predict_current(const plant_t *p, vec_t v, double dt) {
+	state_t x = advance(p, v, p->x, p->at, dt);
+	const branch_t *branches = spectrum(p->m.model);
+	if (branches) {
+		relax(branches, &p->x, &x, dt, NULL, NULL, 0, 0, 0);
+	}
+	if (p->m.stops) {
+		stop_advance(&p->m, &p->x, &x, dt);
+	}
+	return evaluate(&p->m, x, &p->at, NULL).i;
+}
+
+// Explicit midpoint. Split exactly on every PWM edge and every dead interval.
+// Sensor pole is integrated analytically for piecewise linear input current.
+void apply_voltage(plant_t *p, vec_t v, double dt) {
+	if (dt <= 0) {
+		return;
+	}
+	// Extra subdivisions are useful on long ramps. Keep the finely
+	// sliced dead intervals at one midpoint step in the normal solver.
+	int parts = dt < 1.e-6 && p->inv.substeps == 2 ? 1 : p->inv.substeps;
+	dt /= parts;
+	const double tau = p->inv.filter;
+	const branch_t *branches = spectrum(p->m.model);
+	double decay = tau > 0 ? exp(-dt / tau) : 0;
+	double ramp = (1.0 - decay) * tau / dt;
+	for (int j = 0; j < parts; j++) {
+		field_t start = p->at;
+		state_t mid = advance(p, v, p->x, start, dt * 0.5);
+		if (branches) {
+			relax(branches, &p->x, &mid, .5 * dt, NULL, NULL, 0, 0, 0);
+		}
+		if (p->m.stops) {
+			stop_advance(&p->m, &p->x, &mid, .5 * dt);
+		}
+		if (dt > 1.e-6) {
+			// Trapezoidal correction on the first half interval. Without
+			// this, O(h^2) flux error would look like sensor curvature.
+			field_t trial = evaluate(&p->m, mid, &start, NULL);
+			state_t x = advance(p, v, mid, trial, .5 * dt);
+			mid.d = .5 * (mid.d + x.d);
+			mid.q = .5 * (mid.q + x.q);
+			mid.z = .5 * (mid.z + x.z);
+			mid.zd = .5 * (mid.zd + x.zd);
+			mid.zq = .5 * (mid.zq + x.zq);
+			mid.theta = .5 * (mid.theta + x.theta);
+			mid.speed = .5 * (mid.speed + x.speed);
+			if (branches) {
+				relax(branches, &p->x, &mid, .5 * dt, NULL, NULL, 0, 0, 0);
+			}
+			if (p->m.stops) {
+				stop_advance(&p->m, &p->x, &mid, .5 * dt);
+			}
+		}
+		tensor_t k[RELAXATION_POLES];
+		field_t f = evaluate(&p->m, mid, &start, k);
+		state_t end = advance(p, v, mid, f, dt);
+		quadrature_t quad = {.mid = &mid};
+		double ac_heat = branches ? relax(branches, &p->x, &end, dt, k, &quad, tau, decay, ramp) : 0;
+		double resistance = p->m.r + p->inv.ron;
+		if (dt > 1.e-6) {
+			// Correct the resistive drop with the average, including the
+			// part of fast relaxation that a polynomial rule would miss.
+			if (p->m.stops) {
+				stop_advance(&p->m, &p->x, &end, dt);
+			}
+			field_t pred = evaluate(&p->m, end, &f, NULL);
+			double d = -dt * resistance * ((start.id - 2 * f.id + pred.id) / 6. + quad.mean.x);
+			double q = -dt * resistance * ((start.iq - 2 * f.iq + pred.iq) / 6. + quad.mean.y);
+			end.d += d;
+			end.q += q;
+			double z = -dt * p->m.r * ((start.iz - 2 * f.iz + pred.iz) / 6. + quad.mean_z);
+			end.z += z;
+			if (branches) {
+				for (int i = 0; i < RELAXATION_POLES; i++) {
+					end.lag[i].x += quad.response[i] * d;
+					end.lag[i].y += quad.response[i] * q;
+					if (p->m.model == SKATE_DELTA) {
+						end.lag_z[i] += quad.response[i] * z;
+					}
+				}
+			}
+		}
+		if (p->m.stops) {
+			ac_heat += stop_advance(&p->m, &p->x, &end, dt);
+		}
+		if (p->wave.score) {
+			p->wave.loss += ac_heat;
+		}
+		p->x = end;
+		p->at = evaluate(&p->m, p->x, &f, NULL);
+		vec_t i = p->at.i;
+		vec_t previous = p->sensed;
+		p->sensed.x = i.x + (p->sensed.x - start.i.x) * decay - (i.x - start.i.x) * ramp;
+		p->sensed.y = i.y + (p->sensed.y - start.i.y) * decay - (i.y - start.i.y) * ramp;
+		double ct = cos(mid.theta), st = sin(mid.theta);
+		if (tau > 0) {
+			// Convolution of the parabolic remainder after removing the
+			// exponential part and the chord. Series avoids cancellation.
+			double u = dt / tau;
+			double w = u < .001 ? u * (2. / 3. - u / 3.) : 4. * (1. + decay - 2. * ramp) / u;
+			vec_t sensor = quad.sensor;
+			sensor.x -= quad.curvature.x * w;
+			sensor.y -= quad.curvature.y * w;
+			p->sensed.x += ct * sensor.x - st * sensor.y + w * (f.i.x - .5 * (start.i.x + i.x));
+			p->sensed.y += st * sensor.x + ct * sensor.y + w * (f.i.y - .5 * (start.i.y + i.y));
+		}
+		if (p->inv.low_side) {
+			// A low-side amplifier sees its phase only while the shunt
+			// conducts. Preserve memory of the missing part of the cycle.
+			double increment[3];
+			phase_currents(
+					(vec_t){p->sensed.x - decay * previous.x, p->sensed.y - decay * previous.y}, increment);
+			for (int leg = 0; leg < 3; leg++) {
+				p->inv.shunt[leg] = decay * p->inv.shunt[leg] + (p->inv.conducting[leg] ? increment[leg] : 0.);
+			}
+		}
+		double mx = integral(start.i.x, f.i.x, i.x) / 6. + ct * quad.mean.x - st * quad.mean.y;
+		double my = integral(start.i.y, f.i.y, i.y) / 6. + st * quad.mean.x + ct * quad.mean.y;
+		p->work += 1.5 * dt * (mx * v.x + my * v.y);
+		double square = (squares(start.id, f.id, p->at.id) + squares(start.iq, f.iq, p->at.iq)) / 6.;
+		square += 2. * (f.id * quad.mean.x + f.iq * quad.mean.y);
+		p->heat += dt * p->m.r * (.25 * squares(start.iz, f.iz, p->at.iz) + 3. * f.iz * quad.mean_z);
+		p->heat += ac_heat + dt * (integral(start.loss, f.loss, p->at.loss) / 6. + 1.5 * resistance * square);
+		p->shaft_work += dt * f.torque * mid.speed / p->m.pairs;
+		p->time += dt;
+		double peak = sqrt(fmax(f.id * f.id + f.iq * f.iq, i.x * i.x + i.y * i.y));
+		p->max_current = fmax(p->max_current, peak);
+		if (p->wave.running) {
+			integrate(&p->wave, &start, &f, &p->at, dt, peak);
+		}
+		if (f.invalid || p->at.invalid || !isfinite(p->max_current) || !isfinite(i.x) || !isfinite(i.y)) {
+			p->outside = true;
+		}
+	}
+}

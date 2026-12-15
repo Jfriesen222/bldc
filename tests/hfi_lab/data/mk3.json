@@ -1,0 +1,28 @@
+{
+  "hw": "60_MK3",
+  "major": 8,
+  "minor": 0,
+  "before": {
+    "temp_c": 23.9,
+    "duty": 0.0,
+    "erpm": 0,
+    "bus_v": 26.1,
+    "fault": 0
+  },
+  "motor": {
+    "signature": 471314414,
+    "foc_f_zv": 30000.0,
+    "foc_control_sample_mode": 0,
+    "foc_current_sample_mode": 0,
+    "foc_offsets_current[0]": 2051.553955078125,
+    "foc_offsets_current[1]": 2051.889892578125,
+    "foc_offsets_current[2]": 2052.218994140625
+  },
+  "after": {
+    "temp_c": 23.9,
+    "duty": 0.0,
+    "erpm": 0,
+    "bus_v": 26.1,
+    "fault": 0
+  }
+}

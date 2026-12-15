@@ -1,0 +1,135 @@
+// The trial plan contains only stimuli and random seeds. Re-run inductance
+// measurement and free-shaft calibration on the same simulated assembly.
+// All operating points are blind starts, including the stock comparison.
+#include "cases.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef HFI_LAB_LOW_SIDE
+#define SHUNTS "low"
+#else
+#define SHUNTS "phase"
+#endif
+
+static const char *profiles[] = {"hold", "step", "reverse", "crawl", "launch", "roll", "shaft", "immediate"};
+
+// Quantize measurements at the boundary of the recorded lab protocol.
+static double measured(double value) {
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%.8g", value);
+	return strtod(buf, NULL);
+}
+
+// Stock was tuned per motor on separate assemblies. Apply a frozen
+// setting from the nearest training motor for each new geometry.
+static bool stock_setting(job_t *j, measurement_t d) {
+	const char *motor = j->motor;
+	if (!strcmp(motor, "wide") || !strcmp(motor, "short") || !strcmp(motor, "faded")) {
+		motor = "skate";
+	} else if (!strcmp(motor, "wide_dc") || !strcmp(motor, "short_dc")) {
+		motor = "skate_dc";
+	} else if (!strcmp(motor, "ten_ac")) {
+		motor = "ten";
+	}
+	FILE *f = fopen(d.zv == 30000. ? "data/stock.csv" : "data/stock40.csv", "r");
+	if (!f) {
+		return false;
+	}
+	char line[256], shunt[16], name[32], init[16];
+	double drive, scale, factor, cap, start;
+	while (fgets(line, sizeof(line), f)) {
+		int n = sscanf(line, "%15[^,],%31[^,],%15[^,],%31[^,],%lf,%lf,%lf,%lf,%lf,%lf,%d,%d,%d", shunt, name,
+				init, j->method, &drive, &j->gain, &scale, &factor, &cap, &start, &j->scans, &j->ambiguity,
+				&j->samples);
+		if (n != 13 || strcmp(shunt, SHUNTS) || strcmp(name, motor) || strcmp(init, "cold")) {
+			continue;
+		}
+		fclose(f);
+		double unit = j->ld * d.rated * d.zv;
+		double mid = .5 * (j->ld + j->lq);
+		double gap = .5 * (j->lq - j->ld);
+		if (factor != 1.) {
+			gap = fmax(.012 * mid, fmin(.92 * mid, factor * gap));
+		}
+		j->ld = (mid - gap) * scale;
+		j->lq = (mid + gap) * scale;
+		j->startup = fmin(.45 * d.bus, start * unit);
+		j->running = fmin(.36 * d.bus, drive * unit);
+		j->maximum = cap * j->running;
+		return true;
+	}
+	fclose(f);
+	return false;
+}
+
+static void trial(job_t job, int index, double angle, double amps, double erpm, int code) {
+	job.seed = job.board + 10 + index;
+	strcpy(job.profile, profiles[index]);
+	job.angle = angle;
+	job.amps = amps;
+	job.erpm = erpm;
+	// Count all eight planned trajectories even on refusal to commission.
+	trial_t t = code ? (trial_t){.rms = 180., .ready_ms = -1.} : evaluate(&job);
+	bool pass = !code && !t.aborted && t.rms <= 15. && t.peak <= 1.2;
+	printf("%s,%s,%s,%s,%s,%d,%d,%d,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%d,%d\n", SHUNTS, job.motor, job.env,
+			job.method, job.profile, job.seed, code, job.cal.mode, job.cal.a, job.cal.b, t.ready_ms, t.rms,
+			t.peak, t.ripple, t.watts, t.aborted, pass);
+}
+
+int campaign(void) {
+	puts("shunts,motor,env,method,profile,seed,cal_error,mode,a,b,ready_ms,rms_deg,peak_pu,ripple_pu,loss_w,"
+		 "aborted,pass");
+	int count = 0;
+	for (;;) {
+		job_t j = {.method = "new", .profile = "hold", .volts = 1., .gain = .3, .samples = 16};
+		double angle;
+		int n = scanf("%31s %31s %d %lf %lf %lf", j.motor, j.env, &j.board, &j.freq, &j.angle, &angle);
+		if (n == EOF) {
+			return count && feof(stdin) ? 0 : 2;
+		}
+		if (n != 6 || j.board < 0 || j.board > 1000000000 || !(j.freq > 0 && j.freq <= 2) ||
+				!isfinite(j.angle) || !isfinite(angle)) {
+			return 2;
+		}
+		// Compare an independent weaker-magnet field solution with both a
+		// fresh calibration and the original, unchanged skateboard settings.
+		bool drift = !strcmp(j.motor, "drift");
+		if (drift) {
+			strcpy(j.motor, "skate");
+		}
+		j.seed = j.board + 1;
+		measurement_t d = detect(&j, false);
+		j.ld = measured(d.ld);
+		j.lq = measured(d.lq);
+		if (!(j.ld > 0 && j.ld <= j.lq && j.lq < 1.)) {
+			return 2;
+		}
+		job_t stock = j;
+		if (!stock_setting(&stock, d)) {
+			fprintf(stderr, "No stock setting for %s\n", j.motor);
+			return 2;
+		}
+		j.seed++;
+		j.angle = angle;
+		int code = commission(&j, false, false);
+		if (drift) {
+			strcpy(j.motor, "drift");
+			strcpy(stock.motor, "drift");
+		}
+		j.cal.a = measured(j.cal.a);
+		j.cal.b = measured(j.cal.b);
+		for (unsigned i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++) {
+			double amps, erpm;
+			if (scanf("%lf %lf %lf", &angle, &amps, &erpm) != 3 || !isfinite(angle) || !isfinite(amps) ||
+					!isfinite(erpm)) {
+				return 2;
+			}
+			trial(j, i, angle, amps, erpm, code);
+			trial(stock, i, angle, amps, erpm, 0);
+		}
+		fflush(stdout);
+		count++;
+	}
+}
