@@ -109,6 +109,7 @@ typedef struct {
 	hfi_vec_t linkage, original;
 	hfi_vec_t peak, end, positive, vector, sum;
 	hfi_vec_t dc, first, second, third;
+	hfi_vec_t forward, backward;
 	float common, common_sum, xx, xy, yy, xc, yc, cc;
 	hfi_vec_t common_second;
 	float even_sum, even_power;
@@ -169,7 +170,7 @@ typedef struct {
 	// Keep only the motion estimate and pulse geometry after startup.
 	struct {
 		hfi_vec_t emf;
-		float delta;
+		float delta, scale;
 		int stage, width;
 	} sweep;
 	hfi_evidence_t prior;

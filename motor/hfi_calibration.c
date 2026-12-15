@@ -254,24 +254,26 @@ static hfi_cal_result_t measure_tilt(hfi_fixture_t *d, hfi_cal_t *result) {
 // Slowly move the stator field, taper its amplitude, then acquire a fresh
 // signature with the shaft free. There is no assumption that the rotor
 // followed the commanded step exactly.
-static hfi_cal_result_t reposition(hfi_fixture_t *d, float from, float to, bool slow) {
+static hfi_cal_result_t reposition(hfi_fixture_t *d, float from, float to, bool slow, float level) {
 	const hfi_settings_t *c = d->cfg;
-	float amp = fminf(.18f * c->current, .31f * c->flux / fmaxf(fabsf(c->lq - c->ld), 1e-8f));
+	float amp = fminf(level * c->current, .31f * c->flux / fmaxf(fabsf(c->lq - c->ld), 1e-8f));
 	float rise = slow ? .52f : .25f;
 	float end = rise + (slow ? .75f : .42f);
 	return scan(d, (scan_t){.from = from, .to = to, .amplitude = amp, .rise = rise, .end = end});
 }
 
-static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal) {
+static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal, bool retry) {
 	hfi_sat_t *s = d->state;
+	float level = retry ? .38f : .18f;
+	float step = retry ? 1.3f : .68f;
 	float origin = s->angle;
 	float cross = s->cross;
 	float angle = origin;
 	float direction = 0;
 	bool moved = false;
 	for (int i = 0; i < 2; i++) {
-		float target = origin + (i == 0 ? .68f : -.68f);
-		hfi_cal_result_t code = reposition(d, angle, target, true);
+		float target = origin + (i == 0 ? step : -step);
+		hfi_cal_result_t code = reposition(d, angle, target, true, level);
 		if (code != HFI_CAL_OK) {
 			return code;
 		}
@@ -283,7 +285,7 @@ static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal) {
 			// first vote to choose the start or direction of the move.
 			angle = s->angle;
 			target = angle + .4f;
-			code = reposition(d, angle, target, true);
+			code = reposition(d, angle, target, true, level);
 			if (code != HFI_CAL_OK) {
 				return code;
 			}
@@ -295,14 +297,17 @@ static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal) {
 		// The two targets are only 39 degrees from the initial estimate.
 		// An immobile rotor would pass both 60-degree polarity gates.
 		float delta = utils_angle_difference_rad(s->angle, origin);
-		float step = utils_angle_difference_rad(target, origin);
-		moved |= vote < 0.f ? fabsf(delta) > 1.f : delta * step > .14f * fabsf(step);
+		float requested = utils_angle_difference_rad(target, origin);
+		moved |= vote < 0.f ? fabsf(delta) > 1.f : delta * requested > .14f * fabsf(requested);
 		cross += s->cross;
 		direction = vote;
 		angle = target;
 	}
 	if (!moved) {
-		return HFI_CAL_MOTION;
+		// Both polarities agreed but static friction or cogging may have
+		// held the rotor. Retry once with a larger torque angle and
+		// current. Start fresh and require the same displacement evidence.
+		return retry ? HFI_CAL_MOTION : settle_sign(d, cal, true);
 	}
 	cal->invert = direction < 0;
 	cal->a = (cal->invert ? -cross : cross) / 3.f;
@@ -391,7 +396,7 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 	relaxation_t h = {0};
 	for (int i = 0; i < PASSES; i++) {
 		float target = start + .24f * (i + 1);
-		hfi_cal_result_t code = reposition(d, last, target, i == 0);
+		hfi_cal_result_t code = reposition(d, last, target, i == 0, .18f);
 		if (code != HFI_CAL_OK) {
 			return code;
 		}
@@ -606,7 +611,7 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		if (magnitude(d->state->spatial) < .05f) {
 			code = classify(d, &found);
 		} else if (d->state->saliency <= .55f) {
-			code = settle_sign(d, &found);
+			code = settle_sign(d, &found, false);
 		} else if (HFI_SAT_EXTENDED) {
 			code = motion_sign(d, &found);
 			if (code == HFI_CAL_OK) {

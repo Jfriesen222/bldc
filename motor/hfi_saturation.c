@@ -481,6 +481,8 @@ static void accumulate(hfi_sweep_t *w, hfi_vec_t u, hfi_vec_t negative) {
 	hfi_vec_t even = scale(add(w->positive, negative), .5f);
 	w->mean += dot(odd, u);
 	w->power += dot(even, even);
+	w->forward = add(w->forward, mul(even, conj_v(u)));
+	w->backward = add(w->backward, mul(even, u));
 	hfi_block_t *b = &w->blocks[(w->sent - 1) / 8];
 	b->dc = add(b->dc, even);
 	b->second = add(b->second, mul(odd, u));
@@ -587,6 +589,7 @@ static void restart_scan(hfi_sat_t *s) {
 	}
 	w->linkage = s->sweep.emf = w->sum = zero;
 	w->dc = w->first = w->second = w->third = zero;
+	w->forward = w->backward = zero;
 	w->common_sum = w->xx = w->xy = w->yy = w->xc = w->yc = w->cc = 0;
 	w->common_second = zero;
 	w->even_sum = w->even_power = 0;
@@ -648,6 +651,14 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	// not a probability of a correct polarity decision.
 	float var = w->power * inv -
 			inv * inv * (dot(w->dc, w->dc) + dot(w->first, w->first) + dot(w->third, w->third));
+	// A slow current tail from the preceding direction leaks into the
+	// even response at +1 and -1. These bins are orthogonal to the PM
+	// terms (0 and ±2) on a stationary 32-point scan. Remove their
+	// energy, charging two fit terms, without changing the pole vote.
+	if (fabsf(s->sweep.delta) < .01f) {
+		float leak = inv * inv * (dot(w->forward, w->forward) + dot(w->backward, w->backward));
+		var = max_f(.10f * var, var - leak) * ((SCAN - 3.f) / (SCAN - 5.f));
+	}
 	hfi_vec_t pole = scale(add(w->first, scale(w->dc, 2.f)), .2f * inv);
 	// A quadratic shunt error can satisfy magnetic reciprocity exactly.
 	// For a circular current scan its apparent pole is also the second
@@ -1560,6 +1571,17 @@ HFI_COLD static void pulse_scan(
 	if (w->complete) {
 		return;
 	}
+	// Inductance measured during detection can exceed the one seen by
+	// a single half-period pulse. Range four diameters at half voltage
+	// first. Leave a quiet cycle and discard the pilot before the DFT.
+	if (w->sent == 4 && !s->sweep.stage && !s->sweep.scale) {
+		float peak = sqrtf(w->peak_squared);
+		float target = .36f * c->current;
+		s->sweep.scale = peak > target ? target / peak : 1.f;
+		restart_scan(s);
+		*p = (hfi_pulse_t){0};
+		return;
+	}
 	if (!w->sent && !w->primed) {
 		float max_v = min_f(c->startup, (hfi_sat_low_side(c) ? .69f : .805f) * room);
 		float base = 2.f * min_f(c->ld, c->lq) * c->current / c->dt;
@@ -1581,7 +1603,11 @@ HFI_COLD static void pulse_scan(
 		if (s->prior.variance > 0.f) {
 			span *= s->prior.boost;
 		}
-		p->volts = min_f(max_v, span * base / s->sweep.width);
+		if (s->sweep.width != 1) {
+			s->sweep.scale = 1.f;
+		}
+		p->volts = min_f(max_v, span * base / s->sweep.width) *
+				(s->sweep.scale ? s->sweep.scale : .5f);
 	}
 	if (!(p->volts > 0 && p->volts <= room)) {
 		s->status = HFI_NO_ROOM;
@@ -1614,7 +1640,8 @@ HFI_COLD static void pulse_scan(
 		return;
 	}
 	if (!s->sweep.stage) {
-		int i = direction(s, c, w->sent++);
+		int i = s->sweep.scale ? direction(s, c, w->sent) : 4 * w->sent;
+		w->sent++;
 		p->axis = (hfi_vec_t){utils_tab_cos_32_1[i], utils_tab_sin_32_1[i]};
 	}
 	int h = 2 * s->sweep.stage;
@@ -1627,7 +1654,7 @@ HFI_COLD static void pulse_scan(
 
 static void pulse_axis(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
 	hfi_pulse_t *p = &s->pending;
-	float v = min_f(c->run, room);
+	float v = min_f(c->run * (s->sweep.scale ? s->sweep.scale : 1.f), room);
 	if (s->wind) {
 		v = min_f(room, max_f(v, s->wind_voltage));
 	}

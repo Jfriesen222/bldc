@@ -144,7 +144,10 @@ static void chThdSleepMilliseconds(unsigned delay) {
 					amps[j] = sample[j];
 					adc[j] += amps[j] / FAC_CURRENT1;
 				}
+			// These recordings begin at the directional sweep. Feed a
+			// neutral input through the new range check first.
 			} else if (n >= (int)drive.settle && drive.command.mode == HFI_PROBE &&
+					drive.sat.sweep.scale && (scan_pos || !v7) &&
 					drive.sat.status == HFI_ACQUIRING && scan_pos < 194 && event != NO_SIGNAL) {
 				unsigned scan = event == STUCK ? 0 : starts - 1;
 				assert(scan < 3);
@@ -275,7 +278,7 @@ int main(void) {
 	job(LAB_SCAN, NO_SIGNAL, HFI_CAL_WEAK, 1);
 	job(LAB_SCAN, NO_ISR, LAB_TIMEOUT, 0);
 	job(LAB_CALIBRATE, UNPLUG, LAB_TIMEOUT, 2);
-	job(LAB_CALIBRATE, STUCK, HFI_CAL_MOTION, 3);
+	job(LAB_CALIBRATE, STUCK, HFI_CAL_MOTION, 4);
 	job(LAB_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
 	int32_t i = 12;
 	float a = buffer_get_float32_auto(response, &i);
