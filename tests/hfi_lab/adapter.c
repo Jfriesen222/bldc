@@ -9,6 +9,7 @@
 #include "hfi_calibration.h"
 #include "buffer.h"
 #include "firmware.c"
+#include "cases.h"
 
 static controller_t board;
 static plant_t plant;
@@ -48,7 +49,7 @@ static int event;
 #define mc_interface_get_fault() fault
 #define mc_interface_get_state() board.motor.m_state
 #define mc_interface_try_input() locked
-#define mc_interface_get_rpm() 0.f
+#define mc_interface_get_rpm() (event == MODEL ? RADPS2RPM_f((float)plant.x.speed) : 0.f)
 #define mc_interface_lock() (locked = true)
 #define mc_interface_unlock() (locked = false)
 #define mc_interface_temp_fet_filtered() 25.f
@@ -65,7 +66,10 @@ static void comm_usb_send_packet(unsigned char *data, unsigned len) {
 }
 
 static void chThdSleepMilliseconds(unsigned delay);
+// The host motor factory and the private driver routine share a name.
+#define prepare prepare_drive
 #include "adapter.inc"
+#undef prepare
 
 static unsigned capture[3][194][7];
 
@@ -106,6 +110,15 @@ void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
 // Step the interrupts while the actual blocking driver is asleep.
 static void chThdSleepMilliseconds(unsigned delay) {
 	while (delay--) {
+		// Between calibration stages the bridge is off for 240 ms.
+		// Decay shaft speed under friction and relax the windings.
+		if (event == MODEL && operation == LAB_CALIBRATE && !hfi_lab_active && stops) {
+			double w = plant.x.speed;
+			double drag = plant.friction * w / plant.m.pairs + plant.coulomb * tanh(2 * w / plant.m.pairs);
+			double drop = .001 * drag * plant.m.pairs / plant.m.inertia;
+			w -= copysign(fmin(fabs(w), fabs(drop)), w);
+			initialize(&plant, plant.x.theta + .001 * w, w);
+		}
 		ms++;
 		if (event != UNPLUG && ms % 100 == 0) {
 			hfi_lab_alive(comm_usb_send_packet);
@@ -176,13 +189,60 @@ static void job(int op, int test, int result, int expected_starts) {
 	hfi_lab_execute(comm_usb_send_packet);
 	assert(!locked && !hfi_lab_active && !hfi_lab_busy() && mcpwm_foc_hfi_idle());
 	assert(response[0] == 160 && !memcmp(response + 1, request, sizeof(request)));
-	if (response[7] != result || starts != (unsigned)expected_starts) {
+	if (response[7] != result || (expected_starts >= 0 && starts != (unsigned)expected_starts)) {
 		fprintf(stderr, "op %d test %d result %u expected %d starts %u stops %u\n",
 				op, test, response[7], result, starts, stops);
 		abort();
 	}
 	assert(response[6] == (result ? LAB_FAILED : LAB_SUCCESS));
 	if (result && op == LAB_CALIBRATE) assert(response[8] == 0);
+}
+
+static void setup_board(setup_t s) {
+	configure(&board, s, 0);
+	tim.ARR = 5600;
+	board.motor.m_state = MC_STATE_OFF;
+	mc_configuration *c = &board.conf;
+	c->motor_type = MOTOR_TYPE_FOC;
+	c->foc_offsets_current[0] = 2049.15894f;
+	c->foc_offsets_current[1] = 2049.85303f;
+	c->foc_offsets_current[2] = 2050.64893f;
+	c->lo_current_max = s.max_current;
+	c->l_current_min = c->lo_current_min = -s.max_current;
+	c->l_current_max_scale = c->l_current_min_scale = 1.f;
+	c->l_min_vin = 8.f;
+	c->l_max_vin = 55.f;
+	c->l_abs_current_max = 100.f;
+	c->foc_hfi_sat_gain = .30f;
+	c->foc_hfi_sat_scale = 1.f;
+}
+
+// Exercise the actual USB selection and its board limits. Supply only
+// nameplate and electrical parameters. The expected result stays here.
+static void select_response(const char *name, int expected, float amps) {
+	job_t j = {.method = "new", .env = "adc10", .profile = "hold", .freq = 1, .volts = 1, .gain = .3, .seed = 68};
+	snprintf(j.motor, sizeof(j.motor), "%s", name);
+	setup_t s;
+	prepare(&j, &plant, &s);
+	machine_t *m = &plant.m;
+	plant.inv = (inverter_t){.bus = 24.4, .adc_step = FAC_CURRENT1, .noise = .010, .dead = 360e-9,
+			.diode = .75, .ron = .0018, .filter = 1.2e-6, .substeps = 1, .sample_delay = .37e-6, .slices = 4};
+	plant.driven = false;
+	plant.friction = m->inertia < .00001 ? .000012 : .00015;
+	plant.coulomb = .012 * 1.5 * m->pm * m->pairs * amps;
+	init_poles(&plant.inv, 1.);
+	initialize(&plant, .61, 0);
+	setup_board((setup_t){.algo = RESEARCH, .r = m->r, .ld = m->ld, .lq = m->lq, .pm = m->pm,
+			.max_current = amps, .bus = 24.4f, .f_zv = 30000, .bandwidth = 1000});
+	unsigned start = ms;
+	job(LAB_CALIBRATE, MODEL, HFI_CAL_OK, -1);
+	int32_t i = 12;
+	float a = buffer_get_float32_auto(response, &i);
+	float b = buffer_get_float32_auto(response, &i);
+	printf("MK3 calibration %s -> %u, a %.5f b %.5f (%u ms)\n", name, response[8], a, b, ms - start);
+	fflush(stdout);
+	assert(response[8] == expected + 1 && isfinite(a) && isfinite(b));
+	assert(starts && stops == starts && ms - start < 15000 && !plant.outside && !plant.inv.early);
 }
 
 int main(void) {
@@ -194,23 +254,9 @@ int main(void) {
 			assert(a == i && b == k);
 		}
 	}
-	configure(&board, (setup_t){.algo = RESEARCH, .r = .023315f, .ld = 9.07e-6f, .lq = 14.77e-6f,
-			.pm = .00245f, .max_current = 60.f, .f_zv = 30000, .bus = 24.4f, .bandwidth = 2500.f}, 0);
-	tim.ARR = 5600;
-	board.motor.m_state = MC_STATE_OFF;
+	setup_board((setup_t){.algo = RESEARCH, .r = .023315f, .ld = 9.07e-6f, .lq = 14.77e-6f,
+			.pm = .00245f, .max_current = 60.f, .f_zv = 30000, .bus = 24.4f, .bandwidth = 2500.f});
 	mc_configuration *c = &board.conf;
-	c->motor_type = MOTOR_TYPE_FOC;
-	c->foc_offsets_current[0] = 2049.15894f;
-	c->foc_offsets_current[1] = 2049.85303f;
-	c->foc_offsets_current[2] = 2050.64893f;
-	c->lo_current_max = 60.f;
-	c->l_current_min = c->lo_current_min = -60.f;
-	c->l_current_max_scale = c->l_current_min_scale = 1.f;
-	c->l_min_vin = 8.f;
-	c->l_max_vin = 55.f;
-	c->l_abs_current_max = 100.f;
-	c->foc_hfi_sat_gain = .30f;
-	c->foc_hfi_sat_scale = 1.f;
 	c->foc_current_kp = .03f;
 	c->foc_current_ki = 50.f;
 	unsigned char r[] = {'H','F','I',1,0,0};
@@ -257,6 +303,15 @@ int main(void) {
 				dir, motion * 180 / M_PI, (double)drive.travel * 180 / M_PI, plant.max_current);
 		assert(fabs(motion - 2 * M_PI * dir) < .25 && fabs(motion - drive.travel) < .15);
 		assert(plant.max_current < 28.04 && !plant.outside && !plant.inv.early);
+	}
+	if (HFI_SAT_EXTENDED) {
+		load_map("data/lrk.bin");
+		select_response("interior", HFI_AXIS, 31.f);
+		select_response("salient", HFI_ROTATING, 31.f);
+		select_response("roundpm", HFI_CURVATURE, 31.f);
+		select_response("lrk", HFI_SLOTS, 14.f);
+		select_response("lrk_ac", HFI_ECHO, 14.f);
+		select_response("wide", HFI_AXIS_SIX, 31.f);
 	}
 	return 0;
 }

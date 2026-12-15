@@ -105,6 +105,23 @@ The commissioning result [hfi_cal_t](../../motor/hfi_saturation.h) is one automa
 
 The caller owns current, voltage, time and fault limits. The simulated fixture aborts above its measured current limit or eight seconds and separately reports the true continuous plant peak. The result is published only on success. Discard it if the motor, wiring, current normalization or timing changes. A failed calibration remains a failure in the results.
 
+### Can all six results reach VESC Tool?
+
+Yes. The initial scan selects the next experiment. The controller never needs to drive the motor with six complete trackers. Two pairs share a pulse generator. Axis and Axis Six both probe the estimated d axis. Rotating and Slots both use the seven-point polygon, with different coding and demodulation. An Axis result can also include a two-harmonic correction in `b`.
+
+`make -C tests/hfi_lab adapter` sends the same **Calibrate** request for six simulated free shafts through the MK3 command handler. It checks the returned mode byte, coefficients, current limits and the 15 s client timeout. No selected mode is supplied to the controller.
+
+| USB value | Model | Observation used |
+| --- | --- | --- |
+| 1 | interior | Clear axis, verified by slow motion |
+| 2 | salient | Strong saliency and a resolved current-dependent tilt |
+| 3 | roundpm | Weak spatial line with measurable curvature |
+| 4 | lrk | Dominant backward spatial component |
+| 5 | lrk_ac | Directional relaxation after a pulse |
+| 6 | wide | Resolved sixth harmonic without the matching twelfth |
+
+The high-saliency example uses an assumed low-voltage interior magnet machine with 9 and 33 µH inductances. Between measurements the test relaxes the windings and lets shaft friction slow the rotor. Simulated speed serves only the idle interlock. The clock and PWM timer are simulated, so this checks selection and command sequencing, not physical interrupt deadlines. Only the Axis result has been confirmed with the MK3 bench recordings.
+
 ### What the stored numbers mean
 
 In the following table \(q=i_q/I_\mathrm{lim}\) in the estimated frame. `a` and `b` are the two slots in the result. Every choice is made by the free-shaft routine.
