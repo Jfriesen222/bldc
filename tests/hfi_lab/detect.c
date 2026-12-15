@@ -10,15 +10,19 @@ typedef struct {
 	double ld, lq, current, peak;
 } estimate_t;
 
-static void sample(estimate_t *e, hfi_state_t *h) {
+static bool sample(estimate_t *e, hfi_state_t *h) {
 	float re, im, offset, current;
 	h->fft_bin0_func((float *)h->buffer, &offset, &im);
 	h->fft_bin0_func((float *)h->buffer_current, &current, &im);
 	h->fft_bin2_func((float *)h->buffer, &re, &im);
 	float amplitude = 2.f * hypotf(re, im);
+	if (!(offset > amplitude) || !isfinite(offset) || !isfinite(current)) {
+		return false;
+	}
 	e->ld += 0.9 / (offset + amplitude);
 	e->lq += 0.9 / (offset - amplitude);
 	e->current += current;
+	return true;
 }
 
 static estimate_t measure(plant_t p, setup_t s, double duty, int n) {
@@ -37,7 +41,8 @@ static estimate_t measure(plant_t p, setup_t s, double duty, int n) {
 	double dt = 1. / s.f_zv;
 	hfi_state_t *h = &drive.motor.m_hfi;
 	double read = 0;
-	for (int count = 0; count < n && p.time < .23;) {
+	int count = 0;
+	while (count < n && p.time < .23) {
 		for (int half = 0; half < 2; half++) {
 			double abc[3];
 			sample_adc(&p, half, abc);
@@ -49,10 +54,15 @@ static estimate_t measure(plant_t p, setup_t s, double duty, int n) {
 			read = .001 * ceil(p.time * 1000) + .010;
 		}
 		if (read && p.time >= read) {
-			sample(&est, h);
+			if (!sample(&est, h)) {
+				break;
+			}
 			count++;
 			read += .010;
 		}
+	}
+	if (count != n) {
+		return (estimate_t){0};
 	}
 	est.ld /= n;
 	est.lq /= n;

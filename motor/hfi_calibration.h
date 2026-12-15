@@ -1,6 +1,7 @@
-// Free-shaft commissioning for the experimental estimator. The caller owns
-// the drive and all current/voltage/timing/fault limits. This is a synchronous
-// test sequence for the simulator, never an instruction to enable a bridge.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Free-shaft commissioning. The caller owns the bridge and all protection.
+// Only the drive callback may advance the estimator. It must have stopped
+// updating the state when it returns, including on an abort.
 #ifndef HFI_CALIBRATION_H_
 #define HFI_CALIBRATION_H_
 
@@ -13,7 +14,8 @@ typedef enum {
 	HFI_PROBE_FAST,
 	HFI_FORCE_FAST,
 	HFI_DAMP,
-	HFI_WIND
+	HFI_WIND,
+	HFI_END
 } hfi_drive_mode_t;
 
 typedef struct {
@@ -21,7 +23,12 @@ typedef struct {
 	float angle, id, iq;
 } hfi_drive_t;
 
-typedef struct {
+typedef struct hfi_fixture hfi_fixture_t;
+// At k=0 supply the first command. After each V7 consume the preceding
+// observation and return the next command, or HFI_END to stop the bridge.
+typedef hfi_drive_t (*hfi_step_t)(hfi_fixture_t *drive, void *pattern, int k);
+
+struct hfi_fixture {
 	hfi_sat_t *state;
 	const hfi_settings_t *cfg;
 	float bus;
@@ -32,7 +39,11 @@ typedef struct {
 	// Returning false aborts immediately.
 	bool (*advance)(void *context, hfi_drive_t request);
 	void *context;
-} hfi_fixture_t;
+	// An interrupt-driven adapter runs the entire sequence synchronously
+	// instead of implementing advance(). It must quiesce the ADC before
+	// returning. The sequence data belongs to the commissioning thread.
+	bool (*execute)(hfi_fixture_t *drive, hfi_step_t step, void *pattern);
+};
 
 typedef enum {
 	HFI_CAL_OK,

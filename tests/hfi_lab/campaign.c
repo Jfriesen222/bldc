@@ -33,7 +33,7 @@ static bool stock_setting(job_t *j, measurement_t d) {
 	} else if (!strcmp(motor, "ten_ac")) {
 		motor = "ten";
 	}
-	FILE *f = fopen(d.zv == 30000. ? "data/stock.csv" : "data/stock40.csv", "r");
+	FILE *f = fopen(d.zv == 40000. ? "data/stock40.csv" : "data/stock.csv", "r");
 	if (!f) {
 		return false;
 	}

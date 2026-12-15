@@ -60,7 +60,7 @@ typedef struct {
 
 typedef struct {
 	double bus, dead, diode, ron, adc_step, noise, filter;
-	double offset[3], gain[3], pedestal[3];
+	double offset[3], gain[3], pedestal[3], quadratic[3];
 	int substeps;
 	bool average, replay, low_side, continuous, supply;
 	uint8_t recording;

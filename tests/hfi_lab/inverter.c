@@ -286,7 +286,7 @@ void sample_adc(plant_t *p, bool v7, double currents[3]) {
 		for (int k = 0; k < 6; k++) {
 			noise += random_signed(&p->rng);
 		}
-		double x = currents[j] * (1.0 + inv->gain[j]) + inv->offset[j] + inv->kick[j] +
+		double x = currents[j] * (1.0 + inv->gain[j] + inv->quadratic[j] * currents[j]) + inv->offset[j] + inv->kick[j] +
 				noise * 0.7071067811865475 * inv->noise + (v7 ? inv->pedestal[j] : 0);
 		if (inv->supply &&
 				(!getenv("CUTOFF") || (p->time < atof(getenv("CUTOFF"))) == (getenv("REVERSE_CUT") != NULL))) {

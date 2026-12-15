@@ -108,10 +108,6 @@ static uint32_t hardware_id(const job_t *j) {
 }
 
 static void settings(const job_t *j, setup_t *s) {
-	if (j->ld > 0 && j->lq > 0) {
-		s->ld = j->ld;
-		s->lq = j->lq;
-	}
 	if (getenv("MOTOR_ERR")) {
 		uint32_t r = (hardware_id(j) * 2654435761u + 34897u);
 		float scale = atof(getenv("MOTOR_ERR"));
@@ -124,6 +120,8 @@ static void settings(const job_t *j, setup_t *s) {
 	s->bandwidth = fminf(2500.f, .1f * s->f_zv) * fminf(1.f, 2.3f * fminf(s->ld, s->lq) / (s->ld + s->lq));
 	hfi_settings_t cfg = {.dt = 2.f / s->f_zv, .current = s->max_current, .ld = s->ld, .lq = s->lq};
 	hfi_sat_defaults(&cfg, s->bus, s->cal);
+	s->ld = cfg.ld;
+	s->lq = cfg.lq;
 	s->v_start = cfg.startup;
 	s->v_run = cfg.run * j->volts;
 	s->v_max = s->v_run;
@@ -163,6 +161,9 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		m->stops = small ? lrk_loops : skate_loops;
 	}
 	inverter_t *inv = &p->inv;
+	if (getenv("QUAD")) {
+		inv->quadratic[0] = atof(getenv("QUAD")) / m->rated;
+	}
 	uint32_t seed = hardware_id(j) * 2654435761u + 1u;
 	uint32_t noise = (uint32_t)j->seed * 2654435761u + 1u;
 	p->rng = noise ^ 0xd1189ec5u;
@@ -263,6 +264,11 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	}
 	if (s->algo != REFERENCE && strncmp(j->profile, "warm_", 5) && strcmp(j->profile, "acquire")) {
 		s->start_count = s->ambiguity == FOC_AMB_MODE_SIX_VECTOR ? MCCONF_FOC_HFI_START_SAMPLES : 32;
+	}
+	// Apply the stress perturbation below to the measured inductances.
+	if (j->ld > 0 && j->lq > 0) {
+		s->ld = j->ld;
+		s->lq = j->lq;
 	}
 	if (!strcmp(j->env, "average") || !strcmp(j->env, "ideal")) {
 		inv->average = !strcmp(j->env, "average");

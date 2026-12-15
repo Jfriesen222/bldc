@@ -495,8 +495,10 @@ static void check_interface(bool low) {
 	// Unknown rotor direction, both signs and an out-of-band speed.
 	hfi_motion_t motion;
 	hfi_vec_t z = {0};
-	CHECK(hfi_sat_motion(&cfg, z, z, .004f, &motion) == HFI_USE_SCAN);
-	CHECK(hfi_sat_motion(&cfg, (hfi_vec_t){NAN, 1}, z, .004f, &motion) == HFI_WAIT);
+	CHECK(hfi_sat_motion(&cfg, z, z, 0.f, .004f, &motion) == HFI_USE_SCAN);
+	CHECK(hfi_sat_motion(&cfg, (hfi_vec_t){NAN, 1}, z, 0.f, .004f, &motion) == HFI_WAIT);
+	// One electrical turn in each window looks like standstill to the means.
+	CHECK(hfi_sat_motion(&cfg, z, z, cfg.flux * 500.f * M_PI, .004f, &motion) == HFI_WAIT);
 	for (int dir = -1; dir <= 1; dir += 2) {
 		float speed = dir * 275.f;
 		hfi_vec_t means[2];
@@ -505,11 +507,13 @@ static void check_interface(bool low) {
 			float amp = cfg.flux * sinf(speed * .002f) / .002f;
 			means[i] = (hfi_vec_t){-amp * sinf(th), amp * cosf(th)};
 		}
-		CHECK(hfi_sat_motion(&cfg, means[0], means[1], .004f, &motion) == HFI_USE_EMF);
+		CHECK(hfi_sat_motion(&cfg, means[0], means[1], fabsf(speed) * cfg.flux, .004f, &motion) == HFI_USE_EMF);
+		CHECK(hfi_sat_motion(&cfg, means[0], means[1], 1845.f * cfg.flux, .004f, &motion) == HFI_WAIT);
+		CHECK(hfi_sat_motion(&cfg, means[0], means[1], fabsf(speed) * cfg.flux, .004f, &motion) == HFI_USE_EMF);
 		CHECK(fabsf(motion.speed - speed) < 3.f && fabsf(motion.angle - 1.35f) < .02f);
 		CHECK(fabsf(motion.vq - speed * cfg.flux) < .01f);
 	}
-	CHECK(hfi_sat_motion(&cfg, (hfi_vec_t){2, 0}, (hfi_vec_t){-1, 1.7}, .004f, &motion) == HFI_WAIT);
+	CHECK(hfi_sat_motion(&cfg, (hfi_vec_t){2, 0}, (hfi_vec_t){-1, 1.7}, 2.f, .004f, &motion) == HFI_WAIT);
 
 	// An abort must not publish a partial result, or retain a pending pulse.
 	int calls = 0;

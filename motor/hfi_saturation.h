@@ -1,4 +1,5 @@
-// Experimental, simulation-tested HFI. No static state or allocation. All
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Experimental HFI. No static state or allocation. All
 // angles are electrical radians, currents are phase peaks, units otherwise SI.
 // Three shunts. Supply V0 and V7 on phase hardware, only V0 on low-side.
 #ifndef HFI_SATURATION_H_
@@ -104,6 +105,8 @@ typedef struct {
 	hfi_vec_t peak, end, positive, vector, sum;
 	hfi_vec_t dc, first, second, third;
 	float common, common_sum, xx, xy, yy, xc, yc, cc;
+	hfi_vec_t common_second;
+	float even_sum, even_power;
 	float mean, power, peak_squared;
 	int sent;
 	bool primed, complete;
@@ -190,25 +193,29 @@ static inline bool hfi_sat_active(const hfi_sat_t *s) {
 bool hfi_sat_valid(const hfi_settings_t *cfg, hfi_cal_t cal);
 
 // Optional undriven phase-voltage check. Form two consecutive means
-// (Clarke volts, 4 ms each) before enabling PWM. A significant rotating
-// voltage provides both the magnetic pole and the initial q feedforward.
+// (Clarke volts, 4 ms each) before enabling PWM. Also supply the RMS
+// magnitude of all individual voltage vectors before averaging. Means
+// alone cannot distinguish a stopped rotor from one turn per window.
 typedef struct {
 	float angle, speed, vq;
 } hfi_motion_t;
 
 typedef enum { HFI_USE_SCAN, HFI_USE_EMF, HFI_WAIT } hfi_launch_t;
 
-hfi_launch_t hfi_sat_motion(
-		const hfi_settings_t *c, hfi_vec_t first, hfi_vec_t second, float width, hfi_motion_t *motion);
+hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, hfi_vec_t second,
+		float rms, float width, hfi_motion_t *motion);
 
-// Compute both voltages and a tracking gain from the normal measurements.
-// The optional adjustments are run voltage and gain. No motor-specific
-// choices or calibration inputs are required.
+// Use the motor measurements and automatic profile (zero for a first
+// scan). The only optional adjustments are running voltage and gain.
 void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal);
 
 // One owner. Reset at every start, handover, loss of sample synchronization
 // or settings change. No initial position is required.
 void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration);
+
+// Start with an independently established pole and speed. The estimate
+// refers to the time of the first incoming V0 sample.
+void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed);
 
 // Move common-mode duty to preserve a measurable all-low interval.
 bool hfi_sat_window(

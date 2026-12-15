@@ -132,10 +132,8 @@ void configure(controller_t *d, setup_t s, float angle) {
 	d->resolved = s.start_count == 0;
 	if (d->resolved) {
 		m->m_hfi.est_done_cnt = c->foc_hfi_start_samples;
-		d->sat.angle = angle;
-		d->sat.status = HFI_TRACKING;
-		d->sat.saliency = (s.lq - s.ld) / s.lq;
-		d->sat.cross = s.cal.a;
+		hfi_sat_seed(&d->sat, &d->cfg, s.cal, angle, 0.f);
+		d->resolved = d->sat.status == HFI_TRACKING;
 	}
 }
 

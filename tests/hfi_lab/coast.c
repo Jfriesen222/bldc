@@ -1,4 +1,4 @@
-// Optional rolling-start experiment. The controller sees two averages of
+// Optional rolling-start experiment. The controller sees means and RMS of
 // undriven phase voltages. Open-circuit flux and its angle derivative are
 // from the plant. No current, encoder, mechanical data or poles are passed
 // to hfi_sat_motion.
@@ -32,6 +32,7 @@ hfi_launch_t coast(controller_t *d, const plant_t *plant, bool stress) {
 	// set a common mode. Approximate the lowest terminal at the lower
 	// rail, allow a small negative clamp, then quantize each terminal.
 	double signal[2][3] = {{0}};
+	double power = 0;
 	for (int k = 0; k < 2 * n; k++) {
 		angle += dt * w;
 		vec_t b = linkage(&p, angle);
@@ -48,8 +49,12 @@ hfi_launch_t coast(controller_t *d, const plant_t *plant, bool stress) {
 			double noise = random_signed(&seed) * (stress ? 2.5 : 1.0) * step;
 			double sample = (v[j] - minimum - drop) * gain[j] + offset[j] + noise;
 			double code = nearbyint(fmax(0., fmin(sample / step, 4095.)));
-			signal[k / n][j] += (ideal ? v[j] : code * step) / n;
+			v[j] = ideal ? v[j] : code * step;
+			signal[k / n][j] += v[j] / n;
 		}
+		double alpha = (2 * v[0] - v[1] - v[2]) / 3.;
+		double beta = (v[1] - v[2]) / sqrt(3.);
+		power += alpha * alpha + beta * beta;
 	}
 	hfi_vec_t mean[2];
 	for (int k = 0; k < 2; k++) {
@@ -57,7 +62,7 @@ hfi_launch_t coast(controller_t *d, const plant_t *plant, bool stress) {
 		mean[k] = (hfi_vec_t){(2 * v[0] - v[1] - v[2]) / 3., (v[1] - v[2]) / sqrt(3.)};
 	}
 	hfi_motion_t est;
-	hfi_launch_t mode = hfi_sat_motion(&d->cfg, mean[0], mean[1], n * dt, &est);
+	hfi_launch_t mode = hfi_sat_motion(&d->cfg, mean[0], mean[1], sqrt(power / (2 * n)), n * dt, &est);
 	if (mode != HFI_USE_EMF) {
 		return mode;
 	}
@@ -80,12 +85,10 @@ hfi_launch_t coast(controller_t *d, const plant_t *plant, bool stress) {
 	d->motor.m_hfi.angle = d->motor.m_phase_now_observer = est.angle;
 	d->motor.m_hfi.est_done_cnt = d->conf.foc_hfi_start_samples;
 	d->motor.m_hfi.double_integrator = -est.speed;
-	d->sat.angle = est.angle - dt * est.speed;
-	d->sat.speed = est.speed;
-	d->sat.saliency = (d->cfg.lq - d->cfg.ld) / d->cfg.lq;
-	d->sat.cross = d->sat.cal.a;
-	d->sat.status =
-			d->sat.cal.mode == HFI_CURVATURE || d->sat.cal.mode == HFI_SLOTS ? HFI_SETTLING : HFI_TRACKING;
+	hfi_sat_seed(&d->sat, &d->cfg, d->sat.cal, est.angle, est.speed);
+	if (!hfi_sat_active(&d->sat)) {
+		return HFI_WAIT;
+	}
 	d->resolved = d->sat.status == HFI_TRACKING;
 	// Preload the first compare values with the estimate too. A zero
 	// vector for a whole period would brake a spinning machine.
