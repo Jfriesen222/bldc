@@ -283,6 +283,22 @@ bool hfi_sat_window(
 HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c);
 static float steer(const hfi_sat_t *s, const hfi_settings_t *c);
 
+// The current scale, dead-time projection and shape of the load correction
+// are constant for one acquisition. Warm starts skip the directional scan.
+HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
+	hfi_carrier_t *t = &s->carrier;
+	t->half_inv_current = .5f / c->current;
+	t->dead_ratio = .9f * c->ld / c->lq;
+	t->min_run = .25f * c->run;
+	if (s->cal.a > .003f && !s->wind && s->cal.b == 0.f) {
+		float g = clip(s->saliency, .02f, .5f);
+		float h = s->saturation / (s->cal.a * (1.f - g));
+		float ratio = clip(c->lq * c->current / (.9f * c->flux), .05f, .93f);
+		float shape = clip(.5f * (h - 3.f), 0.f, 1.f) * ratio * ratio;
+		t->load_shape = .65f * s->cal.a * shape;
+	}
+}
+
 void hfi_sat_adc(
 		hfi_sat_t *s, const hfi_settings_t *c, bool v7, const float abc[3], const float duty[3], float bus) {
 	if (!hfi_sat_active(s)) {
@@ -299,6 +315,9 @@ void hfi_sat_adc(
 		s->inv_band = 1.f / (.03f * c->current);
 		s->dv = (c->ld + c->lq) / c->dt;
 		s->v0_only = hfi_sat_low_side(c);
+		if (s->status == HFI_TRACKING && axis_mode(s->cal.mode)) {
+			prepare_axis(s, c);
+		}
 		s->configured = true;
 	}
 	if (!duty || s->next != (v7 ? ADC_SEVEN : ADC_ZERO) || hfi_sat_low_side(c) != s->v0_only) {
@@ -482,13 +501,12 @@ static float motion(hfi_sat_t *s, const hfi_settings_t *c) {
 // suffice. No buffering or replay of the ADC stream is needed.
 static bool combine(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_sweep_t *w = &s->scan;
-	float delta = motion(s, c);
+	float delta = s->sweep.delta;
 	if (!finite_f(delta) || fabsf(delta) > 1.50f) {
 		return false;
 	}
 	float period = c->dt * 8.f * (2.f * s->sweep.width + (!hfi_sat_low_side(c)));
 	s->speed = delta / period;
-	s->sweep.delta = delta;
 	hfi_vec_t v = unit(.5f * delta);
 	hfi_vec_t step = mul(v, v);
 	for (int j = 3; j >= 0; j--) {
@@ -678,6 +696,9 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->status = settle ? HFI_SETTLING : HFI_TRACKING;
 	s->pending = (hfi_pulse_t){0};
 	start_carrier(s);
+	if (axis_mode(s->cal.mode)) {
+		prepare_axis(s, c);
+	}
 }
 
 // A pair spans 4n+2 half periods. The two zero half periods exchange the
@@ -943,7 +964,7 @@ static void track_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_
 			hfi_vec_t ax = conj_v(scale(add(s->prev.axis, old.axis), .5f));
 			hfi_vec_t z = mul(ax, scale(sub(raw, old.raw), .5f * sign));
 			hfi_vec_t v = mul(ax, scale(sub(duty, old.duty), .5f * sign));
-			hfi_vec_t i = mul(ax, scale(add(mid, old.current), .5f / c->current));
+			hfi_vec_t i = mul(ax, scale(add(mid, old.current), t->half_inv_current));
 			float expected = .5f * c->dt * fabsf(s->prev.volts) / c->ld;
 			if (z.x > .08f * expected) {
 				s->missing = 0;
@@ -951,20 +972,14 @@ static void track_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_
 				float k = s->cal.a ? s->cal.a : s->cross;
 				bool slots = s->cal.b != 0.f || s->wind;
 				k *= slots ? 1.f + .18f * i.y * i.y : 1.04f - .08f * i.y * i.y;
-				if (!slots && s->cal.a > .003f) {
-					float g = clip(s->saliency, .02f, .5f);
-					float h = s->saturation / (s->cal.a * (1.f - g));
-					float t = c->lq * c->current / (.9f * c->flux);
-					float ratio = clip(t, .05f, .93f);
-					float shape = clip(.5f * (h - 3.f), 0.f, 1.f) * ratio * ratio;
-					k += .65f * s->cal.a * shape * (i.y * i.y - .17f);
+				if (!slots) {
+					k += t->load_shape * (i.y * i.y - .17f);
 				}
 				float gap = max_f(s->saliency, .075f);
 				float y = z.y / z.x - k * i.y;
 				if (low) {
-					float dead = v.y / max_f(.25f * c->run, v.x);
-					float d1 = .9f * c->ld / c->lq;
-					y -= d1 * dead;
+					float dead = v.y / max_f(t->min_run, v.x);
+					y -= t->dead_ratio * dead;
 				}
 				float err =
 						slots ? slot_error(s, c, i.x, i.y, v, z.x, y, max_f(.06f, gap + .15f * i.x)) : y / gap;
@@ -1346,6 +1361,10 @@ void hfi_sat_sample(hfi_sat_t *s, const hfi_settings_t *c) {
 			int h = s->sweep.stage ? 2 * s->sweep.stage - 2 : 4 * s->sweep.width;
 			visit(s, s->sample[1], h);
 			visit(s, s->sample[0], h + 1);
+		}
+		if (w->complete) {
+			// Motion only needs the last V0. Leave pole resolution to V7.
+			s->sweep.delta = motion(s, c);
 		}
 		return;
 	}

@@ -120,9 +120,12 @@ typedef struct {
 	hfi_vec_t zero[2], seven[2], positive, negative, base;
 	hfi_vec_t rho, operating, voltage[2], sum, dc;
 	float volt_sum, g, tref, reduction, bias, mid;
-	// Coded slot carrier and echo contrasts belong to different response
+	// Axis, coded slot carrier and echo fields belong to different response
 	// types. Calibration clears the carrier whenever it changes probe.
 	union {
+		struct {
+			float half_inv_current, dead_ratio, min_run, load_shape;
+		};
 		struct {
 			hfi_vec_t edge, lag0, div[2], mix;
 			float gain2;

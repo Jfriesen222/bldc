@@ -331,6 +331,19 @@ static void charge_checks(void) {
 	}
 }
 
+// Return the same high-quality axis after every commanded movement.
+// Both direction votes look plausible, even when the pole is reversed.
+static bool stuck(void *context, hfi_drive_t request) {
+	hfi_sat_t *s = context;
+	if (request.mode == HFI_PROBE) {
+		s->status = HFI_TRACKING;
+		s->spatial.x = .18f;
+		s->saliency = .30f;
+		s->angle = 1.f;
+	}
+	return true;
+}
+
 static bool refuse(void *context, hfi_drive_t request) {
 	int *calls = context;
 	(*calls)++;
@@ -503,6 +516,10 @@ static void check_interface(bool low) {
 	hfi_fixture_t drive = {.state = &s, .cfg = &cfg, .bus = 48.f, .advance = refuse, .context = &calls};
 	hfi_cal_t saved = {.mode = HFI_ECHO, .a = .03f, .b = .12f};
 	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_ABORTED && calls == 1);
+	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);
+	drive.advance = stuck;
+	drive.context = &s;
+	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_MOTION);
 	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);
 	CHECK(s.status == HFI_ACQUIRING && s.pending.volts == 0 && !s.configured);
 }

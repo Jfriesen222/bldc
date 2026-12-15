@@ -237,8 +237,8 @@ static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal) {
 	float cross = s->cross;
 	float angle = origin;
 	float direction = 0;
-	int count = 2;
-	for (int i = 0; i < count; i++) {
+	bool moved = false;
+	for (int i = 0; i < 2; i++) {
 		float target = origin + (i == 0 ? .68f : -.68f);
 		hfi_cal_result_t code = reposition(d, angle, target, true);
 		if (code != HFI_CAL_OK) {
@@ -261,12 +261,18 @@ static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal) {
 		if (fabsf(vote) < .5f || vote * direction < 0) {
 			return HFI_CAL_MOTION;
 		}
+		// The two targets are only 39 degrees from the initial estimate.
+		// An immobile rotor would pass both 60-degree polarity gates.
+		moved |= fabsf(utils_angle_difference_rad(s->angle, origin)) > .14f;
 		cross += s->cross;
 		direction = vote;
 		angle = target;
 	}
+	if (!moved) {
+		return HFI_CAL_MOTION;
+	}
 	cal->invert = direction < 0;
-	cal->a = (cal->invert ? -cross : cross) / (count + 1);
+	cal->a = (cal->invert ? -cross : cross) / 3.f;
 	return HFI_CAL_OK;
 }
 
