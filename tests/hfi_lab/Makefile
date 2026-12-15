@@ -87,7 +87,7 @@ $(BUILD)/lab: $(OBJECTS)
 clean:
 	rm -f $(OBJECTS) $(OBJECTS:.o=.d) $(BUILD)/lab $(BUILD)/production.inc $(BUILD)/lab_low
 	rm -f $(BUILD)/low/*.o $(BUILD)/low/*.d $(BUILD)/low/lab $(BUILD)/low/production.inc
-	rm -f $(BUILD)/acfit $(BUILD)/noise
+	rm -f $(BUILD)/acfit $(BUILD)/noise $(BUILD)/motionfit
 	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/paired_conf
 	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal
 	rm -f $(addprefix $(BUILD)/,adapter.d normal.d stock_conf.d paired_conf.d)
@@ -144,7 +144,13 @@ drift: both
 		done; \
 	done
 
-fit: acfit.c | $(BUILD)
+.PHONY: motion
+motion: motionfit.c fit.h | $(BUILD)
+	$(CC) -std=gnu99 -O2 -Wall -Wextra -Werror $< -lm -o $(BUILD)/motionfit
+	gzip -dc data/mk3_motion.csv.gz | $(BUILD)/motionfit >$(BUILD)/motion.csv
+	cat $(BUILD)/motion.csv
+
+fit: acfit.c fit.h | $(BUILD)
 	$(CC) -std=gnu99 -O2 -Wall -Wextra -Werror $< -lm -o $(BUILD)/acfit
 	gzip -dc data/faded.csv.gz >$(BUILD)/bias.csv
 	$(BUILD)/acfit .00402 .00061 <$(BUILD)/bias.csv >$(BUILD)/fit.txt
@@ -188,4 +194,4 @@ distortion: both
 		done; \
 	done
 
-test: check field fit demo noise
+test: check field fit motion demo noise

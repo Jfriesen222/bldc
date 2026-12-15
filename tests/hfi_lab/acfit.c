@@ -1,43 +1,14 @@
 // Host-only fit of symmetric, passive residues for the two-axis field models.
 // Input columns: degrees,id,iq,Hz,Ldd,Ldq,Lqq,Im_dd,Im_dq,Im_qq,pd,pq.
+#include "fit.h"
 #include <complex.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { POLES = 8, N = 15 };
+enum { POLES = 8 };
 static const double rates[] = {120., 450., 1600., 5100., 17200., 61000., 205000., 1300000.};
-typedef struct {
-	double x[N][N], y[N][POLES];
-} equations_t;
-
-static void solve(equations_t *p, int n, int cols) {
-	for (int i = 0; i < n; i++) {
-		double pivot = p->x[i][i];
-		if (!(pivot > 1e-13)) {
-			exit(2);
-		}
-		for (int j = i; j < n; j++) {
-			p->x[i][j] /= pivot;
-		}
-		for (int j = 0; j < cols; j++) {
-			p->y[i][j] /= pivot;
-		}
-		for (int k = 0; k < n; k++) {
-			if (k == i) {
-				continue;
-			}
-			double a = p->x[k][i];
-			for (int j = i; j < n; j++) {
-				p->x[k][j] -= a * p->x[i][j];
-			}
-			for (int j = 0; j < cols; j++) {
-				p->y[k][j] -= a * p->y[i][j];
-			}
-		}
-	}
-}
 
 // Spectral projection on the PSD cone, then optionally take the
 // positive square root. The 2x2 eigenvectors need no trigonometry.
@@ -174,7 +145,7 @@ int main(int argc, char **argv) {
 	fit(&p, reg, a, x, y);
 	int order[] = {0, 2, 1};
 	for (int k = 0; k < 3; k++) {
-		for (int j = 0; j < N; j++) {
+		for (int j = 0; j < FIT_TERMS; j++) {
 			reg[k].x[j][j] += .0009;
 		}
 		solve(&reg[k], k == 1 ? 13 : 15, POLES);

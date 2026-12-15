@@ -118,3 +118,19 @@ The raw noise is never resampled to claim a measured 40 kHz case. [cases.c](case
 ## Change in magnet strength
 
 The `faded` variant repeats the field solution with magnet remanence reduced by 8%. Saturation also changes, so scaling the original PM flux alone would miss the change in differential inductance. The finer static check gave 0.273 A and 0.01363 N·m RMS error. [The C fitter](acfit.c) reduces [195 operating points](data/faded.csv.gz) with 2,925 frequency solutions to 352 coefficients. The [held-out response](evidence/dispersion.csv) used 40 bias points and 64 integration steps per cycle. The normalized current RMS deviation grew from 0.283% at 375 Hz to 0.447% at 30 kHz. In `drift` the plant changes after commissioning and the controller keeps its original measurements and coefficients.
+
+## Free-shaft motion on the 6374
+
+Run `make -C tests/hfi_lab motion` to fit the [decimated MK3 records](data/mk3_motion.csv.gz). The five imposed-field records include one partial run and its repeat. The four HFI-controlled moves serve as a separate prediction set. Both sets include V0-only and phase sampling. After acquisition the record interval is 42 triggers at 30 kHz. The angles are electrical and come from HFI. The Hall signals are too coarse to differentiate for acceleration.
+
+For a rotor with \(p\) pole pairs, define \(K_t=1.5p\psi\). [motionfit.c](motionfit.c) brings the measured currents into the estimated rotor frame and fits
+
+\[
+  i_q(1-(L_q-L_d)i_d/\psi) =
+  \frac{J}{pK_t}\dot\omega_e + D\tanh(\omega_e/3.5)
+  + A\sin(k\theta_e) + B\cos(k\theta_e).
+\]
+
+The fit uses smoothed integrals over windows of 19.6, 39.2 and 58.8 ms. With the middle window the held-out current prediction errors were 1.59 A RMS with drag and inertia alone, 1.58 A including the 12th harmonic, and 1.09 A including the second. The second harmonic describes a repeatable disturbance in these records. It may include estimator error. These data cannot separate cogging from estimator bias or establish an exact shaft inertia.
+
+The three fits give \(J/(pK_t)\) of 0.000400, 0.001047 and 0.001518 A s². The reversal test uses the whole range, with the middle fit for drag (2.24 A) and the two periodic terms (−1.75 and −0.84 A). Seven pole pairs and 2.45 mWb are assumptions. The fit supplies the plant only. No part of this log or fit is required by motor calibration.
