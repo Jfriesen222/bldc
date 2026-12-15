@@ -44,7 +44,9 @@
 #endif
 
 #ifndef FW_NAME
-#ifdef DISABLE_HW_LIMITS
+#ifdef HFI_LAB
+#define FW_NAME "HFI Lab"
+#elif defined(DISABLE_HW_LIMITS)
 #define FW_NAME "no_hw_limits"
 #else
 #define FW_NAME ""

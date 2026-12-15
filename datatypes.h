@@ -65,7 +65,10 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V3,
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
-	FOC_SENSOR_MODE_ENCODER_AB
+	FOC_SENSOR_MODE_ENCODER_AB,
+#ifdef HFI_LAB
+	FOC_SENSOR_MODE_HFI_SAT
+#endif
 } mc_foc_sensor_mode;
 
 typedef enum {
@@ -598,6 +601,19 @@ typedef struct {
 
 	// Protect from flash corruption.
 	uint16_t crc;
+#ifdef HFI_LAB
+	// Leave the complete 8.00 EEPROM record, including its CRC, in place.
+	float foc_hfi_sat_a;
+	float foc_hfi_sat_b;
+	float foc_hfi_sat_current;
+	float foc_hfi_sat_gain;
+	float foc_hfi_sat_scale;
+	uint8_t foc_hfi_sat_mode;
+	bool foc_hfi_sat_invert;
+	uint8_t hfi_selected;
+	uint8_t hfi_format;
+	uint16_t hfi_crc;
+#endif
 } mc_configuration;
 
 // Applications to use
@@ -1156,6 +1172,9 @@ typedef enum {
 	COMM_CAN_UPDATE_BAUD_ALL				= 158,
 
 	COMM_MOTOR_ESTOP						= 159,
+#ifdef HFI_LAB
+	COMM_HFI_SAT							= 160,
+#endif
 } COMM_PACKET_ID;
 
 // CAN commands

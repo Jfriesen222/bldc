@@ -25,7 +25,7 @@ LDLIBS := -lm
 SOURCES := plant.c delta.c hysteresis.c inverter.c relaxation.c firmware.c coast.c cases.c commission.c detect.c checks.c convergence.c bench.c campaign.c
 OBJECTS := $(SOURCES:%.c=$(BUILD)/%.o) $(BUILD)/utils_math.o $(BUILD)/hfi_saturation.o $(BUILD)/hfi_calibration.o
 
-.PHONY: all clean low both check compact
+.PHONY: all clean low both check compact settings adapter
 all: $(BUILD)/lab
 both: all low
 low:
@@ -36,9 +36,26 @@ low:
 compact:
 	$(MAKE) BUILD=$(BUILD)/compact COMPACT=1 check demo
 
-check: both
+check: both settings adapter
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
+
+settings: | $(BUILD)
+	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/stock_conf
+	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_LAB settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/paired_conf
+	rm -f $(BUILD)/test.eeprom
+	$(BUILD)/stock_conf $(BUILD)/test.eeprom
+	$(BUILD)/paired_conf $(BUILD)/test.eeprom
+	$(BUILD)/stock_conf $(BUILD)/test.eeprom
+
+# Substitute host peripherals, retaining the complete adapter body.
+BOARD_PLANT := $(addprefix $(BUILD)/,plant.o delta.o hysteresis.o inverter.o relaxation.o cases.o)
+adapter: $(BUILD)/production.inc $(BOARD_PLANT)
+	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >$(BUILD)/adapter.inc
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_LOW_SIDE=0 \
+		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c \
+		$(ROOT)/util/utils_math.c $(ROOT)/util/buffer.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/adapter
+	gzip -dc data/mk3_scans.txt.gz | $(BUILD)/adapter
 
 $(BUILD):
 	mkdir -p $@
@@ -63,6 +80,8 @@ clean:
 	rm -f $(OBJECTS) $(OBJECTS:.o=.d) $(BUILD)/lab $(BUILD)/production.inc $(BUILD)/lab_low
 	rm -f $(BUILD)/low/*.o $(BUILD)/low/*.d $(BUILD)/low/lab $(BUILD)/low/production.inc
 	rm -f $(BUILD)/acfit $(BUILD)/noise
+	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/paired_conf
+	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter
 
 -include $(OBJECTS:.o=.d)
 

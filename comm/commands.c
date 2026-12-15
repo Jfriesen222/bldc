@@ -55,6 +55,10 @@
 #include "main.h"
 #include "conf_custom.h"
 #include "comm_usb.h"
+#ifdef HFI_LAB
+#include "hfi_lab.h"
+_Static_assert(HFI_MCCONF_LEN + 1 <= PACKET_MAX_PL_LEN, "Motor configuration must fit one packet");
+#endif
 
 #include <math.h>
 #include <string.h>
@@ -224,6 +228,49 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	if (!send_func_can_fwd) {
 		send_func_can_fwd = reply_func;
 	}
+
+#ifdef HFI_LAB
+	if (packet_id == COMM_HFI_SAT) {
+		if (!hfi_lab_request(data, len, reply_func, is_blocking)) {
+			return;
+		}
+	} else if (packet_id == COMM_SET_CURRENT &&
+			mc_interface_get_configuration()->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+		int32_t pos = 0;
+		if (len != 4 || !hfi_lab_current(buffer_get_float32(data, 1e3f, &pos), reply_func, is_blocking)) {
+			return;
+		}
+		packet_id = COMM_HFI_SAT;
+	} else if (hfi_lab_busy()) {
+		// Keep the drive settings stable for the duration of a bounded test.
+		switch (packet_id) {
+		case COMM_ALIVE:
+		case COMM_GET_VALUES:
+		case COMM_GET_VALUES_SELECTIVE:
+		case COMM_GET_VALUES_SETUP:
+		case COMM_GET_VALUES_SETUP_SELECTIVE:
+		case COMM_GET_MCCONF:
+		case COMM_GET_APPCONF:
+		case COMM_FW_VERSION:
+		case COMM_FW_INFO:
+			break;
+		case COMM_MOTOR_ESTOP:
+			hfi_lab_cancel();
+			break;
+		case COMM_SET_CURRENT:
+		case COMM_SET_CURRENT_REL:
+		case COMM_SET_CURRENT_BRAKE:
+		case COMM_SET_HANDBRAKE:
+		case COMM_SET_RPM:
+		case COMM_SET_DUTY:
+		case COMM_SET_POS:
+			hfi_lab_cancel();
+			return;
+		default:
+			return;
+		}
+	}
+#endif
 
 	switch (packet_id) {
 	case COMM_FW_VERSION: {
@@ -538,6 +585,11 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 	case COMM_SET_MCCONF: {
 #ifndef	HW_MCCONF_READ_ONLY
+#ifdef HFI_LAB
+		if (len != HFI_MCCONF_LEN) {
+			break;
+		}
+#endif
 		mc_configuration *mcconf = mempools_alloc_mcconf();
 		volatile const mc_configuration *mcconf_old = mc_interface_get_configuration();
 		*mcconf = *mcconf_old;
@@ -571,7 +623,16 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			}
 
 			commands_apply_mcconf_hw_limits(mcconf);
+#ifdef HFI_LAB
+			if (!hfi_lab_config_ok(mcconf) ||
+					!conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2)) {
+				commands_printf("HFI Lab: invalid motor setup or write failed");
+				mempools_free_mcconf(mcconf);
+				break;
+			}
+#else
 			conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2);
+#endif
 			mc_interface_set_configuration(mcconf);
 			chThdSleepMilliseconds(200);
 
@@ -697,6 +758,9 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		break;
 
 	case COMM_ALIVE:
+#ifdef HFI_LAB
+		hfi_lab_alive(reply_func);
+#endif
 		SHUTDOWN_RESET();
 		timeout_reset();
 		break;
@@ -1686,6 +1750,9 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	// Blocking commands. Only one of them runs at any given time, in their
 	// own thread. If other blocking commands come before the previous one has
 	// finished, they are discarded.
+#ifdef HFI_LAB
+	case COMM_HFI_SAT:
+#endif
 	case COMM_TERMINAL_CMD:
 	case COMM_DETECT_MOTOR_PARAM:
 	case COMM_DETECT_MOTOR_R_L:
@@ -1708,7 +1775,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_BM_MEM_WRITE:
 	case COMM_CAN_UPDATE_BAUD_ALL:
 		if (!is_blocking) {
-			memcpy(blocking_thread_cmd_buffer, data - 1, len + 1);
+			blocking_thread_cmd_buffer[0] = packet_id;
+			memcpy(blocking_thread_cmd_buffer + 1, data, len);
 			blocking_thread_cmd_len = len + 1;
 			is_blocking = true;
 			blocking_thread_motor = mc_interface_get_motor_thread();
@@ -2132,6 +2200,11 @@ static THD_FUNCTION(blocking_thread, arg) {
 		len--;
 
 		switch (packet_id) {
+#ifdef HFI_LAB
+		case COMM_HFI_SAT:
+			hfi_lab_execute(send_func_blocking);
+			break;
+#endif
 		case COMM_DETECT_MOTOR_PARAM: {
 			int32_t ind = 0;
 			float detect_current = buffer_get_float32(data, 1e3, &ind);

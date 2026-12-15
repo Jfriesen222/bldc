@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Host test of the MK3 adapter. The timer, bridge, USB and RTOS are
+// stand-ins. The estimator, calibration, PI, modulation and protocol are
+// production C. No ports are opened. The three recorded ADC scans use
+// the original offset calibration and include every V0 and V7 sample.
+#include <assert.h>
+#include <stdio.h>
+#include "hfi_lab.h"
+#include "hfi_calibration.h"
+#include "buffer.h"
+#include "firmware.c"
+
+static controller_t board;
+static plant_t plant;
+static struct {
+	unsigned CNT, ARR, CR1, CCR1, CCR2, CCR3, DEMCR, CTRL, CYCCNT;
+} tim;
+static unsigned ms, starts, stops, scan_pos;
+static float adc[3], supply;
+static bool locked, kill, fault;
+static unsigned char response[44];
+enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, FAULTED, KILLED, NO_ISR, ORDER, MODEL };
+static int event;
+
+#define TIM1 (&tim)
+#define DWT (&tim)
+#define CoreDebug (&tim)
+#define TIM_CR1_DIR 1
+#define CoreDebug_DEMCR_TRCENA_Msk 1
+#define DWT_CTRL_CYCCNTENA_Msk 1
+#define HW60_IS_MK3
+#define HW_DEAD_TIME_NSEC 360
+#define FOC_CCMRAM
+#define __DMB() ((void)0)
+#define chVTGetSystemTimeX() ms
+#define chVTTimeElapsedSinceX(t) (ms - (t))
+#define MS2ST(t) (t)
+#define GET_INPUT_VOLTAGE() supply
+#define IS_DRV_FAULT() fault
+#define GET_CURRENT1() adc[0]
+#define GET_CURRENT2() adc[1]
+#define GET_CURRENT3() adc[2]
+#define FAC_CURRENT1 .0805860758f
+#define FAC_CURRENT2 FAC_CURRENT1
+#define FAC_CURRENT3 FAC_CURRENT1
+#define mc_interface_get_configuration() (&board.conf)
+#define mc_interface_get_input_voltage_filtered() supply
+#define mc_interface_get_fault() fault
+#define mc_interface_get_state() board.motor.m_state
+#define mc_interface_try_input() locked
+#define mc_interface_get_rpm() 0.f
+#define mc_interface_lock() (locked = true)
+#define mc_interface_unlock() (locked = false)
+#define mc_interface_temp_fet_filtered() 25.f
+#define timeout_kill_sw_active() kill
+#define timeout_get_timeout_msec() 1000
+#define timeout_get_brake_current() 0.f
+#define timeout_has_timeout() false
+#define timeout_reset() ((void)0)
+#define utils_read_hall(...) 2
+
+static void comm_usb_send_packet(unsigned char *data, unsigned len) {
+	assert(len == sizeof(response));
+	memcpy(response, data, len);
+}
+
+static void chThdSleepMilliseconds(unsigned delay);
+#include "adapter.inc"
+
+static unsigned capture[3][194][7];
+
+motor_all_state_t *mcpwm_foc_hfi_idle(void) {
+	return board.motor.m_state == MC_STATE_OFF ? &board.motor : NULL;
+}
+
+void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool enabled) {
+	assert(locked);
+	if (enabled) {
+		assert(m->m_state == MC_STATE_OFF);
+		starts++;
+		scan_pos = 0;
+	} else {
+		stops++;
+	}
+	m->m_control_mode = enabled ? CONTROL_MODE_OPENLOOP_PHASE : CONTROL_MODE_NONE;
+	m->m_state = enabled ? MC_STATE_RUNNING : MC_STATE_OFF;
+	m->m_phase_override = enabled;
+	m->m_motor_released = !enabled;
+	m->m_pwm_mode = enabled ? FOC_PWM_ENABLED : FOC_PWM_DISABLED;
+	m->m_motor_state.vd_int = m->m_motor_state.vq_int = 0;
+}
+
+void mcpwm_foc_hfi_duty(uint32_t a, uint32_t b, uint32_t c) {
+	assert(a >= 960 && b >= 960 && c >= 960 && a <= 4640 && b <= 4640 && c <= 4640);
+	tim.CCR1 = a;
+	tim.CCR2 = b;
+	tim.CCR3 = c;
+}
+
+void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
+	assert(fabsf(m->m_motor_state.id_target) <= .40f * drive.cfg.current);
+	assert(fabsf(m->m_motor_state.iq_target) <= (operation == LAB_CALIBRATE ? .68f * drive.cfg.current : 5.f));
+	control_current(m, m->p_dt);
+}
+
+// Step the interrupts while the actual blocking driver is asleep.
+static void chThdSleepMilliseconds(unsigned delay) {
+	while (delay--) {
+		ms++;
+		if (event != UNPLUG && ms % 100 == 0) {
+			hfi_lab_alive(comm_usb_send_packet);
+		}
+		for (int k = 0; k < 30; k++) {
+			tim.CYCCNT += 5600;
+			if (!hfi_lab_active || event == NO_ISR) {
+				continue;
+			}
+			int n = drive.ticks;
+			bool inject = n == 44;
+			bool v7 = n & 1;
+			tim.CR1 = v7 ? 0 : TIM_CR1_DIR;
+			tim.CNT = v7 ? 800 : 4800;
+			float amps[3] = {0};
+			for (int j = 0; j < 3; j++) {
+				adc[j] = board.conf.foc_offsets_current[j];
+			}
+			if (event == MODEL) {
+				double sample[3];
+				sample_adc(&plant, v7, sample);
+				for (int j = 0; j < 3; j++) {
+					amps[j] = sample[j];
+					adc[j] += amps[j] / FAC_CURRENT1;
+				}
+			} else if (n >= (int)drive.settle && drive.command.mode == HFI_PROBE &&
+					drive.sat.status == HFI_ACQUIRING && scan_pos < 194 && event != NO_SIGNAL) {
+				unsigned scan = event == STUCK ? 0 : starts - 1;
+				assert(scan < 3);
+				const unsigned *row = capture[scan][scan_pos++];
+				for (int j = 0; j < 3; j++) {
+					adc[j] = row[j];
+					amps[j] = (adc[j] - board.conf.foc_offsets_current[j]) * FAC_CURRENT1;
+					drive.applied.v[j] = row[3 + j];
+				}
+				supply = row[6] * (3.3f / 4095) * (41200.f / 2200);
+			}
+			if (inject) {
+				if (event == CANCEL) {
+					const uint8_t stop[] = {'H', 'F', 'I', 1, LAB_STOP};
+					assert(!hfi_lab_request(stop, 5, comm_usb_send_packet, true));
+				}
+				if (event == LATE) tim.CNT = 240;
+				if (event == ORDER) v7 = !v7;
+				if (event == OVERCURRENT) amps[0] = 40.f;
+				if (event == FAULTED) fault = true;
+				if (event == KILLED) kill = true;
+			}
+			pwm_t preload = {tim.CCR1, tim.CCR2, tim.CCR3};
+			hfi_lab_adc(v7, v7 ? NULL : amps);
+			if (event == MODEL && hfi_lab_active) {
+				switch_half(&plant, preload, 5600, v7, 1. / 30000.);
+			}
+		}
+	}
+}
+
+static void job(int op, int test, int result, int expected_starts) {
+	unsigned char request[] = {'H', 'F', 'I', 1, op};
+	kill = fault = false;
+	starts = stops = 0;
+	supply = 24.4f;
+	event = test;
+	memset(response, 0, sizeof(response));
+	assert(hfi_lab_request(request, sizeof(request), comm_usb_send_packet, false));
+	assert(!hfi_lab_request(request, sizeof(request), comm_usb_send_packet, true));
+	assert(response[7] == LAB_NOT_IDLE);
+	hfi_lab_execute(comm_usb_send_packet);
+	assert(!locked && !hfi_lab_active && !hfi_lab_busy() && mcpwm_foc_hfi_idle());
+	assert(response[0] == 160 && !memcmp(response + 1, request, sizeof(request)));
+	if (response[7] != result || starts != (unsigned)expected_starts) {
+		fprintf(stderr, "op %d test %d result %u expected %d starts %u stops %u\n",
+				op, test, response[7], result, starts, stops);
+		abort();
+	}
+	assert(response[6] == (result ? LAB_FAILED : LAB_SUCCESS));
+	if (result && op == LAB_CALIBRATE) assert(response[8] == 0);
+}
+
+int main(void) {
+	for (int i = 0; i < 3; i++) {
+		for (int k = 0; k < 194; k++) {
+			unsigned *r = capture[i][k];
+			int a, b;
+			assert(scanf("%d%d%u%u%u%u%u%u%u", &a, &b, r, r + 1, r + 2, r + 3, r + 4, r + 5, r + 6) == 9);
+			assert(a == i && b == k);
+		}
+	}
+	configure(&board, (setup_t){.algo = RESEARCH, .r = .023315f, .ld = 9.07e-6f, .lq = 14.77e-6f,
+			.pm = .00245f, .max_current = 60.f, .f_zv = 30000, .bus = 24.4f, .bandwidth = 2500.f}, 0);
+	tim.ARR = 5600;
+	board.motor.m_state = MC_STATE_OFF;
+	mc_configuration *c = &board.conf;
+	c->motor_type = MOTOR_TYPE_FOC;
+	c->foc_offsets_current[0] = 2049.15894f;
+	c->foc_offsets_current[1] = 2049.85303f;
+	c->foc_offsets_current[2] = 2050.64893f;
+	c->lo_current_max = 60.f;
+	c->l_current_min = c->lo_current_min = -60.f;
+	c->l_current_max_scale = c->l_current_min_scale = 1.f;
+	c->l_min_vin = 8.f;
+	c->l_max_vin = 55.f;
+	c->l_abs_current_max = 100.f;
+	c->foc_hfi_sat_gain = .30f;
+	c->foc_hfi_sat_scale = 1.f;
+	c->foc_current_kp = .03f;
+	c->foc_current_ki = 50.f;
+	unsigned char r[] = {'H','F','I',1,0,0};
+	for (int n = 0; n <= 6; n++) {
+		assert(!hfi_lab_request(r, n, comm_usb_send_packet, false));
+	}
+	assert(!hfi_lab_busy() && !starts);
+	job(LAB_FORWARD, NORMAL, LAB_NO_PROFILE, 0);
+	job(LAB_SCAN, NORMAL, HFI_CAL_OK, 1);
+	job(LAB_SCAN, CANCEL, HFI_CAL_ABORTED, 1);
+	job(LAB_SCAN, FAULTED, LAB_FAULT, 1);
+	job(LAB_SCAN, KILLED, LAB_FAULT, 1);
+	job(LAB_SCAN, OVERCURRENT, LAB_LIMIT, 1);
+	job(LAB_SCAN, LATE, LAB_TIMING, 1);
+	job(LAB_SCAN, ORDER, LAB_TIMING, 1);
+	job(LAB_SCAN, NO_SIGNAL, HFI_CAL_WEAK, 1);
+	job(LAB_SCAN, NO_ISR, LAB_TIMEOUT, 0);
+	job(LAB_CALIBRATE, UNPLUG, LAB_TIMEOUT, 2);
+	job(LAB_CALIBRATE, STUCK, HFI_CAL_MOTION, 3);
+	job(LAB_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	int32_t i = 12;
+	float a = buffer_get_float32_auto(response, &i);
+	assert(response[8] == 1 && !response[9] && fabsf(a - .055321831f) < 1e-6f);
+	printf("Paired adapter replay passed. MK3 axis coefficient %.8f.\n", (double)a);
+	c->foc_hfi_sat_current = 31.f;
+	c->foc_hfi_sat_mode = 1;
+	c->foc_hfi_sat_a = a;
+	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+	assert(hfi_lab_config_ok(c));
+	// The electrical scale is from the 6374. The inertia, friction,
+	// higher derivatives and switching parasitics are assumptions.
+	for (int dir = -1; dir <= 1; dir += 2) {
+		plant = (plant_t){.m = {.r = .023315, .ld = 9.07e-6, .lq = 14.77e-6, .pm = .00245,
+					.pairs = 7, .rated = 31, .inertia = .00026, .a30 = .027, .a12 = .0276,
+					.a40 = .007, .a22 = .012, .a04 = .006, .damper = .035, .tau = 90e-6},
+				.inv = {.bus = 24.4, .adc_step = FAC_CURRENT1, .noise = .010, .dead = 360e-9,
+					.diode = .75, .ron = .0018, .filter = 1.2e-6, .substeps = 2,
+					.sample_delay = .37e-6, .slices = 8}, .friction = .00015, .coulomb = .003, .rng = 991};
+		init_poles(&plant.inv, 1.);
+		initialize(&plant, .6, 0);
+		job(dir == 1 ? LAB_FORWARD : LAB_REVERSE, MODEL, HFI_CAL_OK, 1);
+		double motion = plant.x.theta - .6;
+		printf("Paired closed loop %+d, shaft %.2f, estimated %.2f electrical degrees, peak %.2f A\n",
+				dir, motion * 180 / M_PI, (double)drive.travel * 180 / M_PI, plant.max_current);
+		assert(fabs(motion - 2 * M_PI * dir) < .25 && fabs(motion - drive.travel) < .15);
+		assert(plant.max_current < 28.04 && !plant.outside && !plant.inv.early);
+	}
+	return 0;
+}

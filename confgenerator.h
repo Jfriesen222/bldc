@@ -8,7 +8,13 @@
 #include <stdbool.h>
 
 // Constants
+#ifdef HFI_LAB
+#define MCCONF_SIGNATURE		2629101766U
+#define HFI_MCCONF_LEN			508
+void confgenerator_set_hfi_defaults(mc_configuration *conf);
+#else
 #define MCCONF_SIGNATURE		471314414
+#endif
 #define APPCONF_SIGNATURE		3336459244
 
 // Functions

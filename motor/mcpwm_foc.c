@@ -42,6 +42,9 @@
 #include <stdio.h>
 #include "virtual_motor.h"
 #include "foc_math.h"
+#ifdef HFI_LAB
+#include "hfi_lab.h"
+#endif
 
 // Private variables
 static volatile bool m_dccal_done = false;
@@ -151,6 +154,48 @@ static volatile bool pid_thd_stop;
 #define M_MOTOR(is_second_motor) (is_second_motor ? &m_motor_2 : &m_motor_1)
 #else
 #define M_MOTOR(is_second_motor)  (((void)is_second_motor), &m_motor_1)
+#endif
+
+#ifdef HFI_LAB
+motor_all_state_t *mcpwm_foc_hfi_idle(void) {
+	motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
+	if (!m_init_done || !m_dccal_done || virtual_motor_is_connected() ||
+			m->m_state != MC_STATE_OFF || m->m_pwm_mode != FOC_PWM_DISABLED ||
+			m->m_duty_next_set || m->m_phase_override || m->m_audio.mode != MC_AUDIO_OFF) {
+		return NULL;
+	}
+	return m;
+}
+
+FOC_ICODERAM void mcpwm_foc_hfi_duty(uint32_t a, uint32_t b, uint32_t c) {
+	TIMER_UPDATE_DUTY_M1(a, b, c);
+}
+
+void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
+	m->m_motor_released = !run;
+	m->m_phase_override = run;
+	m->m_phase_now_override = 0;
+	m->m_motor_state.id_target = 0;
+	m->m_motor_state.iq_target = 0;
+	m->m_motor_state.vd_int = 0;
+	m->m_motor_state.vq_int = 0;
+	if (run) {
+		m->m_control_mode = CONTROL_MODE_OPENLOOP_PHASE;
+		m->m_state = MC_STATE_RUNNING;
+		CURRENT_FILTER_OFF();
+		start_pwm_hw(m);
+	} else {
+		mcpwm_foc_stop_pwm(false);
+		m->m_duty_next_set = false;
+		m->m_motor_state.duty_now = 0;
+		mcpwm_foc_hfi_duty(TIM1->ARR / 2, TIM1->ARR / 2, TIM1->ARR / 2);
+		CURRENT_FILTER_ON();
+	}
+}
+
+FOC_ICODERAM void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
+	control_current(m, m->p_dt);
+}
 #endif
 
 static void update_hfi_samples(foc_hfi_samples samples, volatile motor_all_state_t *motor) {
@@ -2951,6 +2996,12 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	(void)flags;
 
 	bool is_v7 = !(TIM1->CR1 & TIM_CR1_DIR);
+#ifdef HFI_LAB
+	if (hfi_lab_active && is_v7) {
+		hfi_lab_adc(true, NULL);
+		return;
+	}
+#endif
 
 	FOC_PROFILE_BEGIN();
 
@@ -3189,6 +3240,24 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #endif
 
 #define SHUNT_PICK_THR 900
+
+#ifdef HFI_LAB
+	if (hfi_lab_active) {
+		const float currents[] = {curr0, curr1, curr2};
+		ADC_curr_norm_value[0] = curr0;
+		ADC_curr_norm_value[1] = curr1;
+		ADC_curr_norm_value[2] = curr2;
+		ema_step(&state_now->v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
+		hfi_lab_adc(false, currents);
+		mc_interface_mc_timer_isr(false, dt);
+		return;
+	}
+	// Never run open-loop fallback for an unsupported throttle command.
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			motor_now->m_state == MC_STATE_RUNNING && !motor_now->m_phase_override) {
+		mcpwm_foc_stop_pwm(false);
+	}
+#endif
 
 #ifdef HW_HAS_3_SHUNTS
 	bool full_clarke = true;
@@ -4504,6 +4573,12 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 	FOC_PROFILE_LINE_FINE();
 
+#ifdef HFI_LAB
+	// The lab driver adds the carrier and checks the compare deadline.
+	if (hfi_lab_active) {
+		return;
+	}
+#endif
 	update_valpha_vbeta(motor, state_m->mod_alpha_raw, state_m->mod_beta_raw, voltage_normalize, true);
 
 	FOC_PROFILE_LINE_FINE();
@@ -5080,6 +5155,9 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 					utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples));
 			break;
 		case FOC_SENSOR_MODE_SENSORLESS:
+#ifdef HFI_LAB
+		case FOC_SENSOR_MODE_HFI_SAT:
+#endif
 			state_now->phase = motor_now->m_phase_now_observer;
 			break;
 		case FOC_SENSOR_MODE_HFI:

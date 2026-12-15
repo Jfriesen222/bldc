@@ -215,6 +215,15 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float16(buffer, conf->bms.vmax_limit_start, 1000, &ind);
 	buffer_append_float16(buffer, conf->bms.vmax_limit_end, 1000, &ind);
 	buffer[ind++] = conf->bms.fwd_can_mode;
+#ifdef HFI_LAB
+	buffer[ind++] = conf->foc_hfi_sat_mode;
+	buffer[ind++] = conf->foc_hfi_sat_invert;
+	buffer_append_float32_auto(buffer, conf->foc_hfi_sat_a, &ind);
+	buffer_append_float32_auto(buffer, conf->foc_hfi_sat_b, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_current, 10, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_gain, 1000, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_scale, 1000, &ind);
+#endif
 
 	return ind;
 }
@@ -565,6 +574,23 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->bms.vmax_limit_start = buffer_get_float16(buffer, 1000, &ind);
 	conf->bms.vmax_limit_end = buffer_get_float16(buffer, 1000, &ind);
 	conf->bms.fwd_can_mode = buffer[ind++];
+#ifdef HFI_LAB
+	conf->foc_hfi_sat_mode = buffer[ind++];
+	if (buffer[ind] > 1) {
+		return false;
+	}
+	conf->foc_hfi_sat_invert = buffer[ind++];
+	conf->foc_hfi_sat_a = buffer_get_float32_auto(buffer, &ind);
+	conf->foc_hfi_sat_b = buffer_get_float32_auto(buffer, &ind);
+	conf->foc_hfi_sat_current = buffer_get_float16(buffer, 10, &ind);
+	conf->foc_hfi_sat_gain = buffer_get_float16(buffer, 1000, &ind);
+	conf->foc_hfi_sat_scale = buffer_get_float16(buffer, 1000, &ind);
+	if (ind != HFI_MCCONF_LEN || conf->foc_sensor_mode > FOC_SENSOR_MODE_HFI_SAT ||
+			conf->foc_hfi_sat_mode > 6 || !(conf->foc_hfi_sat_gain >= .15f && conf->foc_hfi_sat_gain <= .60f) ||
+			!(conf->foc_hfi_sat_scale >= .70f && conf->foc_hfi_sat_scale <= 1.20f)) {
+		return false;
+	}
+#endif
 
 	return true;
 }
@@ -911,7 +937,24 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->bms.vmax_limit_start = MCCONF_BMS_VMAX_LIMIT_START;
 	conf->bms.vmax_limit_end = MCCONF_BMS_VMAX_LIMIT_END;
 	conf->bms.fwd_can_mode = MCCONF_BMS_FWD_CAN_MODE;
+#ifdef HFI_LAB
+	confgenerator_set_hfi_defaults(conf);
+#endif
 }
+
+#ifdef HFI_LAB
+void confgenerator_set_hfi_defaults(mc_configuration *conf) {
+	conf->foc_hfi_sat_mode = 0;
+	conf->foc_hfi_sat_invert = false;
+	conf->foc_hfi_sat_a = 0;
+	conf->foc_hfi_sat_b = 0;
+	conf->foc_hfi_sat_current = 0;
+	conf->foc_hfi_sat_gain = .30f;
+	conf->foc_hfi_sat_scale = 1.f;
+	conf->hfi_selected = conf->hfi_format = 0;
+	conf->hfi_crc = 0;
+}
+#endif
 
 void confgenerator_set_defaults_appconf(app_configuration *conf) {
 	conf->controller_id = HW_DEFAULT_ID;

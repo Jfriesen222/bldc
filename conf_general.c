@@ -42,6 +42,9 @@
 
 #include <string.h>
 #include <math.h>
+#ifdef HFI_LAB
+#include "hfi_lab_storage.h"
+#endif
 
 //#define TEST_BAD_MC_CRC
 //#define TEST_BAD_APP_CRC
@@ -452,12 +455,12 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 	uint16_t var;
 	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
 
-	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
+	unsigned int i = 0;
+	for (;i < (sizeof(mc_configuration) / 2);i++) {
 		if (EE_ReadVariable(base + i, &var) == 0) {
 			conf_addr[2 * i] = (var >> 8) & 0xFF;
 			conf_addr[2 * i + 1] = var & 0xFF;
 		} else {
-			is_ok = false;
 			break;
 		}
 	}
@@ -466,7 +469,11 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 #ifdef TEST_BAD_MC_CRC
 	conf->crc++;
 #endif
-	if(conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
+#ifdef HFI_LAB
+	if (!hfi_lab_unpack(conf, i * 2)) {
+#else
+	if (i != sizeof(mc_configuration) / 2 || conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
+#endif
 		is_ok = false;
 //		mc_interface_fault_stop(FAULT_CODE_FLASH_CORRUPTION_MC_CFG, is_motor_2, false);
 		fault_data f = {0};
@@ -500,7 +507,11 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 	uint8_t *conf_addr = (uint8_t*)conf;
 	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
 
+#ifdef HFI_LAB
+	hfi_lab_pack(conf);
+#else
 	conf->crc = mc_interface_calc_crc(conf, is_motor_2);
+#endif
 
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
@@ -516,6 +527,11 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 		}
 	}
 
+#ifdef HFI_LAB
+	if (conf->hfi_selected) {
+		conf->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+	}
+#endif
 	FLASH_Lock();
 	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);
