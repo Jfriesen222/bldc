@@ -28,6 +28,7 @@ static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool movin
 	cfg->deadtime = deadtime;
 	cfg->low_side = HFI_SAT_LOW_SIDE;
 	hfi_sat_defaults(cfg, st->v_bus, cal);
+	cfg->sample_limit = c->l_abs_current_max;
 	cfg->run *= c->foc_hfi_sat_scale;
 	cfg->gain = c->foc_hfi_sat_gain;
 	if (c->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 || m->p_svm_top <= 1920 ||

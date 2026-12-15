@@ -384,6 +384,24 @@ static void check_interface(bool low) {
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.mode = 55}));
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.a = NAN}));
 
+	// A small probe on a high-current drive must not limit normal tracking.
+	hfi_settings_t high = cfg;
+	high.current = 31.f;
+	hfi_sat_defaults(&high, 72.f, cal);
+	high.sample_limit = 225.f;
+	float full[3] = {150.f, -75.f, -75.f};
+	hfi_sat_init(&s, cal);
+	hfi_sat_adc(&s, &high, false, full, duty, 72.f);
+	CHECK(hfi_sat_active(&s));
+	full[0] = -226.f;
+	hfi_sat_init(&s, cal);
+	hfi_sat_adc(&s, &high, false, full, duty, 72.f);
+	assert_stopped(&s, &high, HFI_BAD_SAMPLE);
+	high.sample_limit = NAN;
+	CHECK(!hfi_sat_valid(&high, cal));
+	high.sample_limit = 0.f;
+	CHECK(!hfi_sat_valid(&high, cal));
+
 	// A missing trigger must not silently pair a fresh ADC with stale data.
 	hfi_sat_init(&s, cal);
 	hfi_sat_adc(&s, &cfg, true, zero, duty, 48.f);

@@ -93,6 +93,7 @@ void configure(controller_t *d, setup_t s, float angle) {
 	c->foc_motor_flux_linkage = s.pm;
 	c->foc_motor_r = s.r;
 	c->l_current_max = s.max_current;
+	c->l_abs_current_max = 1.5f * s.max_current;
 	c->l_max_duty = MCCONF_L_MAX_DUTY;
 	c->foc_mag_vd_max = MCCONF_FOC_MAG_VD_MAX;
 	c->foc_overmod_factor = MCCONF_FOC_OVERMOD_FACTOR;
@@ -119,6 +120,7 @@ void configure(controller_t *d, setup_t s, float angle) {
 	d->next_worker = .0005;
 	d->cfg = (hfi_settings_t){.dt = m->p_dt,
 			.current = s.max_current,
+			.sample_limit = c->l_abs_current_max,
 			.ld = s.ld,
 			.lq = s.lq,
 			.flux = s.pm,

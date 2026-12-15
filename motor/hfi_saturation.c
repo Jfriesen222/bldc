@@ -140,6 +140,9 @@ HFI_COLD void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal) {
 	if (c->ld > c->lq && c->ld <= 1.01f * c->lq) {
 		c->ld = c->lq = .5f * (c->ld + c->lq);
 	}
+	// Standalone probes have a conservative bound. The FOC adapter
+	// supplies the configured absolute current limit for normal drive.
+	c->sample_limit = 4.f * c->current;
 	// Volts for one per-unit current step across a half-period. A weak
 	// spatial signal gets up to 2.6 times the carrier to recover SNR.
 	float base = 2.f * min_f(c->ld, c->lq) * c->current / c->dt;
@@ -372,7 +375,7 @@ void hfi_sat_adc(
 	s->next = v7 ? ADC_ZERO : SAMPLE;
 	bool have_current = !v7 || !hfi_sat_low_side(c);
 	for (int i = 0; i < 3; i++) {
-		if ((have_current && (!abc || !finite_f(abc[i]) || fabsf(abc[i]) > 4.f * c->current)) ||
+		if ((have_current && (!abc || !finite_f(abc[i]) || fabsf(abc[i]) > c->sample_limit)) ||
 				!finite_f(duty[i]) || duty[i] < 0.f ||
 				duty[i] > 1.f) {
 			s->status = HFI_BAD_SAMPLE;
@@ -1087,9 +1090,12 @@ static void track_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_
 				// The odd-in-load term is the mixed energy derivative.
 				float k = s->cal.a ? s->cal.a : s->cross;
 				bool slots = s->cal.b != 0.f || s->wind;
-				k *= slots ? 1.f + .18f * i.y * i.y : 1.04f - .08f * i.y * i.y;
+				// Extrapolate the mixed derivative linearly outside the
+				// calibration range. The cubic fit can reverse its sign.
+				float q2 = min_f(i.y * i.y, 1.f);
+				k *= slots ? 1.f + .18f * q2 : 1.04f - .08f * q2;
 				if (!slots) {
-					k += t->load_shape * (i.y * i.y - .17f);
+					k += t->load_shape * (q2 - .17f);
 				}
 				float gap = max_f(s->saliency, .075f);
 				float y = z.y / z.x - k * i.y;
@@ -1534,6 +1540,7 @@ HFI_COLD bool hfi_sat_valid(const hfi_settings_t *c, hfi_cal_t cal) {
 	return c && c->low_side == hfi_sat_low_side(c) && finite_f(c->resistance) && c->resistance >= 0.f &&
 			finite_f(c->dt) && c->dt >= 1e-6f && c->dt <= .01f && c->dt * .5f > c->deadtime &&
 			finite_f(c->current) && c->current >= .01f && c->current <= 1e5f &&
+			finite_f(c->sample_limit) && c->sample_limit > 0.f &&
 			finite_f(c->ld) && c->ld >= 1e-9f && c->ld <= c->lq && finite_f(c->lq) && c->lq <= 10.f &&
 			finite_f(c->flux) && c->flux >= 1e-8f && c->flux <= 100.f && finite_f(c->deadtime) && c->deadtime >= 0 &&
 			finite_f(c->gain) && c->gain > 0 && finite_f(c->startup) && c->startup > 0 && finite_f(c->run) &&

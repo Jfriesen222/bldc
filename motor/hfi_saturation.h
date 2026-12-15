@@ -40,7 +40,7 @@ typedef enum {
 } hfi_response_t;
 
 // Automatic result of the free-shaft test. The two coefficients are specific
-// to the current normalization. Recommission if current limits are changed.
+// to the calibration current. Keep that reference with the coefficients.
 typedef struct {
 	hfi_response_t mode;
 	bool invert;
@@ -50,6 +50,7 @@ typedef struct {
 typedef struct {
 	// Current-loop interval (two half periods), motor and board measurements.
 	float dt, current, ld, lq, flux, resistance, deadtime;
+	float sample_limit; // Absolute phase current bound, independent of the probe level.
 	// Computed levels and tracking gain. See hfi_sat_defaults.
 	float startup, run, gain;
 	bool low_side;
