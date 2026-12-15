@@ -4,7 +4,7 @@ The drive simulation has two sides. [firmware.c](firmware.c) runs a single-preci
 
 Three kinds of evidence are kept distinct.
 
-* **Physical observations** include the three undriven MK3 captures and published motor maps. Neither measures HFI error under load on these simulated outrunners.
+* **Physical observations** include three undriven MK3 captures, [powered scans](evidence/mk3_scans.csv), [moving Hall transitions](evidence/mk3_edges.csv) on a free 6374 and published motor maps. They do not measure HFI error under dynamometer load on these simulated outrunners.
 * **Field calculations** predict flux, torque, bias-dependent differential inductance, winding currents, diffusion and some small hysteresis loops. These predictions depend on geometry and the material assumptions below.
 * **Reduced simulations** make repeated closed-loop and noise tests affordable. Comparing them with a second calculation from the field equations measures approximation error within the model. It cannot validate the chosen materials against a physical motor.
 

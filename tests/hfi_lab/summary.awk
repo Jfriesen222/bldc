@@ -18,32 +18,47 @@ NR == 1 {
 		if (pending != trial) exit 2
 		pending = ""
 	}
-	n[g]++
 	good[g] += $17
 	refused[g] += ($7 != 0)
 	abort_count[g] += $16
 	if ($13 > peak[g]) peak[g] = $13
+	add(g, $12)
+	if (csv && !$7 && $11 >= 0) {
+		add(g "ready", $11)
+		add(g "ripple", $14)
+		add(g "loss", $15)
+	}
+}
+function add(g, value, i) {
 	# Insertion sort is sufficient for 1680 trials per method.
-	i = n[g]
-	while (i > 1 && err[g, i - 1] > $12 + 0) {
+	i = ++n[g]
+	while (i > 1 && err[g, i - 1] > value + 0) {
 		err[g, i] = err[g, i - 1]
 		i--
 	}
-	err[g, i] = $12 + 0
+	err[g, i] = value + 0
 }
 function quantile(g, p, x, i) {
+	if (!n[g]) exit 2
 	x = 1 + p * (n[g] - 1)
 	i = int(x)
 	return err[g, i] + (x - i) * (err[g, i + 1] - err[g, i])
 }
 function report(g) {
+	if (csv) {
+		printf "%s,%s,%s,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n", \
+			csv, layout, g, n[g], good[g], refused[g], abort_count[g], quantile(g, .5), \
+			quantile(g, .9), quantile(g, 1), peak[g], quantile(g "ready", .5), \
+			quantile(g "ripple", .5), quantile(g "loss", .5)
+		return
+	}
 	printf "%-5s %-5s %4d/%-4d passed, %d refused, %d aborted, RMS median %.2f p90 %.2f deg, peak %.3f pu\n", \
 		layout, g, good[g], n[g], refused[g], abort_count[g], quantile(g, .5), quantile(g, .9), peak[g]
 }
 END {
 	if (pending || !n["new"] || n["new"] != n["tuned"] || (count && n["new"] != count)) exit 2
-	report("tuned")
 	report("new")
+	report("tuned")
 	if (regression == 2 && (refused["new"] != 8 || good["new"] != n["new"] - 8)) exit 1
 	if (regression == 1 && (good["new"] != n["new"] || quantile("new", .9) > 8)) exit 1
 }

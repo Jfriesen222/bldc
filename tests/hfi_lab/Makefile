@@ -113,7 +113,16 @@ demo matrix followup: both
 			-v regression=$(if $(filter demo,$@),$(if $(filter 1,$(COMPACT)),2,1),0) -f summary.awk $$out; \
 	done
 
-.PHONY: field drift fit
+.PHONY: field drift fit report
+report:
+	@echo 'campaign,layout,method,trials,passed,refused,aborted,median_deg,p90_deg,worst_deg,peak_pu,median_ready_ms,median_ripple_pu,median_loss_w' >$(BUILD)/native.tmp
+	@set -e; for name in matrix followup battery laptop faded drift; do \
+		for exe in lab lab_low; do \
+			$(AWK) -v csv=$$name -f summary.awk $(BUILD)/$$name-$$exe.csv >>$(BUILD)/native.tmp; \
+		done; \
+	done
+	mv $(BUILD)/native.tmp $(BUILD)/native.csv
+
 field: low
 	gzip -dc data/field.csv.gz >$(BUILD)/field.csv
 	( echo 'skate new hold ideal 136010002 37.125 0.6 0 1 0.3 1.3333333333333333 0 0 0.041008234 0.0089925015 8.0207778e-6 9.0265906e-6 0 0 0 0 136010000 0 16'; \
@@ -144,7 +153,7 @@ fit: acfit.c | $(BUILD)
 		END {if(n!=352 || s>1e-8) exit 1; printf "AC fit RMS coefficient error %.3g\n", sqrt(s/n)}' \
 		data/faded_ac.txt $(BUILD)/fit.txt
 
-.PHONY: noise battery laptop test
+.PHONY: noise battery laptop test distortion
 noise: noise.c | $(BUILD)
 	$(CC) -std=gnu99 -O2 -Wall -Wextra -Werror $< -lm -o $(BUILD)/noise
 	$(BUILD)/noise
@@ -157,6 +166,26 @@ battery laptop: both
 		out=$(BUILD)/$@-$$exe.csv; \
 		env -i PATH="$$PATH" MOTOR_ERR=0.5 DRAG=0.006 $(BUILD)/$$exe study <$(BUILD)/$@.plan >$$out; \
 		$(AWK) -v count=160 -f summary.awk $$out; \
+	done
+
+# Even-order error in one shunt can look like a magnetic pole. Test
+# commissioning separately from the directional scan on the same jobs.
+distortion: both
+	$(AWK) 'BEGIN {split("linear round magnet_linear magnet_weak",m); \
+		for (j=1;j<=4;j++) for (i=0;i<32;i++) \
+			print m[j],"new identify bench",5001+i,10+11.25*i,0,0,1,.3,"1.333333333333"}' >$(BUILD)/distortion.plan
+	@set -e; for exe in lab lab_low; do \
+		for q in 0 .01 .02 .03 .05; do \
+			for cmd in scan cal; do \
+				out=$(BUILD)/$$exe-$$cmd-$$q.csv; \
+				env -i PATH="$$PATH" QUAD=$$q $(BUILD)/$$exe $${cmd%scan} <$(BUILD)/distortion.plan >$$out; \
+				$(AWK) -F, -v exe=$$exe -v op=$$cmd -v q=$$q 'NR>1 { \
+					ok=(op=="cal" ? !$$5 : !$$12); \
+					if ($$1=="magnet_weak") good+=ok; else bad+=ok \
+				} END {printf "%s %.0f%% %s  false poles %d/96, weak PM accepted %d/32\n",exe,100*q,op,bad,good; \
+					if (NR!=129 || (op=="cal" && (bad || (q<=.02 && good!=32)))) exit 1}' $$out; \
+			done; \
+		done; \
 	done
 
 test: check field fit demo noise
