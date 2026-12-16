@@ -180,7 +180,32 @@ static void map_inverse(const char *name) {
 	}
 }
 
+// With the shaft fixed, PM flux drops out of d(psi)/dt. A linear
+// reluctance can reveal an axis but cannot tell its two ends apart.
+static double pole_contrast(const char *name) {
+	plant_t a = model(name), b = a;
+	a.driven = b.driven = true;
+	initialize(&a, .32, 0.);
+	initialize(&b, .32 + M_PI, 0.);
+	double peak = 0.;
+	for (int i = 0; i < 24; i++) {
+		double angle = i * M_PI / 12.;
+		for (int sign = -1; sign <= 1; sign += 2) {
+			vec_t pulse = {sign * 5. * cos(angle), sign * 5. * sin(angle)};
+			apply_voltage(&a, pulse, 20e-6);
+			apply_voltage(&b, pulse, 20e-6);
+			peak = fmax(peak, hypot(a.at.i.x - b.at.i.x, a.at.i.y - b.at.i.y));
+		}
+	}
+	return peak;
+}
+
 static void closed_form(void) {
+	CHECK(pole_contrast("round") < 1e-8);
+	CHECK(pole_contrast("linear") < 1e-8);
+	CHECK(pole_contrast("magnet_linear") < 1e-8);
+	CHECK(pole_contrast("magnet") > .01);
+
 	plant_t p = model("linear");
 	initialize(&p, 0, 0);
 	for (int j = 0; j < 500; j++) {
@@ -426,15 +451,61 @@ static void check_interface(bool low) {
 	// automatic target must not be attenuated a second time.
 	hfi_settings_t test = cfg;
 	test.lq = 2.f * test.ld;
-	hfi_sat_seed(&s, &test, cal, .3f, -600.f);
+	hfi_sat_seed(&s, &test, cal, .3f, -600.f, false);
 	CHECK(s.status == HFI_TRACKING && s.speed == -600.f);
 	CHECK(s.level.trim <= 0.f && s.level.moving > .4f && s.level.extra > 0.f);
+	float automatic = 1.f - (s.level.moving + s.level.extra);
+
+	// On re-entry at speed, V0 can already carry full torque current.
+	// No other sample is available to cancel the carrier on this tick.
+	const float loaded[] = {32.f, -16.f, -16.f};
+	hfi_sat_adc(&s, &test, false, loaded, duty, 48.f);
+	hfi_sat_sample(&s, &test);
+	CHECK(s.status == HFI_TRACKING && fabsf(s.current.x - 32.f) < 1e-4f && fabsf(s.current.y) < 1e-4f);
+
+	// Cutting below the moving target still allows a quieter hold.
 	test.run_scale = .15f;
-	test.run *= test.run_scale;
-	hfi_sat_seed(&s, &test, cal, .3f, 600.f);
+	test.run = cfg.run * test.run_scale;
+	hfi_sat_seed(&s, &test, cal, .3f, 600.f, false);
+	CHECK(s.status == HFI_TRACKING && !s.level.moving);
+	CHECK(fabsf(test.run_scale * (1.f - s.level.extra) - fminf(automatic, test.run_scale)) < 1e-5f);
+	test.run_scale = .08f;
+	test.run = cfg.run * test.run_scale;
+	hfi_sat_seed(&s, &test, cal, .3f, 600.f, false);
 	CHECK(s.status == HFI_TRACKING && !s.level.moving && !s.level.extra);
-	hfi_sat_seed(&s, &test, cal, .3f, HFI_SAT_MAX_SPEED + 1.f);
+	hfi_sat_seed(&s, &test, cal, .3f, HFI_SAT_MAX_SPEED + 1.f, false);
 	assert_stopped(&s, &test, HFI_BAD_CONFIG);
+
+	// A crossing can retain the measured gap and mixed derivatives
+	// from a scan on this motor. Never carry a pending pair across it.
+	s.saliency = -.08f;
+	s.cross = -.012f;
+	s.saturation = .108f;
+	s.carrier.ready = 3;
+	s.v0.bus = 43.f;
+	hfi_sat_seed(&s, &test, cal, .3f, -100.f, true);
+	CHECK(s.status == HFI_TRACKING && s.saliency == -.08f && s.cross == -.012f && s.saturation == .108f);
+	CHECK(!s.carrier.ready && !s.v0.bus);
+	hfi_sat_seed(&s, &test, cal, .3f, -100.f, false);
+	CHECK(s.saliency == .5f && s.cross == cal.a && s.saturation == 0.f);
+	hfi_sat_seed(&s, NULL, cal, .3f, 0.f, false);
+	assert_stopped(&s, &test, HFI_BAD_CONFIG);
+
+	// Use the fresh current at V0. Consume the prepared pair only
+	// after a valid V7 trigger, including on V0-only hardware.
+	hfi_cal_t slots = {.mode = HFI_AXIS_SIX, .a = .03f, .b = .012f};
+	float probe[3] = {3.f, -1.5f, -1.5f};
+	const float edge[3] = {-0.f, .5f, 1.f};
+	hfi_sat_seed(&s, &cfg, slots, 0.f, 0.f, false);
+	hfi_sat_adc(&s, &cfg, false, probe, edge, 48.f);
+	hfi_sat_sample(&s, &cfg);
+	CHECK(s.carrier.ready && s.v0.bus == 48.f && s.current.x == 3.f);
+	hfi_sat_pulse(&s, &cfg, 21.f, &a, &b);
+	hfi_sat_t missed = s;
+	hfi_sat_adc(&missed, &cfg, false, zero, duty, 48.f);
+	assert_stopped(&missed, &cfg, HFI_BAD_SAMPLE);
+	hfi_sat_adc(&s, &cfg, true, low ? NULL : zero, duty, 48.f);
+	CHECK(s.status == HFI_TRACKING && !s.carrier.ready && !s.v0.bus);
 
 	// A small probe on a high-current drive must not limit normal tracking.
 	hfi_settings_t high = cfg;

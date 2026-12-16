@@ -353,6 +353,58 @@ field_t magnetic_field(const machine_t *m, state_t s) {
 	return hairpin_motor(m->model) ? hairpin_field(m, &s, NULL, 0) : evaluate(m, s, NULL, NULL);
 }
 
+// Independent DC reference for scoring the calibration. Relax the damper
+// and eddy branches. A closed delta has zero circulating current at DC.
+// Invert flux-driven maps at Id = 0 with a local Newton solve. Never use
+// extrapolated flux or a solution that failed to reproduce the current.
+static field_t relaxed_field(const machine_t *m, state_t x) {
+	if (m->model == SKATE_DELTA) {
+		state_t winding = x;
+		winding.theta += M_PI / 6.;
+		x.z = delta_energy(winding, NULL, NULL);
+	}
+	return magnetic_field(m, x);
+}
+
+bool static_flux(machine_t m, double theta, double iq, vec_t *flux) {
+	if (hairpin_motor(m.model)) {
+		hairpin_flux_t w = hairpin_flux(&m, 0., iq);
+		*flux = (vec_t){w.d, w.q};
+		return fabs(iq) <= 500.;
+	}
+	if (m.model >= BALDOR) {
+		field_t f;
+		coenergy(m.model, (state_t){.q = iq}, &f);
+		*flux = (vec_t){f.pd, f.pq};
+		return fabs(iq) <= (m.model == BALDOR ? 26. : 145.);
+	}
+	m.damper = 0.;
+	m.stops = NULL;
+	state_t x = {.d = m.pm, .theta = theta};
+	const double step = 1e-6 * m.pm;
+	for (int n = 0; n < 24; n++) {
+		field_t f = relaxed_field(&m, x);
+		double d = f.id, q = f.iq - iq;
+		if (hypot(d, q) < 1e-8 * m.rated) {
+			*flux = (vec_t){x.d, x.q};
+			return !f.invalid;
+		}
+		state_t a = x, b = x;
+		a.d += step;
+		b.q += step;
+		field_t u = relaxed_field(&m, a), v = relaxed_field(&m, b);
+		double dd = u.id - f.id, dq = v.id - f.id;
+		double qd = u.iq - f.iq, qq = v.iq - f.iq;
+		double det = dd * qq - dq * qd;
+		if (!(det > 0. && dd > 0.)) {
+			return false;
+		}
+		x.d -= step * (qq * d - dq * q) / det;
+		x.q -= step * (dd * q - qd * d) / det;
+	}
+	return false;
+}
+
 void initialize(plant_t *p, double theta, double speed) {
 	const machine_t *m = &p->m;
 	if (m->model != ANALYTIC && !loaded) {

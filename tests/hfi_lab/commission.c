@@ -29,8 +29,7 @@ static bool cycle(void *context, hfi_drive_t req) {
 	d->q_gain = (req.mode == HFI_PROBE_FAST || req.mode == HFI_FORCE_FAST || d->wind) ? .22f : 0;
 	for (int h = 0; h < 2; h++) {
 		double t = r->p.time;
-		r->p.inv.bus =
-				r->bus * (r->stress ? 1 + .04 * sin(2 * M_PI * 120 * t) + .009 * sin(2 * M_PI * 370 * t) : 1);
+		r->p.inv.bus = r->bus * (r->stress ? supply_ripple(t) : 1);
 		double abc[3];
 		sample_adc(&r->p, h, abc);
 		double a = (2 * abc[0] - abc[1] - abc[2]) / 3.;

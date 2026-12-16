@@ -76,9 +76,17 @@ static estimate_t measure(plant_t p, setup_t s, double duty, int n) {
 }
 
 measurement_t detect(const job_t *j, bool report) {
+	return detect_at(j, 0., 0., report);
+}
+
+measurement_t detect_at(const job_t *j, double current, double resistance, bool report) {
 	plant_t p;
 	setup_t s;
 	prepare(j, &p, &s);
+	if (current > 0.) {
+		s.detect_current = current;
+		s.r = resistance;
+	}
 	initialize(&p, j->angle * M_PI / 180., 0.);
 	p.driven = false;
 	p.friction = rc_motor(p.m.model) ? 4.7e-6 : .00015;

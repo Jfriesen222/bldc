@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include "hfi_lab.h"
 #include "hfi_calibration.h"
+#include "foc_flux_calibration.h"
 #include "buffer.h"
 #include "firmware.c"
 #include "cases.h"
@@ -20,7 +21,7 @@ static unsigned ms, starts, stops, scan_pos;
 static float adc[3], supply;
 static bool locked, kill, fault;
 static unsigned char response[44];
-enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, FAULTED, KILLED, NO_ISR, ORDER, MODEL };
+enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, UNBALANCED, FAULTED, KILLED, NO_ISR, ORDER, MODEL };
 static int event;
 
 #define TIM1 (&tim)
@@ -97,7 +98,8 @@ void mcpwm_foc_hfi_switch(bool enabled) {
 }
 
 void mcpwm_foc_hfi_duty(uint32_t a, uint32_t b, uint32_t c) {
-	assert(a >= 960 && b >= 960 && c >= 960 && a <= 4640 && b <= 4640 && c <= 4640);
+	uint32_t last = tim.ARR - 960;
+	assert(a >= 960 && b >= 960 && c >= 960 && a <= last && b <= last && c <= last);
 	tim.CCR1 = a;
 	tim.CCR2 = b;
 	tim.CCR3 = c;
@@ -170,6 +172,9 @@ static void chThdSleepMilliseconds(unsigned delay) {
 				if (event == LATE) tim.CNT = 240;
 				if (event == ORDER) v7 = !v7;
 				if (event == OVERCURRENT) amps[0] = 40.f;
+				if (event == UNBALANCED) {
+					amps[0] = amps[1] = amps[2] = 1.51f;
+				}
 				if (event == FAULTED) fault = true;
 				if (event == KILLED) kill = true;
 			}
@@ -295,6 +300,69 @@ static void setup_skate(void) {
 	initialize(&plant, .6, 0);
 }
 
+static void flux_test(int rate, int level) {
+	setup_skate();
+	machine_t *m = &plant.m;
+	bool pulse = level > 0;
+	if (level == 1) {
+		// Modest q flux. Resolve the secant with a reduced swing.
+		m->rated = 46.;
+		m->ld = 20e-6;
+		m->lq = 29e-6;
+		m->pm = .0032;
+		initialize(&plant, .95, 0.);
+	} else if (level == 2) {
+		// Raise Lq * I / PM enough to expose the knee.
+		m->rated = 60.;
+		m->ld = 24e-6;
+		m->lq = 68e-6;
+		m->pm = .004;
+		initialize(&plant, 1.9, 0.);
+	} else if (level == 3) {
+		// Large Lq relative to the 24 V DC link. At 40 kHz it takes
+		// more than 32 V0 samples to reach the upper crossing.
+		job_t j = {.method = "new", .env = "adc10", .profile = "hold", .motor = "bbshd",
+				.freq = rate / 30000., .volts = 1., .gain = .3, .seed = 68};
+		setup_t s;
+		inverter_t inv = plant.inv;
+		prepare(&j, &plant, &s);
+		plant.inv = inv;
+		plant.driven = false;
+		plant.friction = .00015;
+		initialize(&plant, .62, 0.);
+	}
+	float limit = level == 3 ? 76.f : m->rated;
+	setup_board((setup_t){.algo = RESEARCH, .r = m->r, .ld = m->ld, .lq = m->lq, .pm = m->pm,
+			.max_current = limit, .bus = 24.4f, .f_zv = rate, .bandwidth = 1000});
+	unsigned begin = ms;
+	job(LAB_FLUX, MODEL, HFI_CAL_OK, 1);
+	int32_t i = 12;
+	float percent = buffer_get_float32_auto(response, &i);
+	float drop = buffer_get_float32_auto(response, &i);
+	float current = buffer_get_float32_auto(response, &i);
+	float dead = buffer_get_float32_auto(response, &i);
+	float peak = buffer_get_float32_auto(response, &i);
+	float resistance = buffer_get_float32_auto(response, &i);
+	float measured = buffer_get_float32_auto(response, &i);
+	printf("Flux %d Hz %.0f%% Lq, drop %.3f, %.6f ohm, %.3f us, %.1f/%.1f A (%u ms)\n",
+			rate, percent, drop, resistance, dead, peak, current, ms - begin);
+	assert(measured == (float)pulse && current == limit && peak < current);
+	assert(peak > (pulse ? .6f : .35f) * current);
+	assert(fabs(resistance / (m->r + plant.inv.ron) - 1.) < .08);
+	assert(dead > .15f && dead < .45f && percent > 75.f && percent < 140.f && drop >= 0.f && drop < .6f);
+	if (!pulse) {
+		// The q flux is too small to resolve curvature. Check the
+		// short-pulse estimate, including decay before the ADC sample.
+		float expected = roundf(108.f - .006f * resistance / m->lq);
+		assert(percent == expected && fabsf(drop - .106f) < 1e-5f);
+	} else if (level == 1) {
+		assert(drop > .05f && peak < .9f * current);
+	} else if (level == 3) {
+		assert(drop > .26f && drop < .40f && percent < 95.f);
+	}
+	assert(ms - begin < 3600 && !response[8]);
+}
+
 int main(void) {
 	packet_check();
 	for (int i = 0; i < 3; i++) {
@@ -329,6 +397,14 @@ int main(void) {
 	job(LAB_SCAN, ORDER, LAB_TIMING, 1);
 	job(LAB_SCAN, NO_SIGNAL, HFI_CAL_WEAK, 1);
 	job(LAB_SCAN, NO_ISR, LAB_TIMEOUT, 0);
+	job(LAB_FLUX, CANCEL, HFI_CAL_ABORTED, 1);
+	job(LAB_FLUX, OVERCURRENT, LAB_LIMIT, 1);
+	assert(hfi_lab_sum_limit(FAC_CURRENT1) == 4.5f);
+	assert(hfi_lab_sum_limit(.25f) == 12.f);
+	job(LAB_FLUX, UNBALANCED, LAB_LIMIT, 1);
+	job(LAB_SCAN, UNBALANCED, LAB_LIMIT, 1);
+	job(LAB_FLUX, UNPLUG, LAB_TIMEOUT, 1);
+	job(LAB_FLUX, NO_ISR, LAB_TIMEOUT, 0);
 	job(LAB_CALIBRATE, UNPLUG, LAB_TIMEOUT, 2);
 	job(LAB_CALIBRATE, STUCK, HFI_CAL_MOTION, 4);
 	c->foc_hfi_sat_scale = .01f;
@@ -368,7 +444,7 @@ int main(void) {
 	assert(!hfi_lab_config_ok(c));
 	c->l_current_max_scale = 1.f;
 	assert(hfi_lab_config_ok(c));
-	if (HFI_SAT_EXTENDED) load_map("data/lrk.bin");
+	load_map("data/lrk.bin");
 	for (int rate = 30000; rate <= 40000; rate += 10000) {
 		if (rate == 40000) {
 			setup_board((setup_t){.algo = RESEARCH, .r = .023315f, .ld = 9.07e-6f, .lq = 14.77e-6f,
@@ -390,6 +466,9 @@ int main(void) {
 					dir, motion * 180 / M_PI, (double)drive.travel * 180 / M_PI, plant.max_current);
 			assert(fabs(motion - 2 * M_PI * dir) < .25 && fabs(motion - drive.travel) < .15);
 			assert(plant.max_current < 28.04 && !plant.outside && !plant.inv.early);
+		}
+		for (int k = 0; k <= 3; k++) {
+			flux_test(rate, k);
 		}
 		if (HFI_SAT_EXTENDED) {
 			const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};

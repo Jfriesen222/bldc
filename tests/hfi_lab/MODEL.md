@@ -87,6 +87,15 @@ The time-domain field solver independently solves the nonlinear transient proble
 
 Optional vector stops at the sheet quadrature points add irreversible minor loops. A stop of radius \(r\) and limiting field \(h\) stores \(h |B-z|^2/(2r)\) and dissipates \(h |dz|\). The tangent follows the active projection. Their scale comes from [Zhao et al., section II.B](https://doi.org/10.1109/TMAG.2017.2701299) for a different non-oriented sheet, with extrapolation at the extremes. [hysteresis.c](hysteresis.c) uses three fitted stops for rapid runs. On 168 held-out current components the incremental effect of hysteresis was 11.8 mA RMS for LRK and 62.4 mA for skate. The reduced model missed 2.8 mA and 8.4 mA respectively.
 
+Only `lrk_hy` and `skate_hy` enable the three stops in the drive tests. Other machines may have nonlinear flux and eddy-current memory without irreversible iron loops. To isolate the effect, we replayed identical starts with all three gains set to zero, unchanged, or tripled. The diffusive branches and loop radii stayed fixed.
+
+| Model | HFI RMS at zero gain | Fitted gain | Triple gain | Ordinary observer RMS across all three |
+| --- | ---: | ---: | ---: | ---: |
+| LRK | 5.36° | 5.43° | 5.63° | 1.43–1.45° |
+| Skate | 1.99° | 2.05° | 2.08° | 1.13–1.15° |
+
+For each gain, 384 HFI and 288 ordinary observer drives passed. A second sensitivity test initialized the two rate-independent stops at their positive and negative d and q boundaries, solving for zero terminal current before commissioning. All 1,536 HFI and 1,152 ordinary drives passed. These initial states bound a possible effect of magnetic history. The iron grades and magnetization histories of the actual motors remain unknown.
+
 A second test compares both models on the same large excursions and switching segments, using the packed field outputs in [pulses.csv.gz](data/pulses.csv.gz). The small polarity contrast can have much larger **relative** error than the main pulse. For instance the fine LRK echo tests include a case with about 70% relative error in that small component. Fitting bulk inductance well does not demonstrate accurate polarity or angle prediction. The direct voltage-driven check in the [recorded field run](data/field.csv.gz) therefore closes the current loop around the full field equations as a separate test.
 
 ## PWM edges and ADCs

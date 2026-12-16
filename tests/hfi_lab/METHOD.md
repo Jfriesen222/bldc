@@ -1,5 +1,7 @@
 # What the pulses measure
 
+For current scaling, commissioning and handover in the revised MK3 experiment, see [Saturated flux and low-speed HFI](SENSORLESS.md). The original method and tuning follow.
+
 The magnets push the iron up its magnetization curve. A positive flux increment can therefore produce a different current from a negative increment of the same size. A round surface-magnet rotor can show a very useful saliency, even when the air gap itself has no preferred axis.
 
 The catch is that a load current also magnetizes the iron. An observer that accurately follows the easiest direction in which to change the current can still point at the wrong place. The experimental estimator measures both effects. It uses the polarity-dependent part of the current to find a pole and to estimate how far torque current will move the measured axis. Where that axis is a poor landmark it tries another observable from the same terminal measurements.

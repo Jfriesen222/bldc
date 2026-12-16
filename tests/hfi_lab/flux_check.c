@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Independent co-energy differences for the production flux observer.
+#include "foc_math.h"
+#include <assert.h>
+#include <stdio.h>
+#include <math.h>
+
+static mc_configuration conf;
+static motor_all_state_t motor;
+
+static double energy(double a, double b, double angle) {
+	const foc_flux_state_t *f = &motor.m_flux;
+	double d = a * cos(angle) + b * sin(angle);
+	double q = b * cos(angle) - a * sin(angle);
+	double t = 1. / sqrt(1. + f->knee * q * q);
+	return conf.foc_motor_flux_linkage * d +
+			.5 * ((f->ld - f->coupling * (1. - t)) * d * d + f->leak * q * q) +
+			((1. - f->cross * d) * f->lq - f->leak) * q * q * t / (1. + t);
+}
+
+static double flux(double a, double b, double angle, int axis) {
+	double h = .0001 * conf.foc_motor_flux_linkage / motor.m_flux.lq;
+	double x = axis ? 0. : h, y = axis ? h : 0.;
+	return (energy(a + x, b + y, angle) - energy(a - x, b - y, angle)) / (2. * h);
+}
+
+static void check(float a, float b) {
+	double pm = conf.foc_motor_flux_linkage;
+	double p[2], g[2];
+	for (int k = 0; k < 2; k++) {
+		p[k] = flux(a, b, 0., k);
+		// Differentiate at fixed stationary current, including axis motion.
+		double da = .0001;
+		g[k] = (flux(a, b, da, k) - flux(a, b, -da, k)) / (2. * da);
+	}
+
+	float dt = 1.f / motor.p_fs;
+	float gain = motor.m_flux.gain * dt;
+	for (int k = 0; k < 2; k++) {
+		// Offset each component in turn. Cancel the half-interval
+		// resistive drop so only the specified flux residual remains.
+		double h = .03 * pm;
+		double target = h * g[k] / (g[0] * g[0] + g[1] * g[1] + .09 * pm * pm);
+		observer_state state = {.x1 = p[0] + (k ? 0. : h) + .5 * dt * conf.foc_motor_r * a,
+				.x2 = p[1] + (k ? h : 0.) + .5 * dt * conf.foc_motor_r * b, .lambda_est = pm};
+		float phase = 0.f;
+		motor.m_flux.tracking = true;
+		motor.m_flux.angle = motor.m_flux.speed = 0.f;
+		foc_flux_update(&motor, &state, &phase, a, b, dt);
+		assert(fabs(motor.m_flux.psi_d - p[0]) < .00001 * pm);
+		assert(fabs(motor.m_flux.psi_q - p[1]) < .00001 * pm);
+		assert(fabs(phase / gain - target) < .00002);
+	}
+}
+
+// At the first sample after coasting the bridge is off. There is no
+// previous PWM voltage, even if the modulation fields still contain one.
+static void pickup(mc_foc_control_sample_mode mode, float speed) {
+	conf.foc_control_sample_mode = mode;
+	motor.m_pwm_mode = FOC_PWM_DISABLED;
+	motor.m_speed_est_fast = speed;
+	float pm = conf.foc_motor_flux_linkage;
+	float dt = 1.f / motor.p_fs;
+	float turn = .5f * dt * speed;
+#ifdef HW_HAS_PHASE_SHUNTS
+	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
+		turn *= 2.f;
+	}
+#endif
+	observer_state previous = {0};
+	for (int k = 0; k < 2; k++) {
+		motor.m_flux.tracking = false;
+		motor.m_motor_state.mod_alpha_raw = k * .37f;
+		motor.m_motor_state.mod_beta_raw = k * -.52f;
+		observer_state state = {0};
+		float phase = -speed * dt;
+		foc_flux_update(&motor, &state, &phase, 0.f, 0.f, dt);
+		assert(fabs(state.x1 - pm * cos(turn)) < .0002 * pm);
+		assert(fabs(state.x2 - pm * sin(turn)) < .002 * pm);
+		if (k) {
+			assert(state.x1 == previous.x1 && state.x2 == previous.x2);
+		}
+		previous = state;
+	}
+}
+
+int main(void) {
+	motor.m_conf = &conf;
+	motor.p_fs = 20000.f;
+	motor.m_motor_state.v_bus = 48.f;
+	conf.foc_f_zv = 40000.f;
+	conf.foc_motor_r = .012f;
+	conf.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
+	conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
+	const float cases[][5] = {
+		// PM flux, Ld, Lq, Lq correction (%), saturation
+		{.003f, 10.e-6f, 11.e-6f, 0, 0},
+		{.003f, 10.e-6f, 11.e-6f, 96, .10f},
+		{.012f, 28.e-6f, 39.e-6f, 108, .17f},
+		{.026f, .0001f, .0005f, 158, .10f},
+		{.083f, .004f, .007f, 114, .34f}
+	};
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+		const float *c = cases[i];
+		conf.foc_motor_flux_linkage = c[0];
+		conf.foc_observer_gain = 1.e3f / (c[0] * c[0]);
+		motor.p_flux_linkage_inv = 1.f / c[0];
+		motor.p_ld = c[1];
+		motor.p_lq = c[2];
+		conf.foc_flux_lq = c[3];
+		conf.foc_sat_comp = c[4];
+		foc_flux_configure(&motor);
+		assert(fabs(motor.m_flux.ld - c[1] * (c[3] && c[3] < 100.f ? c[3] * .01f : 1.f)) < 1.e-6f * c[1]);
+		float step = .25f * c[0] / motor.m_flux.lq;
+		for (int d = -4; d <= 2; d++) {
+			for (int q = -12; q <= 12; q++) check(d * step, q * step);
+		}
+	}
+	for (int sign = -1; sign <= 1; sign += 2) {
+		pickup(FOC_CONTROL_SAMPLE_MODE_V0, sign * 4000.f);
+		pickup(FOC_CONTROL_SAMPLE_MODE_V0_V7, sign * 4000.f);
+		pickup(FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL, sign * 4000.f);
+	}
+	puts("Flux gradient, angle sensitivity and pickup checks passed");
+}

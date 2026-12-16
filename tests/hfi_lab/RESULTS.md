@@ -1,5 +1,7 @@
 # Low-speed HFI results
 
+These results describe the earlier HFI comparison and bench firmware. See [Saturated flux and low-speed HFI](SENSORLESS.md) for the current simulation, calibration and timing limits.
+
 **The paired comparison is simulated.** On a 60 MK3 at 30 kHz, a 6374 provided coarse Hall transitions for a repeatability check. A second geared inrunner exercised automatic commissioning and normal current commands with no independent position feedback. Neither had a precision encoder, dynamometer or physical dual-motor controller.
 
 ## Main paired test

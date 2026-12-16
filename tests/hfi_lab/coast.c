@@ -85,7 +85,7 @@ hfi_launch_t coast(controller_t *d, const plant_t *plant, bool stress) {
 	d->motor.m_hfi.angle = d->motor.m_phase_now_observer = est.angle;
 	d->motor.m_hfi.est_done_cnt = d->conf.foc_hfi_start_samples;
 	d->motor.m_hfi.double_integrator = -est.speed;
-	hfi_sat_seed(&d->sat, &d->cfg, d->sat.cal, est.angle, est.speed);
+	hfi_sat_seed(&d->sat, &d->cfg, d->sat.cal, est.angle, est.speed, false);
 	if (!hfi_sat_active(&d->sat)) {
 		return HFI_WAIT;
 	}

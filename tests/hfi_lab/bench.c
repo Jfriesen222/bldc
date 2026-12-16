@@ -296,7 +296,7 @@ static void run(const job_t *j, output_t output, trial_t *trial) {
 	for (int k = 0; k < n && !bad; k++) {
 		double t = k * dt;
 		bool v7 = k % 2 != 0;
-		p.inv.bus = bus * (stress ? 1 + .04 * sin(2 * M_PI * 120 * t) + .009 * sin(2 * M_PI * 370 * t) : 1);
+		p.inv.bus = bus * (stress ? supply_ripple(t) : 1);
 		double abc[3];
 		sample_adc(&p, v7, abc);
 		iq_request = move.profile == HILL ? hill(&p, j, move, &vehicle, &d, dt) : input(&p, j, move, s.max_current);

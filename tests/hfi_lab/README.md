@@ -4,6 +4,7 @@ The host simulation and the opt-in MK3 test firmware share a C estimator and com
 
 **The central idea** is to measure how magnetic saturation moves the apparent rotor axis. Apply opposite flux excursions. Their difference measures the local inductance tensor. Their sum reveals the curvature that distinguishes the magnetic poles and predicts the change in apparent angle with load. On some outrunners the current that remains after a pulse gives a better reference than the peak current. The free-shaft calibration chooses the observation and keeps a mode, a polarity bit and up to two numbers. It needs no encoder or locked-rotor load sweep.
 
+* [Saturated flux and low-speed HFI](SENSORLESS.md) covers the current MK3 image, free-shaft calibration, observer comparison and reversals.
 * [Method and calibration](METHOD.md) explains the existing HFI modes, the derivation, pulse timing and the controller interface.
 * [Motor and inverter models](MODEL.md) describes the field solutions, materials, errors, mechanics and measured MK3 noise.
 * [QS138](QS138.md) records the 90H teardown, nonlinear field checks, winding variants and paired V4 comparison.
@@ -47,11 +48,10 @@ For optional sizing, put the Arm embedded toolchain on PATH and run `sh tests/hf
 Use a separate build directory to avoid mixing objects that have different motor configuration layouts.
 
 ```sh
-make fw_60_mk3 BUILD_DIR="$PWD/build/hfi_mk3" app_custom_mkfile=motor/hfi_lab.mk
+dir="$PWD/build/hfi_mk3"
+make fw_60_mk3 BUILD_DIR="$dir" DEPPATH="$dir/60_mk3/.dep" app_custom_mkfile=motor/hfi_lab.mk
 ```
 
-This experimental build pairs with the matching desktop VESC Tool. The **HFI Saturation** entry in **Motor Settings → FOC → General → Sensor Mode** runs the new estimator with ordinary FOC commands. The numbered HFI modes are the stock methods. The HFI tab also has separate, short bench operations. They use their own test drive, independent of a normal throttle command.
+Use the matching HFI Lab 2 desktop build. **FOC → Sensorless** contains the new flux observer and its calibration. **FOC → HFI** contains the injection settings and HFI calibration. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.
 
-On the MK3 test build, start with the motor's own measured parameters, 30 kHz zero-vector frequency and V0 control. If the saved mode is Hall or another sensor, write Sensorless first. With the rotor free to turn, **FOC → HFI → Calibrate** energizes the motor, identifies a profile and selects HFI Saturation in the editor. Write the motor configuration to keep it. An empty profile cannot enable the mode. Recalibrate after swapping motors or changing the normalization current. The two optional controls are tracker gain and carrier scale. The saved profile includes its reference current, sign, response type and at most two measured coefficients.
-
-The bench adapter in [hfi_lab.c](../../motor/hfi_lab.c) is specific to the test rig. It checks the controller state, motor parameters, PI gains, application timeout, voltage, temperature and current limits. It uses a test current scale of at most 31 A and limits the two test moves to 5 A of requested q current. Those restrictions do **not** cap normal motor commands. With that reference, a 5.58 A alignment can retry at up to 11.78 A with a wider sweep. The separate scan and q-current measurements can draw more. See [bench results](RESULTS.md#geared-inrunner-on-the-mk3) for the inrunner with its gearbox and the unloaded 6374. Neither test establishes a load rating or road qualification.
+The earlier [6374 and geared-inrunner bench checks](RESULTS.md#geared-inrunner-on-the-mk3) apply to the hardware revision and firmware described there. The current observer results are simulated.

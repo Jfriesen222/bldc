@@ -139,7 +139,7 @@ void configure(controller_t *d, setup_t s, float angle) {
 	d->resolved = s.start_count == 0;
 	if (d->resolved) {
 		m->m_hfi.est_done_cnt = c->foc_hfi_start_samples;
-		hfi_sat_seed(&d->sat, &d->cfg, s.cal, angle, 0.f);
+		hfi_sat_seed(&d->sat, &d->cfg, s.cal, angle, 0.f, false);
 		d->resolved = d->sat.status == HFI_TRACKING;
 	}
 }
@@ -174,9 +174,9 @@ static inline float upper(float a, float b) {
 
 static bool translate(controller_t *d, bool up, pwm_t *p) {
 	hfi_sat_t *s = &d->sat;
-	bool echo = s->cal.mode == HFI_CURVATURE || s->cal.mode == HFI_ECHO;
-	if (d->cfg.low_side || (echo && !s->probing && s->status != HFI_ACQUIRING)) {
-		if (!hfi_sat_window(s, up, &p->a, &p->b, &p->c, d->motor.p_svm_top, 960)) {
+	uint32_t margin = hfi_sat_margin(s, &d->cfg, d->motor.p_svm_top);
+	if (margin) {
+		if (!hfi_sat_window(s, up, &p->a, &p->b, &p->c, d->motor.p_svm_top, margin)) {
 			s->status = HFI_NO_ROOM;
 			return false;
 		}
@@ -317,7 +317,13 @@ pwm_t current_tick(controller_t *d, bool v7, const float abc[3], float bus, floa
 		}
 		s->max_duty = lower(s->max_duty, ceiling - lower(.95f * ceiling, reserve));
 	}
+	// This bridge does not have the hardware's global HFI adapter.
+	float kp = c->foc_current_kp;
+	if (d->algo == RESEARCH && !d->align) {
+		c->foc_current_kp = hfi_sat_current_kp(&d->sat, &d->cfg, kp);
+	}
 	control_current(m, m->p_dt);
+	c->foc_current_kp = kp;
 	if (d->algo == RESEARCH && !d->align) {
 		float x = s->mod_alpha_raw, y = s->mod_beta_raw;
 		float room = upper(0, (ceiling * SQRT3_BY_2 - sqrtf(x * x + y * y)) * s->v_bus * (2.f / 3.f));

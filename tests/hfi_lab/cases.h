@@ -21,6 +21,7 @@ typedef struct {
 double tones_begin(plant_t *p, double dt);
 void tones_report(const job_t *j, double rms, bool failed, double ready, double peak);
 void tones_check(void);
+double supply_ripple(double t);
 bool stress_supply(const job_t *job);
 void prepare(const job_t *job, plant_t *p, setup_t *s);
 void convergence(void);
@@ -42,6 +43,7 @@ typedef struct {
 } trial_t;
 
 measurement_t detect(const job_t *j, bool report);
+measurement_t detect_at(const job_t *j, double current, double resistance, bool report);
 int commission(job_t *j, bool report, bool detail);
 trial_t evaluate(const job_t *j);
 int campaign(bool margin);

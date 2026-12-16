@@ -234,6 +234,10 @@ static void settings(const job_t *j, setup_t *s) {
 	s->gain = j->gain;
 }
 
+double supply_ripple(double t) {
+	return 1 + .04 * sin(2 * M_PI * 120 * t) + .009 * sin(2 * M_PI * 370 * t);
+}
+
 bool stress_supply(const job_t *j) {
 	return !strcmp(j->env, "stress") || !strcmp(j->env, "mk3plus") || !strcmp(j->env, "supply") ||
 			!strcmp(j->env, "ring") || !strcmp(j->env, "ringplus");
@@ -347,6 +351,18 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	// Real board gain and nominal dead time for the ARM-in-the-loop
 	// comparison. Use the same scale during detection and commissioning.
 	const char *board = getenv("HFI_BOARD");
+	// Replay a winding on the MK3 bench supply, including motors normally
+	// simulated at a higher bus voltage. This selects a host plant only.
+	const char *bench = getenv("MK3_BUS");
+	if (bench) {
+		board = "60_mk3";
+		s->bus = inv->bus = atof(bench);
+		if (!(s->bus >= 22. && s->bus <= 25.8 && cfg->bus <= 100.)) {
+			unknown(bench);
+		}
+		s->f_zv = 30000.f * j->freq;
+		s->max_current = fminf(120.f, s->max_current);
+	}
 	double lsb = cfg->adc;
 	// A 12 bit ADC needs a wider range for the high-current controllers.
 	// Never improve the original resolution when the wizard lowers Imax.
@@ -354,7 +370,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		lsb = fmax(lsb, 1.5 * s->max_current / 2000.);
 	}
 	if (board) {
-		if (cfg->bus > 60) {
+		if (s->bus > 60) {
 			unknown(j->motor);
 		}
 		if (inv->low_side && !strcmp(board, "75_100")) {

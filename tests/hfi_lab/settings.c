@@ -24,10 +24,23 @@ int main(int argc, char **argv) {
 	confgenerator_set_defaults_mcconf(&c);
 #ifdef HFI_LAB
 	FILE *f = fopen(argv[1], "rb");
+#ifdef FOC_FLUX_OBSERVER
+	// Read the previous build's real profile, including its original CRC.
+	assert(f && fread(&c, 1, sizeof(c), f) == sizeof(c) && fgetc(f) == EOF);
+	fclose(f);
+	assert(c.hfi_format == 1 && hfi_lab_unpack(&c, sizeof(c)));
+	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT && c.foc_hfi_sat_invert &&
+			c.foc_hfi_sat_gain == .42f && c.foc_hfi_sat_mode == 1 && c.foc_flux_lq == 111);
+	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
+	c.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
+	c.foc_sat_comp = .337f;
+	c.foc_flux_lq = 121;
+#else
 	assert(f && fread(&c, 1, sizeof(c), f) == HFI_BASE_SIZE && feof(f));
 	fclose(f);
 	assert(hfi_lab_unpack(&c, HFI_BASE_SIZE) && c.l_current_max == 39.f);
 	assert(c.foc_hfi_sat_mode == 0 && c.foc_hfi_sat_gain == .30f && c.foc_hfi_sat_scale == 1.f);
+#endif
 	c.foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	c.foc_hfi_sat_mode = 1;
 	c.foc_hfi_sat_invert = true;
@@ -40,6 +53,14 @@ int main(int argc, char **argv) {
 	assert(wire[492] == 1 && wire[493] == 1 && wire[153] == 10);
 	mc_configuration copy = {0};
 	assert(confgenerator_deserialize_mcconf(wire, &copy));
+#ifdef FOC_FLUX_OBSERVER
+	assert(HFI_MCCONF_LEN + 3 == sizeof(wire) && wire[508] == 121);
+	assert(copy.foc_flux_lq == 121 && copy.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX &&
+			copy.foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR && fabsf(copy.foc_sat_comp - .337f) < 1e-5f);
+	wire[508] = 1;
+	assert(!confgenerator_deserialize_mcconf(wire, &copy));
+	wire[508] = 121;
+#endif
 	assert(copy.foc_sensor_mode == 10 && copy.foc_hfi_sat_invert &&
 			copy.foc_hfi_sat_a == c.foc_hfi_sat_a && copy.foc_hfi_sat_b == c.foc_hfi_sat_b &&
 			copy.foc_hfi_sat_current == c.foc_hfi_sat_current &&
@@ -61,10 +82,20 @@ int main(int argc, char **argv) {
 	c.foc_hfi_sat_scale = 1.125f;
 	hfi_lab_pack(&c);
 	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS);
+#ifdef FOC_FLUX_OBSERVER
+	assert(c.foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP && c.foc_sat_comp_mode == SAT_COMP_DISABLED);
+	copy = c;
+	hfi_lab_restore(&copy);
+	assert(copy.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX && copy.foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR);
+#endif
 	f = fopen(argv[1], "wb");
 	assert(f && fwrite(&c, sizeof(c), 1, f) == 1 && !fclose(f));
 	copy = c;
 	assert(hfi_lab_unpack(&copy, sizeof(copy)) && copy.foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
+#ifdef FOC_FLUX_OBSERVER
+	assert(copy.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX && copy.foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR &&
+			copy.foc_flux_lq == 121);
+#endif
 	assert(copy.foc_hfi_sat_mode == 1 && copy.foc_hfi_sat_a == c.foc_hfi_sat_a);
 	for (size_t n = 0; n < sizeof(copy); n++) {
 		copy = c;

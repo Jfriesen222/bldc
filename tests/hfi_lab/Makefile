@@ -35,17 +35,31 @@ low:
 compact:
 	$(MAKE) BUILD=$(BUILD)/compact COMPACT=1 check demo
 
-check: both settings adapter normal geared
+check: both settings adapter normal geared flux-check
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
+ifneq ($(COMPACT),1)
+	$(MAKE) slot-fit
+endif
+
+# The initial scan falls between two classifiers. An independent winding
+# sweep must confirm the sixth harmonic before any of the eight drives.
+.PHONY: slot-fit
+slot-fit: both
+	env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=.5 DRAG=.006 SUB=1 SLICES=3 \
+		$(BUILD)/lab_low margin <data/g30-fit.txt >$(BUILD)/g30-fit.csv
+	$(AWK) -F, 'NR>1 && !$$9 && $$10==5 && $$32 {ok++} END {if (NR!=9 || ok!=8) exit 1}' $(BUILD)/g30-fit.csv
 
 settings: | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/stock_conf
 	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_LAB settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/paired_conf
+	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_LAB -DFOC_FLUX_OBSERVER settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/flux_conf
 	rm -f $(BUILD)/test.eeprom
 	$(BUILD)/stock_conf $(BUILD)/test.eeprom
 	$(BUILD)/paired_conf $(BUILD)/test.eeprom
+	$(BUILD)/stock_conf $(BUILD)/test.eeprom
+	$(BUILD)/flux_conf $(BUILD)/test.eeprom
 	$(BUILD)/stock_conf $(BUILD)/test.eeprom
 
 .PHONY: geared
@@ -62,15 +76,158 @@ reversals: normal
 	$(BUILD)/low/normal reversals
 
 normal: $(BUILD)/production.inc $(BOARD_PLANT)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
-		normal.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c \
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
+		normal.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/normal
 	$(BUILD)/normal
+
+.PHONY: flux-check
+flux-check: | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_FLUX_OBSERVER \
+		flux_check.c $(ROOT)/motor/foc_flux.c $(ROOT)/util/utils_math.c $(LDLIBS) -o $(BUILD)/flux-check
+	$(BUILD)/flux-check
+
+.PHONY: sensorless
+sensorless: $(BUILD)/sensorless
+$(BUILD)/sensorless: sensorless.c firmware.c detect.c commission.c $(BUILD)/hfi_calibration.o $(BUILD)/production.inc $(BOARD_PLANT) \
+		$(ROOT)/motor/foc_math.h $(ROOT)/motor/foc_flux_calibration.h $(ROOT)/motor/hfi_lab.h \
+		$(ROOT)/motor/foc_flux.c $(ROOT)/motor/foc_flux_calibration.c $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_FLUX_OBSERVER \
+		$(filter-out firmware.c %.h $(BUILD)/production.inc,$^) $(LDLIBS) -o $@
+
+# Compare ordinary sensorless observers on identical commands. Fit once
+# per assembly. Pass the same quantized settings to all the drive runs.
+OBS_METHODS := encoder fitted stock factor lambda both matched linear adaptive nominal
+OBS_ERROR ?= .5
+OBS_IDENTIFY ?= identify
+OBS_RUN := env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=$(OBS_ERROR) SUB=1 SLICES=3 $(BUILD)/sensorless
+OBS_FILES := $(addprefix observer-,$(addsuffix .csv,$(OBS_METHODS)))
+
+$(BUILD)/observer.plan: $(BUILD)/lab sensorless.awk Makefile
+	$(BUILD)/lab limits >$(BUILD)/observer-limits.csv
+	$(AWK) $(OBS_PLAN) -f sensorless.awk $(BUILD)/observer-limits.csv >$@.tmp
+	mv $@.tmp $@
+
+$(BUILD)/observer.in: $(BUILD)/observer.plan $(BUILD)/sensorless
+	$(OBS_RUN) $(OBS_IDENTIFY) <$< >$(BUILD)/observer-cal.csv
+	$(AWK) -f sensorless.awk $(BUILD)/observer-cal.csv >$@.tmp
+	mv $@.tmp $@
+
+$(BUILD)/observer-%.csv: $(BUILD)/observer.in
+	$(OBS_RUN) run $(subst -, ,$*) <$< >$@.tmp
+	mv $@.tmp $@
+
+# The 100 A 6374 case goes beyond the wizard +25% sweep. Pass the
+# measured settings from both free-shaft fits to the drive.
+.PHONY: loaded loaded-layout
+loaded: loaded-layout
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low loaded-layout
+
+loaded-layout: normal $(BUILD)/sensorless $(BUILD)/observer.plan
+	$(AWK) '$$1 == "mk3_6374"' $(BUILD)/observer.plan >$(BUILD)/loaded.plan
+	env -i PATH="$$PATH" SUB=2 SLICES=5 \
+		WIZARD=$$($(AWK) -F, '$$1 == "mk3_6374" {printf "%.10g",100/$$5}' $(BUILD)/observer-limits.csv) \
+		$(BUILD)/sensorless pair <$(BUILD)/loaded.plan >$(BUILD)/loaded.conf
+	$(BUILD)/normal loaded <$(BUILD)/loaded.conf
+
+# Replay the quantized calibration alone against the reversible DC flux.
+$(BUILD)/observer-curve.csv: $(BUILD)/observer.in
+	$(AWK) -F, 'NR>1 && !$$13 {$$1=$$1;print}' $(BUILD)/observer-cal.csv >$(BUILD)/curve.in
+	$(OBS_RUN) curve <$(BUILD)/curve.in >$@.tmp
+	$(AWK) 'NR==FNR {n++; next} END {if (!n || FNR!=1+5*n) exit 1}' $(BUILD)/curve.in $@.tmp
+	mv $@.tmp $@
+
+.PHONY: observer observer-layout
+observer-layout: $(addprefix $(BUILD)/,$(OBS_FILES)) $(BUILD)/observer-curve.csv
+observer: observer-layout
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low observer-layout
+	$(AWK) -f sensorless_report.awk $(addprefix $(BUILD)/,$(OBS_FILES)) \
+		$(addprefix $(BUILD)/low/,$(OBS_FILES)) >$(BUILD)/observer.csv.tmp
+	mv $(BUILD)/observer.csv.tmp $(BUILD)/observer.csv
+	$(AWK) -F, 'NR == 1 || ($$1 == "both" && $$2 == "all")' $(BUILD)/observer.csv
+
+.PHONY: observer-stress
+observer-stress:
+	$(MAKE) BUILD=$(BUILD)/stress OBS_ERROR=1 OBS_METHODS="encoder fitted stock matched adaptive" \
+		OBS_PLAN="-v seed=879277000 -v noise='adc10 bench ringplus'" observer
+
+# Repeat the same windings at the MK3 sample rate, ADC gain and voltage
+# limit with three new combinations of starting angle, noise and gain.
+MK3_MOTORS := mk3_6374|superflux(_dc)?|qs205_wide|bbshd(_drag|_wheel|_7t)?|foil(_thin|_high)?|g310(_drag|_bare|_8t)?|rc(_r)?|g30_wide|qs138_(90|v3|5k_ll)|lrk|ten_ac|skate(_delta)?
+.PHONY: observer-bench
+observer-bench: $(BUILD)/observer.plan $(BUILD)/sensorless
+	$(AWK) '$$1 ~ /^($(MK3_MOTORS))$$/ {for (i=0; i<3; i++) {\
+		d=5210300 + i*1780030; print $$1,$$2,$$3+d,$$4+d,($$5+71+i*137.508)%360,$$6,$$7,$$8}}' \
+		$< >$(BUILD)/bench.plan
+	@set -e; for bus in 22 24.5; do \
+		env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=.5 SUB=1 SLICES=3 MK3_BUS=$$bus \
+			$(BUILD)/sensorless identify <$(BUILD)/bench.plan >$(BUILD)/bench-$$bus.csv; \
+		$(AWK) -F, 'NR>1 {n++; failed+=($$13!=0); p+=$$14} END { \
+			print FILENAME,n,"assemblies,",p,"pulsed,",failed,"failed"; if (n!=450 || failed) exit 1 \
+		}' $(BUILD)/bench-$$bus.csv; \
+	done
+
+# Optional exhaustive stock comparison. All controller and inverter
+# settings except the observer and saturation law are held fixed within
+# each of the stock and matched groups. Use the same assembly files.
+GRID_STRENGTHS := 5 12 20 30 45
+GRID_MODES := $(foreach i,0 1 2 3 4 5 6,$(addprefix o$(i)m,0f0 $(addprefix 1f,$(GRID_STRENGTHS)))) \
+	$(foreach i,2 3 5 6,$(addprefix o$(i)m,2f0 $(addprefix 3f,$(GRID_STRENGTHS))))
+GRID_FILES := $(foreach kind,stock matched,$(addprefix grid-$(kind)-,$(addsuffix .csv,$(GRID_MODES))))
+
+$(BUILD)/grid-%.csv: $(BUILD)/observer.in
+	$(OBS_RUN) run $(subst -, ,$*) <$< >$@.tmp
+	mv $@.tmp $@
+
+# Faster dynamometer replay on the same assemblies, up to the estimated
+# voltage ceiling. The limited speed modulation keeps the bus comparable.
+FAST_FILES := $(addprefix fast-,encoder.csv fitted.csv stock.csv matched.csv)
+$(BUILD)/fast.in: $(BUILD)/observer.in
+	$(AWK) -v fast=1 -f sensorless.awk $(BUILD)/observer-cal.csv >$@.tmp
+	mv $@.tmp $@
+
+$(BUILD)/fast-%.csv: $(BUILD)/fast.in
+	$(OBS_RUN) fast $* <$< >$@.tmp
+	mv $@.tmp $@
+
+.PHONY: observer-fast fast-layout
+fast-layout: $(addprefix $(BUILD)/,$(FAST_FILES))
+observer-fast: fast-layout
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low fast-layout
+	$(AWK) -f sensorless_report.awk $(addprefix $(BUILD)/,$(FAST_FILES)) \
+		$(addprefix $(BUILD)/low/,$(FAST_FILES)) >$(BUILD)/observer-fast.csv.tmp
+	mv $(BUILD)/observer-fast.csv.tmp $(BUILD)/observer-fast.csv
+
+# Blind acquisition and torque reversal through both observer transitions.
+LINK_ENV := env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=.5 DRAG=.006 SUB=1 SLICES=3
+.PHONY: handover handover-layout pickup pickup-layout
+handover: handover-layout
+pickup: pickup-layout
+handover pickup:
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low $@-layout
+
+$(BUILD)/handover.in: $(BUILD)/observer.in handover.awk
+	$(AWK) -v commands=1 -f handover.awk $(BUILD)/observer-cal.csv >$(BUILD)/handover.plan
+	$(LINK_ENV) $(BUILD)/lab cal <$(BUILD)/handover.plan >$(BUILD)/handover-cal.csv
+	$(AWK) -f handover.awk $(BUILD)/observer-cal.csv $(BUILD)/handover-cal.csv >$@.tmp
+	mv $@.tmp $@
+
+handover-layout pickup-layout: normal $(BUILD)/handover.in
+	$(LINK_ENV) $(BUILD)/normal $(@:-layout=) <$(BUILD)/handover.in >$(BUILD)/$(@:-layout=).csv.tmp
+	mv $(BUILD)/$(@:-layout=).csv.tmp $(BUILD)/$(@:-layout=).csv
+
+.PHONY: observer-grid grid-layout
+grid-layout: observer-layout $(addprefix $(BUILD)/,$(GRID_FILES))
+observer-grid: grid-layout
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low grid-layout
+	$(AWK) -f sensorless_report.awk $(addprefix $(BUILD)/,$(OBS_FILES) $(GRID_FILES)) \
+		$(addprefix $(BUILD)/low/,$(OBS_FILES) $(GRID_FILES)) >$(BUILD)/observer-grid.csv.tmp
+	mv $(BUILD)/observer-grid.csv.tmp $(BUILD)/observer-grid.csv
 
 adapter: $(BUILD)/production.inc $(BOARD_PLANT)
 	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >$(BUILD)/adapter.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_LOW_SIDE=0 \
-		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c \
+		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
 		$(ROOT)/util/utils_math.c $(ROOT)/util/buffer.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/adapter
 	gzip -dc data/mk3_scans.txt.gz | $(BUILD)/adapter
 
@@ -102,6 +259,11 @@ clean:
 	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal $(BUILD)/geared
 	rm -f $(addprefix $(BUILD)/,adapter.d normal.d geared.d stock_conf.d paired_conf.d)
 	rm -f $(BUILD)/low/normal $(BUILD)/low/normal.d
+	rm -f $(BUILD)/flux-check $(BUILD)/flux-check.d
+	rm -f $(BUILD)/sensorless $(BUILD)/low/sensorless $(BUILD)/sensorless.d $(BUILD)/low/sensorless.d
+	rm -f $(BUILD)/grid-*.csv $(BUILD)/low/grid-*.csv
+	rm -f $(BUILD)/loaded.plan $(BUILD)/loaded.conf $(BUILD)/low/loaded.plan $(BUILD)/low/loaded.conf
+	rm -f $(BUILD)/observer.* $(BUILD)/observer-*.csv $(BUILD)/low/observer.* $(BUILD)/low/observer-*.csv
 
 -include $(OBJECTS:.o=.d)
 
