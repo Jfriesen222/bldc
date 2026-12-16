@@ -1566,15 +1566,18 @@ void mc_interface_sample_print_data(debug_sampling_mode mode, uint16_t len, uint
 	} else if (mode == DEBUG_SAMPLING_SEND_SINGLE_SAMPLE) {
 		send_sample_block(len, m_sample_offset_last);
 	} else {
+		// The ADC interrupt can run during setup, including inside motor_now().
+		// Arm it only after the sample format and motor have been selected.
+		m_sample_mode = DEBUG_SAMPLING_OFF;
 		m_sample_trigger = -1;
 		m_sample_now = 0;
 		m_sample_len = len;
 		m_sample_int = decimation;
-		m_sample_mode = mode;
 		m_sample_raw = raw;
 #ifdef HW_HAS_DUAL_MOTORS
 		m_sample_is_second_motor = motor_now() == &m_motor_2;
 #endif
+		m_sample_mode = mode;
 	}
 }
 
