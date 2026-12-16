@@ -352,7 +352,10 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	return angle;
 }
 
-FOC_ICODERAM void foc_run_fw(motor_all_state_t *motor, float dt) {
+#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+FOC_ICODERAM
+#endif
+void foc_run_fw(motor_all_state_t *motor, float dt) {
 	if (!motor->p_fw_enabled) {
 		return;
 	}

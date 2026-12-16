@@ -8,11 +8,7 @@
 #ifndef FOC_ICODERAM
 #define FOC_ICODERAM
 #endif
-#ifndef HW_HAS_DUAL_MOTORS
 #define HFI_FOC_ICODE FOC_ICODERAM
-#else
-#define HFI_FOC_ICODE
-#endif
 
 #if defined(__GNUC__) && !defined(__clang__)
 #define HFI_FOC_COLD __attribute__((cold, optimize("Os")))
@@ -122,7 +118,7 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 	}
 #endif
 	h->transfer = false;
-	h->prime = moving ? 0 : 4;
+	h->prime = moving ? 0 : (uint8_t)(4 + h->stagger);
 	// A seeded tracker can still be measuring its zero-load reference.
 	h->locked = h->sat.status == HFI_TRACKING;
 	h->observer = false;
@@ -347,7 +343,7 @@ HFI_FOC_COLD static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, f
 
 // Called before the regular observer and Park transform at V0. The raw
 // shunt samples must reach the estimator before any phase reconstruction.
-bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime) {
+HFI_FOC_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime) {
 	if (UTILS_UNLIKELY(h->observer)) {
 		return true;
 	}
@@ -365,7 +361,7 @@ bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], floa
 		return true;
 	}
 	hfi_sat_t *s = &h->sat;
-	hfi_sat_adc(s, &h->cfg, false, abc, h->duty[0], bus);
+	hfi_sat_adc_v0(s, &h->cfg, abc, h->duty[0], bus);
 	hfi_sat_sample(s, &h->cfg);
 	if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
 		return false;
@@ -386,7 +382,7 @@ bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], floa
 
 // Reserve modulation for the carrier before PI anti-windup. The ordinary
 // battery, thermal and current-vector limits are applied after this.
-void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq) {
+HFI_FOC_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq) {
 	const hfi_sat_t *s = &h->sat;
 	if (UTILS_UNLIKELY(!h->locked)) {
 		*iq = 0.f;
@@ -413,42 +409,51 @@ static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
 	dst[2] = duty[2] * inv;
 }
 
-// Keep the fundamental modulation separate for the flux observer. Only
-// the timer compares carry the high-frequency voltages.
-FOC_ICODERAM bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, uint32_t duty[3]) {
-	hfi_sat_t *s = &h->sat;
-	hfi_vec_t mod = h->next;
-	if (!v7) {
-		const motor_state_t *st = &m->m_motor_state;
-		float x = st->mod_alpha_raw, y = st->mod_beta_raw;
-		float mag_sq = x * x + y * y;
-		float mag = mag_sq > 0.f ? sqrtf(mag_sq) : 0.f;
-		h->mod_mag = mag;
-		hfi_vec_t up = {0}, down = {0};
-		if (UTILS_LIKELY(!h->prime)) {
-			float room = (h->ceiling_s3 - mag) * st->v_bus * (2.f / 3.f);
-			s->target = st->iq_target;
-			hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
-			hfi_sat_pulse(s, &h->cfg, room, &up, &down);
-			if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
-				return false;
-			}
-		}
-		float norm = 1.5f * h->inv_vbus;
-		mod = (hfi_vec_t){x + up.x * norm, y + up.y * norm};
-		h->next = (hfi_vec_t){x + down.x * norm, y + down.y * norm};
-	}
+// Shared SVM + settling-window helper avoids duplicating foc_svm in .icoderam.
+HFI_FOC_ICODE static __attribute__((noinline)) bool svm_and_window(
+		const hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t mod, uint32_t up_mask, uint32_t duty[3]) {
 	foc_svm(mod.x, mod.y, m, duty, duty + 1, duty + 2);
-	uint32_t margin = hfi_sat_margin(s, &h->cfg, m->p_svm_top);
+	uint32_t top = m->p_svm_top;
+	uint32_t margin = hfi_sat_margin(&h->sat, &h->cfg, top);
 	if (margin) {
-		if (UTILS_UNLIKELY(!hfi_sat_window(s, !v7, duty, duty + 1, duty + 2, m->p_svm_top, margin))) {
+		if (UTILS_UNLIKELY(!hfi_sat_window3(&h->sat, duty, top | up_mask, margin))) {
 			return false;
 		}
 	}
-	if (!v7) {
-		remember(h, false, duty);
-	}
 	return true;
+}
+
+// Keep the fundamental modulation separate for the flux observer. Only
+// the timer compares carry the high-frequency voltages.
+HFI_FOC_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
+	hfi_sat_t *s = &h->sat;
+	const motor_state_t *st = &m->m_motor_state;
+	float x = st->mod_alpha_raw, y = st->mod_beta_raw;
+	float mag_sq = x * x + y * y;
+	float mag = mag_sq > 0.f ? sqrtf(mag_sq) : 0.f;
+	h->mod_mag = mag;
+	hfi_vec_t up = {0}, down = {0};
+	if (UTILS_LIKELY(!h->prime)) {
+		float room = (h->ceiling_s3 - mag) * st->v_bus * (2.f / 3.f);
+		s->target = st->iq_target;
+		hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
+		hfi_sat_pulse(s, &h->cfg, room, &up, &down);
+		if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
+			return false;
+		}
+	}
+	float norm = 1.5f * h->inv_vbus;
+	hfi_vec_t mod = {x + up.x * norm, y + up.y * norm};
+	h->next = (hfi_vec_t){x + down.x * norm, y + down.y * norm};
+	if (UTILS_UNLIKELY(!svm_and_window(h, m, mod, 0x80000000u, duty))) {
+		return false;
+	}
+	remember(h, false, duty);
+	return true;
+}
+
+HFI_FOC_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
+	return svm_and_window(h, m, h->next, 0u, duty);
 }
 
 #ifdef FOC_FLUX_OBSERVER
@@ -499,7 +504,7 @@ HFI_FOC_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float
 	if (UTILS_UNLIKELY(h->prime)) {
 		h->prime--;
 	} else {
-		hfi_sat_adc(&h->sat, &h->cfg, true, abc, h->duty[1], bus);
+		hfi_sat_adc_v7(&h->sat, &h->cfg, abc, h->duty[1], bus);
 	}
 	remember(h, true, duty);
 #ifdef FOC_FLUX_OBSERVER

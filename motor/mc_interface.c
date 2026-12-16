@@ -1932,6 +1932,194 @@ void mc_interface_fault_stop(mc_fault_code fault, bool is_second_motor, bool is_
 	}
 }
 
+static __attribute__((noinline)) void mc_timer_isr_debug_sample(
+		motor_if_state_t *motor, const mc_configuration *conf_now, mc_state state,
+		float current, bool is_second_motor, float dt, debug_sampling_mode sample_mode) {
+	bool sample = false;
+
+	switch (sample_mode) {
+	case DEBUG_SAMPLING_NOW:
+		if (m_sample_now == m_sample_len) {
+			m_sample_mode = DEBUG_SAMPLING_OFF;
+			m_sample_mode_last = DEBUG_SAMPLING_NOW;
+			chSysLockFromISR();
+			chEvtSignalI(sample_send_tp, (eventmask_t) 1);
+			chSysUnlockFromISR();
+		} else {
+			sample = true;
+		}
+		break;
+
+	case DEBUG_SAMPLING_START:
+		if (state == MC_STATE_RUNNING || m_sample_now > 0) {
+			sample = true;
+		}
+
+		if (m_sample_now == m_sample_len) {
+			sample = false;
+			m_sample_mode_last = m_sample_mode;
+			m_sample_mode = DEBUG_SAMPLING_OFF;
+			chSysLockFromISR();
+			chEvtSignalI(sample_send_tp, (eventmask_t) 1);
+			chSysUnlockFromISR();
+		}
+		break;
+
+	case DEBUG_SAMPLING_TRIGGER_START:
+	case DEBUG_SAMPLING_TRIGGER_START_NOSEND: {
+		sample = true;
+
+		int sample_last = -1;
+		if (m_sample_trigger >= 0) {
+			sample_last = m_sample_trigger - m_sample_len;
+			if (sample_last < 0) {
+				sample_last += ADC_SAMPLE_MAX_LEN;
+			}
+		}
+
+		if (m_sample_now == sample_last) {
+			m_sample_mode_last = m_sample_mode;
+			// Also here, as the nosend modes leave sending to single sample requests
+			m_sample_offset_last = m_sample_trigger - m_sample_len;
+			sample = false;
+
+			if (m_sample_mode == DEBUG_SAMPLING_TRIGGER_START) {
+				chSysLockFromISR();
+				chEvtSignalI(sample_send_tp, (eventmask_t) 1);
+				chSysUnlockFromISR();
+			}
+
+			m_sample_mode = DEBUG_SAMPLING_OFF;
+		}
+
+		if (state == MC_STATE_RUNNING && m_sample_trigger < 0) {
+			m_sample_trigger = m_sample_now;
+		}
+	} break;
+
+	case DEBUG_SAMPLING_TRIGGER_FAULT:
+	case DEBUG_SAMPLING_TRIGGER_FAULT_NOSEND: {
+		sample = true;
+
+		int sample_last = -1;
+		if (m_sample_trigger >= 0) {
+			sample_last = m_sample_trigger - m_sample_len;
+			if (sample_last < 0) {
+				sample_last += ADC_SAMPLE_MAX_LEN;
+			}
+		}
+
+		if (m_sample_now == sample_last) {
+			m_sample_mode_last = m_sample_mode;
+			// Also here, as the nosend modes leave sending to single sample requests
+			m_sample_offset_last = m_sample_trigger - m_sample_len;
+			sample = false;
+
+			if (m_sample_mode == DEBUG_SAMPLING_TRIGGER_FAULT) {
+				chSysLockFromISR();
+				chEvtSignalI(sample_send_tp, (eventmask_t) 1);
+				chSysUnlockFromISR();
+			}
+
+			m_sample_mode = DEBUG_SAMPLING_OFF;
+		}
+
+		if (motor->m_fault_now != FAULT_CODE_NONE && m_sample_trigger < 0) {
+			m_sample_trigger = m_sample_now;
+		}
+	} break;
+
+	default:
+		break;
+	}
+
+	if (sample) {
+		static int a = 0;
+		a++;
+
+		if (a >= m_sample_int) {
+			a = 0;
+
+			// The index is volatile. Read it once for the whole sample.
+			int ind = m_sample_now;
+			if (ind >= ADC_SAMPLE_MAX_LEN) {
+				ind = 0;
+			}
+
+			volatile adc_sample_t *s = &m_samples[ind];
+
+			int16_t zero;
+			if (conf_now->motor_type == MOTOR_TYPE_FOC) {
+				if (is_second_motor) {
+					zero = (ADC_V_L4 + ADC_V_L5 + ADC_V_L6) / 3;
+				} else {
+					zero = (ADC_V_L1 + ADC_V_L2 + ADC_V_L3) / 3;
+				}
+				// The phase of this motor in 250 steps per revolution
+				float phase_steps = motor->m_foc->m_motor_state.phase * (250.0 / (2.0 * M_PI));
+				while (phase_steps < 0.0) { phase_steps += 250.0; }
+				while (phase_steps >= 250.0) { phase_steps -= 250.0; }
+				s->phase = (uint8_t)phase_steps;
+			} else {
+				zero = mcpwm_vzero;
+				s->phase = 0;
+			}
+
+			if (state == MC_STATE_DETECTING) {
+				s->curr0 = (int16_t)(mcpwm_detect_currents[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
+				s->curr1 = (int16_t)(mcpwm_detect_currents_diff[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
+				s->curr2 = 0;
+
+				s->ph1 = (int16_t)mcpwm_detect_voltages[0];
+				s->ph2 = (int16_t)mcpwm_detect_voltages[1];
+				s->ph3 = (int16_t)mcpwm_detect_voltages[2];
+			} else {
+				if (is_second_motor) {
+					if (m_sample_raw) {
+						s->curr0 = ADC_curr_raw[3];
+						s->curr1 = ADC_curr_raw[4];
+						s->curr2 = ADC_curr_raw[5];
+					} else {
+						s->curr0 = ADC_curr_norm_value[3] * (8.0 / FAC_CURRENT);
+						s->curr1 = ADC_curr_norm_value[4] * (8.0 / FAC_CURRENT);
+						s->curr2 = ADC_curr_norm_value[5] * (8.0 / FAC_CURRENT);
+					}
+
+					s->ph1 = ADC_V_L4 - zero;
+					s->ph2 = ADC_V_L5 - zero;
+					s->ph3 = ADC_V_L6 - zero;
+				} else {
+					if (m_sample_raw) {
+						s->curr0 = ADC_curr_raw[0];
+						s->curr1 = ADC_curr_raw[1];
+						s->curr2 = ADC_curr_raw[2];
+					} else {
+						s->curr0 = ADC_curr_norm_value[0] * (8.0 / FAC_CURRENT);
+						s->curr1 = ADC_curr_norm_value[1] * (8.0 / FAC_CURRENT);
+						s->curr2 = ADC_curr_norm_value[2] * (8.0 / FAC_CURRENT);
+					}
+
+					s->ph1 = ADC_V_L1 - zero;
+					s->ph2 = ADC_V_L2 - zero;
+					s->ph3 = ADC_V_L3 - zero;
+				}
+			}
+
+			s->vzero = zero;
+			s->curr_fir = (int16_t)(current * (8.0 / FAC_CURRENT));
+			s->f_sw = (int16_t)(0.1 / (dt * m_sample_int));
+			s->status = mcpwm_get_comm_step() | (mcpwm_read_hall_phase() << 3);
+
+			m_sample_now = ind + 1;
+
+			// Only measured for BLDC and DC motors. For FOC this is what
+			// mc_interface_get_last_inj_adc_isr_duration returns, without the call.
+			m_last_adc_duration_sample = conf_now->motor_type == MOTOR_TYPE_FOC ?
+					-1.0 : mc_interface_get_last_inj_adc_isr_duration();
+		}
+	}
+}
+
 #pragma GCC pop_options
 
 // The optimize pragma above disables -falign-functions=16 for the whole file,
@@ -2101,196 +2289,14 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 		motor->m_partial_time = 0.0;
 	}
 
-	bool sample = false;
 	debug_sampling_mode sample_mode =
 			m_sample_is_second_motor == is_second_motor ?
 					m_sample_mode : DEBUG_SAMPLING_OFF;
 
 	FOC_PROFILE_LINE_FINE()
 
-	switch (sample_mode) {
-	case DEBUG_SAMPLING_NOW:
-		if (m_sample_now == m_sample_len) {
-			m_sample_mode = DEBUG_SAMPLING_OFF;
-			m_sample_mode_last = DEBUG_SAMPLING_NOW;
-			chSysLockFromISR();
-			chEvtSignalI(sample_send_tp, (eventmask_t) 1);
-			chSysUnlockFromISR();
-		} else {
-			sample = true;
-		}
-		break;
-
-	case DEBUG_SAMPLING_START:
-		if (state == MC_STATE_RUNNING || m_sample_now > 0) {
-			sample = true;
-		}
-
-		if (m_sample_now == m_sample_len) {
-			sample = false;
-			m_sample_mode_last = m_sample_mode;
-			m_sample_mode = DEBUG_SAMPLING_OFF;
-			chSysLockFromISR();
-			chEvtSignalI(sample_send_tp, (eventmask_t) 1);
-			chSysUnlockFromISR();
-		}
-		break;
-
-	case DEBUG_SAMPLING_TRIGGER_START:
-	case DEBUG_SAMPLING_TRIGGER_START_NOSEND: {
-		sample = true;
-
-		int sample_last = -1;
-		if (m_sample_trigger >= 0) {
-			sample_last = m_sample_trigger - m_sample_len;
-			if (sample_last < 0) {
-				sample_last += ADC_SAMPLE_MAX_LEN;
-			}
-		}
-
-		if (m_sample_now == sample_last) {
-			m_sample_mode_last = m_sample_mode;
-			// Also here, as the nosend modes leave sending to single sample requests
-			m_sample_offset_last = m_sample_trigger - m_sample_len;
-			sample = false;
-
-			if (m_sample_mode == DEBUG_SAMPLING_TRIGGER_START) {
-				chSysLockFromISR();
-				chEvtSignalI(sample_send_tp, (eventmask_t) 1);
-				chSysUnlockFromISR();
-			}
-
-			m_sample_mode = DEBUG_SAMPLING_OFF;
-		}
-
-		if (state == MC_STATE_RUNNING && m_sample_trigger < 0) {
-			m_sample_trigger = m_sample_now;
-		}
-	} break;
-
-	case DEBUG_SAMPLING_TRIGGER_FAULT:
-	case DEBUG_SAMPLING_TRIGGER_FAULT_NOSEND: {
-		sample = true;
-
-		int sample_last = -1;
-		if (m_sample_trigger >= 0) {
-			sample_last = m_sample_trigger - m_sample_len;
-			if (sample_last < 0) {
-				sample_last += ADC_SAMPLE_MAX_LEN;
-			}
-		}
-
-		if (m_sample_now == sample_last) {
-			m_sample_mode_last = m_sample_mode;
-			// Also here, as the nosend modes leave sending to single sample requests
-			m_sample_offset_last = m_sample_trigger - m_sample_len;
-			sample = false;
-
-			if (m_sample_mode == DEBUG_SAMPLING_TRIGGER_FAULT) {
-				chSysLockFromISR();
-				chEvtSignalI(sample_send_tp, (eventmask_t) 1);
-				chSysUnlockFromISR();
-			}
-
-			m_sample_mode = DEBUG_SAMPLING_OFF;
-		}
-
-		if (motor->m_fault_now != FAULT_CODE_NONE && m_sample_trigger < 0) {
-			m_sample_trigger = m_sample_now;
-		}
-	} break;
-
-	default:
-		break;
-	}
-
-	if (sample) {
-		static int a = 0;
-		a++;
-
-		if (a >= m_sample_int) {
-			a = 0;
-
-			// The index is volatile. Read it once for the whole sample.
-			int ind = m_sample_now;
-			if (ind >= ADC_SAMPLE_MAX_LEN) {
-				ind = 0;
-			}
-
-			volatile adc_sample_t *s = &m_samples[ind];
-
-			int16_t zero;
-			if (conf_now->motor_type == MOTOR_TYPE_FOC) {
-				if (is_second_motor) {
-					zero = (ADC_V_L4 + ADC_V_L5 + ADC_V_L6) / 3;
-				} else {
-					zero = (ADC_V_L1 + ADC_V_L2 + ADC_V_L3) / 3;
-				}
-				// The phase of this motor in 250 steps per revolution
-				float phase_steps = motor->m_foc->m_motor_state.phase * (250.0 / (2.0 * M_PI));
-				while (phase_steps < 0.0) { phase_steps += 250.0; }
-				while (phase_steps >= 250.0) { phase_steps -= 250.0; }
-				s->phase = (uint8_t)phase_steps;
-//				s->phase = (uint8_t)(mcpwm_foc_get_phase_observer() / 360.0 * 250.0);
-//				float ang = utils_angle_difference(mcpwm_foc_get_phase_observer(), mcpwm_foc_get_phase_encoder()) + 180.0;
-//				s->phase = (uint8_t)(ang / 360.0 * 250.0);
-			} else {
-				zero = mcpwm_vzero;
-				s->phase = 0;
-			}
-
-			if (state == MC_STATE_DETECTING) {
-				s->curr0 = (int16_t)(mcpwm_detect_currents[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
-				s->curr1 = (int16_t)(mcpwm_detect_currents_diff[mcpwm_get_comm_step() - 1] * (8.0 / FAC_CURRENT));
-				s->curr2 = 0;
-
-				s->ph1 = (int16_t)mcpwm_detect_voltages[0];
-				s->ph2 = (int16_t)mcpwm_detect_voltages[1];
-				s->ph3 = (int16_t)mcpwm_detect_voltages[2];
-			} else {
-				if (is_second_motor) {
-					if (m_sample_raw) {
-						s->curr0 = ADC_curr_raw[3];
-						s->curr1 = ADC_curr_raw[4];
-						s->curr2 = ADC_curr_raw[5];
-					} else {
-						s->curr0 = ADC_curr_norm_value[3] * (8.0 / FAC_CURRENT);
-						s->curr1 = ADC_curr_norm_value[4] * (8.0 / FAC_CURRENT);
-						s->curr2 = ADC_curr_norm_value[5] * (8.0 / FAC_CURRENT);
-					}
-
-					s->ph1 = ADC_V_L4 - zero;
-					s->ph2 = ADC_V_L5 - zero;
-					s->ph3 = ADC_V_L6 - zero;
-				} else {
-					if (m_sample_raw) {
-						s->curr0 = ADC_curr_raw[0];
-						s->curr1 = ADC_curr_raw[1];
-						s->curr2 = ADC_curr_raw[2];
-					} else {
-						s->curr0 = ADC_curr_norm_value[0] * (8.0 / FAC_CURRENT);
-						s->curr1 = ADC_curr_norm_value[1] * (8.0 / FAC_CURRENT);
-						s->curr2 = ADC_curr_norm_value[2] * (8.0 / FAC_CURRENT);
-					}					
-
-					s->ph1 = ADC_V_L1 - zero;
-					s->ph2 = ADC_V_L2 - zero;
-					s->ph3 = ADC_V_L3 - zero;
-				}
-			}
-
-			s->vzero = zero;
-			s->curr_fir = (int16_t)(current * (8.0 / FAC_CURRENT));
-			s->f_sw = (int16_t)(0.1 / (dt * m_sample_int));
-			s->status = mcpwm_get_comm_step() | (mcpwm_read_hall_phase() << 3);
-
-			m_sample_now = ind + 1;
-
-			// Only measured for BLDC and DC motors. For FOC this is what
-			// mc_interface_get_last_inj_adc_isr_duration returns, without the call.
-			m_last_adc_duration_sample = conf_now->motor_type == MOTOR_TYPE_FOC ?
-					-1.0 : mc_interface_get_last_inj_adc_isr_duration();
-		}
+	if (UTILS_UNLIKELY(sample_mode != DEBUG_SAMPLING_OFF)) {
+		mc_timer_isr_debug_sample(motor, conf_now, state, current, is_second_motor, dt, sample_mode);
 	}
 
 	FOC_PROFILE_LINE_FINE()

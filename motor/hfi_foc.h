@@ -33,6 +33,7 @@ typedef struct {
 	bool emf_valid;
 #endif
 	uint8_t prime;
+	uint8_t stagger;
 } hfi_foc_t;
 
 void hfi_foc_reset(hfi_foc_t *h);
@@ -41,7 +42,11 @@ void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
 bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadtime);
 bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime);
 void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq);
-bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, uint32_t duty[3]);
+bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
+bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
+static inline bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, uint32_t duty[3]) {
+	return v7 ? hfi_foc_voltage_v7(h, m, duty) : hfi_foc_voltage_v0(h, m, duty);
+}
 bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]);
 
 #endif

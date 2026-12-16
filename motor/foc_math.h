@@ -430,7 +430,10 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 // running and coasting, while dispatching the saturated flux observer inline
 // to avoid wrapper overhead on the hot path.
 #if defined(FOC_FLUX_OBSERVER) && defined(FOC_ICODERAM)
-FOC_ICODERAM static __attribute__((unused, noinline, optimize("Os")))
+#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+FOC_ICODERAM
+#endif
+static __attribute__((unused, noinline, optimize("Os")))
 void foc_observer_update_legacy(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 #else

@@ -8,6 +8,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// In STM32 firmware builds, derive shunt topology from the board header unless
+// explicitly overridden (host tests leave HFI_SAT_LOW_SIDE unset or override it).
+#if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_LOW_SIDE)
+#ifdef HW_HAS_PHASE_SHUNTS
+#define HFI_SAT_LOW_SIDE 0
+#else
+#define HFI_SAT_LOW_SIDE 1
+#endif
+#endif
+
 // Controller settings. Standalone callers may instead supply their own
 // absolute injection voltage in hfi_settings_t.
 static inline bool hfi_sat_tuning_valid(float gain, float scale) {
@@ -163,6 +173,11 @@ typedef struct {
 		struct {
 			float half_inv_current, dead_ratio, min_run, load_shape, mean_error;
 			hfi_pair_t input;
+#if defined(HFI_SAT_LOW_SIDE) && HFI_SAT_LOW_SIDE
+			hfi_pair_t pairs[1];
+#else
+			hfi_pair_t pairs[4];
+#endif
 			bool settling, fast;
 			float armature, tilt;
 		};
@@ -172,7 +187,7 @@ typedef struct {
 			int chip;
 		};
 		struct {
-			hfi_vec_t direction, walsh_i[3], walsh_v[3];
+			hfi_vec_t direction, walsh_i[3], walsh_v[3], echo_cur[4];
 			hfi_vec_t last_direction;
 			float last_reduction;
 		};
@@ -188,7 +203,10 @@ typedef struct {
 typedef struct {
 	// Hot fields accessed every V0/V7 kept at low offsets (<256 B) for compact Thumb-2 addressing.
 	float angle, speed, target, id_target;
-	float lag, axial, pace, clipped_time, wind_voltage;
+	float lag, axial, pace, clipped_time;
+#ifndef HFI_SAT_NO_PROBING
+	float wind_voltage;
+#endif
 	hfi_status_t status;
 	hfi_vec_t current;
 	hfi_cal_t cal;
@@ -199,10 +217,14 @@ typedef struct {
 	float dt_over_ld, ld_over_lq, lq_i_over_flux, steer_p;
 	float half_dt_inv_l, dead_inv_l, lq_inv_dt, half_dt_over_lq;
 	hfi_vec_t angle_unit;
+	float angle_unit_ref;
 	uint16_t idle_ticks;
 	int16_t missing, stage, idle, burst, rest;
-	uint8_t next;
-	bool probing, wind, v0_only, configured, follow_axis, angle_unit_valid;
+	uint8_t next, steer_ticks;
+	bool v0_only, configured, angle_unit_valid;
+#ifndef HFI_SAT_NO_PROBING
+	bool probing, wind, follow_axis;
+#endif
 
 	// Diagnostic and calibration outputs.
 	float pole, saliency, cross, saturation, confidence, snr;
@@ -229,10 +251,7 @@ typedef struct {
 	};
 	union {
 		hfi_sweep_t scan;
-		struct {
-			hfi_pair_t pairs[4];
-			hfi_carrier_t carrier;
-		};
+		hfi_carrier_t carrier;
 	};
 } hfi_sat_t;
 
@@ -310,6 +329,7 @@ static inline uint32_t hfi_sat_margin(const hfi_sat_t *s, const hfi_settings_t *
 static inline __attribute__((always_inline)) void hfi_sat_set_unit(hfi_sat_t *s, float c, float sn) {
 	s->angle_unit.x = c;
 	s->angle_unit.y = sn;
+	s->angle_unit_ref = s->angle;
 	s->angle_unit_valid = true;
 }
 
@@ -327,12 +347,17 @@ static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t 
 }
 
 // Move common-mode duty to preserve a measurable all-low interval.
+bool hfi_sat_window3(const hfi_sat_t *s, uint32_t duty[3], uint32_t top_up, uint32_t margin);
 bool hfi_sat_window(
 		const hfi_sat_t *s, bool up, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t top, uint32_t margin);
 
 // Called on both ADC triggers. Duty is the *applied* phase duty of the half
 // period that just finished, after CCR preload. In V0-only control the V7
 // interrupt supplies the applied duties. Pass NULL for low-side V7 currents.
+void hfi_sat_adc_v0(
+		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus);
+void hfi_sat_adc_v7(
+		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus);
 void hfi_sat_adc(
 		hfi_sat_t *s, const hfi_settings_t *c, bool v7, const float abc[3], const float duty[3], float bus);
 

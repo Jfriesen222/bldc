@@ -1366,7 +1366,10 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
  * @return
  * The fault code
  */
-__attribute__((section(".text2"))) int conf_general_autodetect_apply_sensors_foc(float current,
+#if !(defined(HW_HAS_DUAL_MOTORS) && (defined(HFI_LAB) || defined(HFI_SAT_FOC)))
+__attribute__((section(".text2")))
+#endif
+int conf_general_autodetect_apply_sensors_foc(float current,
 											  bool store_mcconf_on_success, bool send_mcconf_on_success, int *result) {
 	*result = -1;
 	int fault = FAULT_CODE_NONE;
@@ -1540,7 +1543,10 @@ __attribute__((section(".text2"))) int conf_general_autodetect_apply_sensors_foc
 	return fault;
 }
 
-__attribute__((section(".text2"))) void conf_general_calc_apply_foc_cc_kp_ki_gain(mc_configuration *mcconf, float tc) {
+#if !(defined(HW_HAS_DUAL_MOTORS) && (defined(HFI_LAB) || defined(HFI_SAT_FOC)))
+__attribute__((section(".text2")))
+#endif
+void conf_general_calc_apply_foc_cc_kp_ki_gain(mc_configuration *mcconf, float tc) {
 	float r = mcconf->foc_motor_r;
 	float l = mcconf->foc_motor_l;
 	float lambda = mcconf->foc_motor_flux_linkage;
