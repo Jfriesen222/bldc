@@ -129,17 +129,31 @@ HFI_INLINE float clip_fast(float x, float lo, float hi) {
 	return x;
 }
 
+// 2-term Taylor rotation (< 6.5e-5 error for |a| <= 0.60, < 1e-6 for |a| <= 0.30).
+HFI_INLINE hfi_vec_t tiny_rot2(float a) {
+	float a2 = a * a;
+	return (hfi_vec_t){
+		1.f + a2 * (-.5f + a2 * (1.f / 24.f)),
+		a * (1.f + a2 * (-1.f / 6.f + a2 * (1.f / 120.f)))
+	};
+}
+
+// 3-term Taylor rotation (< 9.2e-5 error for |a| <= 1.2, < 2e-6 for |a| <= 0.75).
+HFI_INLINE hfi_vec_t tiny_rot3(float a) {
+	float a2 = a * a;
+	return (hfi_vec_t){
+		1.f + a2 * (-.5f + a2 * (1.f / 24.f - a2 * (1.f / 720.f))),
+		a * (1.f + a2 * (-1.f / 6.f + a2 * (1.f / 120.f - a2 * (1.f / 5040.f))))
+	};
+}
+
 // 3-term Taylor rotation accurate to < 9.2e-5 for |a| <= 1.2 rad (better than
 // utils_fast_sincos_better), falling back to unit() for larger angles.
 static HFI_NOINLINE hfi_vec_t small_rot(float a) {
 	if (UTILS_UNLIKELY(fabsf(a) > 1.2f)) {
 		return unit(a);
 	}
-	float a2 = a * a;
-	return (hfi_vec_t){
-		1.f + a2 * (-.5f + a2 * (1.f / 24.f - a2 * (1.f / 720.f))),
-		a * (1.f + a2 * (-1.f / 6.f + a2 * (1.f / 120.f - a2 * (1.f / 5040.f))))
-	};
+	return tiny_rot3(a);
 }
 
 // Compute unit(6 * angle) from the cached unit(s->angle_unit_ref)^6 when nearby.
@@ -150,7 +164,8 @@ HFI_INLINE hfi_vec_t unit6_near(const hfi_sat_t *s, float angle) {
 		hfi_vec_t e2 = mul(e, e);
 		hfi_vec_t e3 = mul(e2, e);
 		hfi_vec_t e6 = mul(e3, e3);
-		return mul(e6, small_rot(6.f * da));
+		float a = 6.f * da;
+		return mul(e6, fabsf(a) <= .6f ? tiny_rot2(a) : tiny_rot3(a));
 	}
 	return unit(6.f * angle);
 }
@@ -159,12 +174,7 @@ HFI_INLINE hfi_vec_t unit6_near(const hfi_sat_t *s, float angle) {
 static HFI_NOINLINE hfi_vec_t angle_offset(const hfi_sat_t *s, float delta) {
 	float da = (s->angle - s->angle_unit_ref) + delta;
 	if (UTILS_LIKELY(s->angle_unit_valid && fabsf(da) <= .9f)) {
-		float a2 = da * da;
-		hfi_vec_t r = {
-			1.f + a2 * (-.5f + a2 * (1.f / 24.f)),
-			da * (1.f + a2 * (-1.f / 6.f + a2 * (1.f / 120.f)))
-		};
-		return mul(s->angle_unit, r);
+		return mul(s->angle_unit, tiny_rot2(da));
 	}
 	return unit(s->angle + delta);
 }
@@ -345,6 +355,16 @@ HFI_COLD void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration) {
 	s->cal = calibration;
 }
 
+HFI_COLD static void prepare_window(hfi_sat_t *s, const hfi_settings_t *c) {
+	bool low = hfi_sat_low_side(c);
+	if (s->cal.mode == HFI_AXIS_SIX && !HFI_WIND(s) && s->cal.a >= 0.f &&
+			(s->cal.a < .03f || (low && s->saliency > .20f && s->cal.a < .10f))) {
+		s->carrier.ax6_win_mult = low && s->cal.a >= .03f ? 1717986919u : 3006477108u;
+	} else {
+		s->carrier.ax6_win_mult = 1u;
+	}
+}
+
 HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain) {
 	float gap = retain ? s->saliency : 0.f;
 	float saturation = retain ? s->saturation : 0.f;
@@ -363,10 +383,11 @@ HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal,
 	s->cross = cross;
 	s->status = cal.mode == HFI_CURVATURE || cal.mode == HFI_SLOTS ? HFI_SETTLING : HFI_TRACKING;
 	configure_carrier(s, c);
+	prepare_window(s, c);
 	start_level(s, c);
 }
 
-HFI_INLINE void edge_error(hfi_sat_t *s, bool v7, hfi_vec_t dv) {
+HFI_ICODE static HFI_NOINLINE void edge_error(hfi_sat_t *s, bool v7, hfi_vec_t dv) {
 	hfi_vec_t delta = add(s->last_dv, dv);
 	s->artifact[v7] = scale(sub(s->last_delta[v7], delta), .25f);
 	s->last_delta[v7] = delta;
@@ -472,16 +493,12 @@ HFI_ICODE static HFI_NOINLINE void distortion(
 	}
 }
 
-static HFI_NOINLINE uint32_t window_echo(const hfi_sat_t *s, bool up, uint32_t target, uint32_t limit) {
-	if (target > limit) {
-		target = limit;
+HFI_COLD static uint32_t ax6_win_mult_slow(const hfi_sat_t *s, bool low) {
+	if (!HFI_WIND(s) && s->cal.a >= 0.f &&
+			(s->cal.a < .03f || (low && s->saliency > .20f && s->cal.a < .10f))) {
+		return low && s->cal.a >= .03f ? 1717986919u : 3006477108u;
 	}
-	if (s->status == HFI_TRACKING) {
-		// reduction is in [0, 1], so blend is always in [0.4, 1.0].
-		float blend = 1.f - (up ? .25f : .60f) * s->carrier.reduction;
-		target += (uint32_t)(blend * (float)(limit - target));
-	}
-	return target;
+	return 1u;
 }
 
 HFI_ICODE HFI_HOT bool hfi_sat_window3(
@@ -509,11 +526,15 @@ HFI_ICODE HFI_HOT bool hfi_sat_window3(
 		bool low = s_v0_only(s);
 		switch (s->cal.mode) {
 		case HFI_AXIS_SIX:
-			if (st == HFI_TRACKING && !HFI_WIND(s) && s->cal.a >= 0.f &&
-					(s->cal.a < .03f || (low && s->saliency > .20f && s->cal.a < .10f))) {
-				uint32_t mult = low && s->cal.a >= .03f ? 1717986919u : 3006477108u;
-				target = !low && span + 2u * floor > top ? minimum
-						: (uint32_t)(((uint64_t)(top - span) * mult) >> 32);
+			if (st == HFI_TRACKING) {
+				uint32_t mult = s->carrier.ax6_win_mult;
+				if (UTILS_UNLIKELY(mult == 0u)) {
+					mult = ax6_win_mult_slow(s, low);
+				}
+				if (mult > 1u) {
+					target = !low && span + 2u * floor > top ? minimum
+							: (uint32_t)(((uint64_t)(top - span) * mult) >> 32);
+				}
 			}
 			break;
 		case HFI_AXIS:
@@ -522,7 +543,13 @@ HFI_ICODE HFI_HOT bool hfi_sat_window3(
 			}
 			break;
 		case HFI_ECHO:
-			target = window_echo(s, up, target, limit);
+			if (target > limit) {
+				target = limit;
+			}
+			if (st == HFI_TRACKING) {
+				float blend = 1.f - (up ? .25f : .60f) * s->carrier.reduction;
+				target += (uint32_t)(blend * (float)(limit - target));
+			}
 			break;
 		case HFI_CURVATURE:
 			if (HFI_SAT_EXTENDED) {
@@ -586,6 +613,11 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	// Leave the slower loop in place if load can cancel much of the
 	// measured saliency or there are too few samples per settling time.
 	t->fast = c->dt <= 75e-6f && s->cal.a >= 0.f && s->saliency - s->cal.a > .17f;
+	bool inverted = s->cal.mode == HFI_AXIS_SIX && s->saliency < -.018f && s->cal.a > .024f;
+	t->slot_inv = inverted;
+	t->slot_b1 = (inverted ? 1.65f : .95f) * s->cal.b;
+	t->slot_b2 = s->cal.mode == HFI_AXIS_SIX ? 0.f : 1.65f * fabsf(t->slot_b1);
+	t->slot_uk = inverted ? .43f : .7f;
 	if (!HFI_WIND(s) && (s->cal.mode == HFI_AXIS_SIX || !s->cal.b)) {
 		// Lq I / flux estimates how far load can move the iron from
 		// the low-current point used to measure the mixed derivative.
@@ -1070,12 +1102,21 @@ HFI_COLD static bool combine(hfi_sat_t *s, const hfi_settings_t *c) {
 	if (!finite_f(delta) || fabsf(delta) > 1.50f) {
 		return false;
 	}
+	const hfi_block_t *b = w->blocks;
+	if (delta == 0.f) {
+		s->speed = 0.f;
+		s->sweep.emf = b[3].linkage;
+		w->dc = add(add(b[0].dc, b[1].dc), add(b[2].dc, b[3].dc));
+		w->first = add(add(b[0].first, b[1].first), add(b[2].first, b[3].first));
+		w->second = add(add(b[0].second, b[1].second), add(b[2].second, b[3].second));
+		w->third = add(add(b[0].third, b[1].third), add(b[2].third, b[3].third));
+		return true;
+	}
 	float period = c->dt * 8.f * (2.f * s->sweep.width + (!hfi_sat_low_side(c)));
 	s->speed = delta / period;
 	// Split Horner passes by harmonic so each pass stays compact and register-clean.
 	hfi_vec_t v = small_rot(.5f * delta);
 	hfi_vec_t s1 = mul(v, v);
-	const hfi_block_t *b = w->blocks;
 	hfi_vec_t emf = b[0].linkage;
 	hfi_vec_t dc = b[0].dc;
 	hfi_vec_t first = b[0].first;
@@ -1129,6 +1170,7 @@ HFI_COLD static void start_carrier(hfi_sat_t *s, const hfi_settings_t *c) {
 	zero_u32((uint32_t *)&s->carrier, sizeof(s->carrier) / 4);
 	s->v0.bus = 0.f;
 	s->carrier.zero[0] = s->current;
+	prepare_window(s, c);
 	if (!HFI_PROBING(s)) {
 		start_level(s, c);
 	} else {
@@ -1150,7 +1192,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		s->status = HFI_NO_RESPONSE;
 		return;
 	}
-	if (!HFI_PROBING(s) || HFI_FOLLOW_AXIS(s)) {
+	if ((!HFI_PROBING(s) || HFI_FOLLOW_AXIS(s)) && !w->combined) {
 		s->sweep.delta = motion(s, c);
 		if (!combine(s, c)) {
 			s->status = HFI_INCONCLUSIVE;
@@ -1203,7 +1245,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 					s->cal.mode == HFI_AXIS && line_amp > .12f * w->mean);
 	if (steady || fabsf(s->sweep.delta) < .01f) {
 		float leak = inv * inv * (dot(w->forward, w->forward) + dot(w->backward, w->backward));
-		var = max_c(.10f * var, var - leak) * ((SCAN - 3.f) / (SCAN - 5.f));
+		var = max_f(.10f * var, var - leak) * ((SCAN - 3.f) / (SCAN - 5.f));
 	}
 	hfi_vec_t pole = scale(add(w->first, scale(w->dc, 2.f)), .2f * inv);
 	hfi_vec_t artifact = scale(w->common_second, inv);
@@ -1247,12 +1289,12 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	float pole_sq = dot(pole, pole);
 	float len_pole = sqrtf(pole_sq);
 	float residual = dot(artifact, pole);
-	float base = max_c(pole_sq, 1e-6f * avg * avg);
+	float base = max_f(pole_sq, 1e-6f * avg * avg);
 	bool contaminated = residual > .40f * base &&
 			residual * residual > (2.f / SCAN) * variance * base;
 	// Batch 1/var, 1/avg and 1/len_pole into a single VDIV.
-	float var_d = max_c(var, 1e-10f);
-	float p_d = max_c(len_pole, 1e-8f);
+	float var_d = max_f(var, 1e-10f);
+	float p_d = max_f(len_pole, 1e-8f);
 	float vp = var_d * p_d;
 	float inv_vap = 1.f / (vp * avg);
 	float inv_avg = inv_vap * vp;
@@ -1351,8 +1393,8 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->angle_unit_valid = true;
 	hfi_vec_t d2 = mul(d, d);
 	float gap = dot(s->spatial, d2) * avg;
-	float gd = max_c(avg + gap, .25f * avg);
-	float gq = max_c(avg - gap, .25f * avg);
+	float gd = max_f(avg + gap, .25f * avg);
+	float gq = max_f(avg - gap, .25f * avg);
 	// Batch 1/(gd*gq) and 1/c->flux into a single VDIV.
 	float gdgq = gd * gq;
 	float inv_gdgq_f = 1.f / (gdgq * c->flux);
@@ -1367,8 +1409,8 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	float u = dot(pole, d);
 	float v = dot(third, mul(d2, d));
 	s->saliency = (gd - gq) * inv_gd;
-	s->cross = clip(2.f * (u - v) * c->current * inv_gdgq, -.3f, .3f);
-	s->saturation = clip((6.f * u + 2.f * v) * c->current * (inv_gd * inv_gd), -.8f, .8f);
+	s->cross = clip_fast(2.f * (u - v) * c->current * inv_gdgq, -.3f, .3f);
+	s->saturation = clip_fast((6.f * u + 2.f * v) * c->current * (inv_gd * inv_gd), -.8f, .8f);
 	bool settle = !HFI_PROBING(s) && (s->cal.mode == HFI_SLOTS || s->cal.mode == HFI_CURVATURE);
 	enter_carrier(s, c, settle ? HFI_SETTLING : HFI_TRACKING);
 }
@@ -1499,7 +1541,7 @@ HFI_ICODE_SINGLE static HFI_NOINLINE void adjust(hfi_sat_t *s, const hfi_setting
 // contrasts reject a constant slope. In-phase measures differential
 // response, quadrature measures relaxation and the alternating term
 // measures the asymmetry of positive and negative excursions.
-static HFI_NOINLINE void echo_axis(hfi_sat_t *s, hfi_vec_t v0) {
+HFI_ICODE_SINGLE static HFI_NOINLINE void echo_axis(hfi_sat_t *s, hfi_vec_t v0) {
 	hfi_carrier_t *t = &s->carrier;
 	t->fresh = false;
 	if (!s->pending.volts) {
@@ -1630,11 +1672,12 @@ HFI_INLINE float slot_error(hfi_sat_t *s, const hfi_settings_t *c, bool low, flo
 		hfi_vec_t z_raw, float dv_den, float y_sub, float gap) {
 	hfi_carrier_t *t = &s->carrier;
 	float delay = (low ? 1.5f : 3.f) * s->speed * c->dt;
-	bool inverted = s->cal.mode == HFI_AXIS_SIX && s->saliency < -.018f && s->cal.a > .024f;
-	float b1 = (inverted ? 1.65f : .95f) * s->cal.b;
-	float b2 = s->cal.mode == HFI_AXIS_SIX ? 0.f : 1.65f * fabsf(b1);
+	bool inverted = t->slot_inv;
+	float b1 = t->slot_b1;
+	float b2 = t->slot_b2;
 	hfi_vec_t z = unit6_near(s, s->angle - delay);
-	hfi_vec_t u = mul(z, small_rot((inverted ? .43f : .7f) * q));
+	float a_u = t->slot_uk * q;
+	hfi_vec_t u = mul(z, UTILS_LIKELY(fabsf(a_u) <= .55f) ? tiny_rot2(a_u) : small_rot(a_u));
 	float c2 = 2.f * u.x * u.x - 1.f;
 	float dy = gap - .25f * (6.f * b1 * u.x + 12.f * b2 * c2);
 	float d1 = max_f(volts.x, t->min_run);
@@ -1643,7 +1686,8 @@ HFI_INLINE float slot_error(hfi_sat_t *s, const hfi_settings_t *c, bool low, flo
 	bool use_long = low && !inverted;
 	hfi_vec_t v = {0};
 	if (use_long) {
-		v = mul(z, small_rot(.27f * q));
+		float a_v = .27f * q;
+		v = mul(z, UTILS_LIKELY(fabsf(a_v) <= .5f) ? tiny_rot2(a_v) : small_rot(a_v));
 		tr = .83f * (b1 * v.x + b2 * (2.f * v.x * v.x - 1.f));
 		d2 = max_f(.5f, 1.f + .24f * d);
 		if (t->ng > 12 && t->tref > 0.f) {
@@ -1668,7 +1712,8 @@ HFI_INLINE float slot_error(hfi_sat_t *s, const hfi_settings_t *c, bool low, flo
 		float x = clip_fast(q * t->armature, -1.2f, 1.2f);
 		ey = y + b1 * ((1.f - x * x) * z.y + 2.f * x * z.x);
 	} else {
-		hfi_vec_t u_shift = mul(u, small_rot(.23f * q));
+		float a_s = .23f * q;
+		hfi_vec_t u_shift = mul(u, UTILS_LIKELY(fabsf(a_s) <= .5f) ? tiny_rot2(a_s) : small_rot(a_s));
 		ey = y + b1 * u_shift.y + b2 * (2.f * u.y * u.x);
 	}
 	float g = z_raw.x * (inv_d * d3);
@@ -2238,12 +2283,25 @@ HFI_COLD static void sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c, hfi
 		visit(s, s->sample[1], h);
 		visit(s, s->sample[0], h + 1);
 	}
-	if (w->complete && HFI_PROBING(s) && !HFI_FOLLOW_AXIS(s)) {
-		// A stationary probe skips the motion fit. Combine its four
-		// blocks here to leave time for bridge shutdown at V7.
-		s->sweep.delta = 0.f;
-		if (!combine(s, c)) {
-			s->status = HFI_INCONCLUSIVE;
+	if (w->complete) {
+		if (HFI_PROBING(s) && !HFI_FOLLOW_AXIS(s)) {
+			// A stationary probe skips the motion fit. Combine its four
+			// blocks here to leave time for bridge shutdown at V7.
+			s->sweep.delta = 0.f;
+			if (!combine(s, c)) {
+				s->status = HFI_INCONCLUSIVE;
+			}
+			w->combined = true;
+		} else if (hfi_sat_low_side(c)) {
+			// On low-side dual-motor controllers V7 collides with the peer V0;
+			// run motion() + combine() on the quiet final scan V0 tick instead.
+			float avg = w->mean * (1.f / SCAN);
+			if (avg > .015f * c->current && finite_f(avg)) {
+				s->sweep.delta = motion(s, c);
+				if (combine(s, c)) {
+					w->combined = true;
+				}
+			}
 		}
 	}
 }
@@ -2358,25 +2416,6 @@ HFI_COLD static HFI_NOINLINE bool idle_trigger(hfi_sat_t *s, const hfi_settings_
 	s->speed *= 1.f - min_c(20.f * c->dt, 1.f);
 	s->rest--;
 	return true;
-}
-
-// In a long torque-free pause monitor the rotor with complete, flux-
-// balanced groups. A torque request resumes continuous injection at once.
-static HFI_NOINLINE bool idle_group(hfi_sat_t *s, const hfi_settings_t *c) {
-	if (axis_mode(s->cal.mode) || HFI_PROBING(s) || HFI_WIND(s) || s->status != HFI_TRACKING) {
-		return false;
-	}
-	// hfi_sat_valid enforces dt <= 0.01 s, so 80 * dt <= 0.8 <= 1.
-	s->pace += (80.f * c->dt) * (s->speed - s->pace);
-	if (UTILS_LIKELY(fabsf(s->target) > .002f * c->current || fabsf(s->pace) > 5.f || fabsf(s->speed) > 38.f)) {
-		s->idle = s->burst = s->rest = 0;
-		return false;
-	}
-	if ((uint16_t)s->idle < s->idle_ticks) {
-		s->idle++;
-		return false;
-	}
-	return idle_trigger(s, c);
 }
 
 HFI_COLD static void pulse_scan(
@@ -2588,11 +2627,16 @@ static HFI_NOINLINE void pulse_echo(hfi_sat_t *s, const hfi_settings_t *c, float
 		unsigned index = (unsigned)(t->index - 1) >> 2;
 		float x = (float)group - 1.5f;
 		float rb = (1.f - t->reduction) * x * ((float)M_PI * .25f);
-		hfi_vec_t tilt = rb == 0.f ? (hfi_vec_t){1.f, 0.f} : small_rot(rb);
+		// |rb| <= 1.5 * pi/4 = 1.178 < 1.2 always; inline 3-term Taylor directly.
+		hfi_vec_t tilt = rb == 0.f ? (hfi_vec_t){1.f, 0.f} : tiny_rot3(rb);
 		if ((HFI_PROBING(s) ? index : scramble(t) >> 16) & 1u) {
 			tilt = scale(tilt, -1.f);
 		}
-		p->axis = mul(angle_offset(s, 2.5f * c->dt * s->speed), tilt);
+		float da = (s->angle - s->angle_unit_ref) + 2.5f * c->dt * s->speed;
+		hfi_vec_t base_u = UTILS_LIKELY(s->angle_unit_valid && fabsf(da) <= .9f)
+				? mul(s->angle_unit, tiny_rot2(da))
+				: unit(s->angle + 2.5f * c->dt * s->speed);
+		p->axis = mul(base_u, tilt);
 		t->direction = tilt;
 		float cq = q * tilt.x;
 		float sq = q * fabsf(tilt.y);
@@ -2769,8 +2813,16 @@ HFI_ICODE void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, 
 	if (UTILS_LIKELY(axis_mode(s->cal.mode))) {
 		pulse_axis(s, c, room, up, down);
 	} else {
-		if (idle_group(s, c)) {
-			return;
+		if (UTILS_LIKELY(!HFI_PROBING(s) && !HFI_WIND(s) && s->status == HFI_TRACKING)) {
+			s->pace += (80.f * c->dt) * (s->speed - s->pace);
+			if (UTILS_LIKELY(fabsf(s->target) > .002f * c->current || fabsf(s->pace) > 5.f ||
+					fabsf(s->speed) > 38.f)) {
+				s->idle = s->burst = s->rest = 0;
+			} else if ((uint16_t)s->idle < s->idle_ticks) {
+				s->idle++;
+			} else if (idle_trigger(s, c)) {
+				return;
+			}
 		}
 		if (s->cal.mode == HFI_ECHO) {
 			pulse_echo(s, c, room, up);

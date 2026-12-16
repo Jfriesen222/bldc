@@ -144,7 +144,7 @@ typedef struct {
 	hfi_vec_t acc_neg;
 	float m_mag, m_low, m_high, neg_common;
 	int16_t sent, acc_sent;
-	bool primed, complete, rotating;
+	bool primed, complete, rotating, combined;
 } hfi_sweep_t;
 
 // A weak pole can take more than one sweep. Store sufficient statistics
@@ -178,8 +178,9 @@ typedef struct {
 #else
 			hfi_pair_t pairs[4];
 #endif
-			bool settling, fast;
-			float armature, tilt;
+			bool settling, fast, slot_inv;
+			float armature, tilt, slot_b1, slot_b2, slot_uk;
+			uint32_t ax6_win_mult;
 		};
 		struct {
 			hfi_vec_t edge, lag0, div[2], mix;

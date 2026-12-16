@@ -9,6 +9,11 @@
 #define FOC_ICODERAM
 #endif
 #define HFI_FOC_ICODE FOC_ICODERAM
+#ifdef HW_HAS_DUAL_MOTORS
+#define HFI_FOC_ICODE_SINGLE
+#else
+#define HFI_FOC_ICODE_SINGLE FOC_ICODERAM
+#endif
 
 #if defined(__GNUC__) && !defined(__clang__)
 #define HFI_FOC_COLD __attribute__((cold, optimize("Os")))
@@ -461,7 +466,8 @@ HFI_FOC_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32
 // back EMF from the q-axis voltage balance over the preceding PWM period.
 // Only feed the change in filtered speed into the tracker. A steady error
 // in R, Lq or the bridge drop must never integrate into a false angle.
-static __attribute__((noinline)) void accelerate(hfi_foc_t *h, const motor_all_state_t *m) {
+HFI_FOC_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
+		hfi_foc_t *h, const motor_all_state_t *m) {
 	const motor_state_t *st = &m->m_motor_state;
 	float v = st->mod_q * (st->v_bus * (2.f / 3.f));
 	if (UTILS_UNLIKELY(!h->emf_valid)) {

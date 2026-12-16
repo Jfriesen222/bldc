@@ -3415,6 +3415,28 @@ static __attribute__((noinline)) void control_legacy_hfi_phase(
 }
 #endif
 
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC) && !defined(HW_HAS_PHASE_SHUNTS)
+static __attribute__((noinline)) void shunt_pick_high_current(
+		float *curr0_p, float *curr1_p, float *curr2_p) {
+	float curr0 = *curr0_p, curr1 = *curr1_p, curr2 = *curr2_p;
+	const float i0_abs = fabsf(curr0);
+	const float i1_abs = fabsf(curr1);
+	const float i2_abs = fabsf(curr2);
+	if (i0_abs > i1_abs && i0_abs > i2_abs) {
+		*curr0_p = -(curr1 + curr2);
+	} else if (i1_abs > i0_abs && i1_abs > i2_abs) {
+		*curr1_p = -(curr0 + curr2);
+	} else if (i2_abs > i0_abs && i2_abs > i1_abs) {
+		*curr2_p = -(curr0 + curr1);
+	}
+}
+#endif
+
+// Cached reciprocal of lo_current_max in regular SRAM (0 B CCMRAM) to avoid a
+// 14-cycle VDIV on every V0 control_loop tick while remaining exact if mutated.
+static float m_lo_cur_max_cache[2];
+static float m_lo_cur_max_inv[2];
+
 FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		bool is_second_motor, bool is_v7) {
 	mc_configuration *conf_now = motor_now->m_conf;
@@ -3545,6 +3567,27 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	// Use the best current samples depending on the modulation state.
 #ifdef HW_HAS_3_SHUNTS
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC) && !defined(HW_HAS_PHASE_SHUNTS)
+	if (UTILS_LIKELY(conf_now->foc_current_sample_mode == FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO)) {
+		const uint32_t ccr1 = tim->CCR1;
+		const uint32_t ccr2 = tim->CCR2;
+		const uint32_t ccr3 = tim->CCR3;
+		const uint32_t ccr_max = motor_now->p_svm_top - SHUNT_PICK_THR;
+		if (UTILS_UNLIKELY(ccr1 > ccr_max || ccr2 > ccr_max || ccr3 > ccr_max)) {
+			full_clarke = false;
+			if (ccr1 > ccr2 && ccr1 > ccr3) {
+				curr0 = -(curr1 + curr2);
+			} else if (ccr2 > ccr1 && ccr2 > ccr3) {
+				curr1 = -(curr0 + curr2);
+			} else if (ccr3 > ccr1 && ccr3 > ccr2) {
+				curr2 = -(curr0 + curr1);
+			}
+		}
+	} else if (UTILS_UNLIKELY(conf_now->foc_current_sample_mode == FOC_CURRENT_SAMPLE_MODE_HIGH_CURRENT)) {
+		full_clarke = false;
+		shunt_pick_high_current(&curr0, &curr1, &curr2);
+	}
+#else
 	if (conf_now->foc_current_sample_mode == FOC_CURRENT_SAMPLE_MODE_HIGH_CURRENT) {
 		full_clarke = false;
 
@@ -3688,6 +3731,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #endif
 	}
 #endif
+#endif
 	
 	FOC_PROFILE_LINE_FINE();
 
@@ -3778,7 +3822,12 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				control_was_duty_reset(motor_now, state_now, conf_now);
 			}
 
-			motor_now->m_duty_i_term = state_now->iq / conf_now->lo_current_max;
+			const int mi = is_second_motor ? 1 : 0;
+			if (UTILS_UNLIKELY(conf_now->lo_current_max != m_lo_cur_max_cache[mi])) {
+				m_lo_cur_max_cache[mi] = conf_now->lo_current_max;
+				m_lo_cur_max_inv[mi] = 1.0f / conf_now->lo_current_max;
+			}
+			motor_now->m_duty_i_term = state_now->iq * m_lo_cur_max_inv[mi];
 			motor_now->duty_was_pi = false;
 		} else if (control_mode == CONTROL_MODE_DUTY &&
 				!(fabsf(motor_now->m_duty_cycle_set) < (duty_abs - 0.01))) {
@@ -3790,7 +3839,12 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			motor_now->m_br_vq_before = vq_now;
 			motor_now->m_was_control_duty = true;
 
-			motor_now->m_duty_i_term = state_now->iq / conf_now->lo_current_max;
+			const int mi = is_second_motor ? 1 : 0;
+			if (UTILS_UNLIKELY(conf_now->lo_current_max != m_lo_cur_max_cache[mi])) {
+				m_lo_cur_max_cache[mi] = conf_now->lo_current_max;
+				m_lo_cur_max_inv[mi] = 1.0f / conf_now->lo_current_max;
+			}
+			motor_now->m_duty_i_term = state_now->iq * m_lo_cur_max_inv[mi];
 			state_now->max_duty = motor_now->m_duty_cycle_set;
 			iq_set_tmp = motor_now->m_duty_cycle_set > 0.0 ?
 					conf_now->lo_current_max : -conf_now->lo_current_max;
@@ -4880,20 +4934,25 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	utils_truncate_number_abs((float*)&state_m->vd, max_v_mag * conf_now->foc_mag_vd_max);
 	utils_truncate_number_abs((float*)&state_m->vd_int, max_v_mag * conf_now->foc_mag_vd_max);
 
-	float max_vq = sqrtf(SQ(max_v_mag) - SQ(state_m->vd));
-	UTILS_NAN_ZERO(max_vq);
+	// Triangle inequality: sqrt(a^2 - b^2) >= a - |b| for 0 <= |b| <= a.
+	// Skip the 14-cycle VSQRT when neither vq nor vq_int can reach max_vq.
+	const float vq_safe = max_v_mag - fabsf(state_m->vd);
+	if (UTILS_UNLIKELY(fabsf(state_m->vq) > vq_safe || fabsf(state_m->vq_int) > vq_safe)) {
+		float max_vq = sqrtf(SQ(max_v_mag) - SQ(state_m->vd));
+		UTILS_NAN_ZERO(max_vq);
 
 #ifdef FOC_FLUX_OBSERVER
-	// With flux feedforward, back EMF can use almost the entire q
-	// voltage. Clamping the integrator to max_vq alone lets it wind up
-	// until the speed falls. Always allow a step out of saturation.
-	if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi &&
-			fabsf(state_m->vq) > max_vq && state_m->vq * Ierr_q > 0.0f) {
-		state_m->vq_int -= Ierr_q * ki * dt;
-	}
+		// With flux feedforward, back EMF can use almost the entire q
+		// voltage. Clamping the integrator to max_vq alone lets it wind up
+		// until the speed falls. Always allow a step out of saturation.
+		if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi &&
+				fabsf(state_m->vq) > max_vq && state_m->vq * Ierr_q > 0.0f) {
+			state_m->vq_int -= Ierr_q * ki * dt;
+		}
 #endif
-	utils_truncate_number_abs((float*)&state_m->vq, max_vq);
-	utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
+		utils_truncate_number_abs((float*)&state_m->vq, max_vq);
+		utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
+	}
 
 	FOC_PROFILE_LINE_FINE();
 
