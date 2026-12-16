@@ -23,7 +23,11 @@ typedef struct {
 	// At each trigger the observed half is the one written at the
 	// previous trigger of the SAME kind, due to timer preload.
 	float duty[2][3];
-	float inv_top, ceiling, crossover;
+	float inv_top, ceiling, ceiling_s3, crossover;
+	float inv_vbus, reserve_base, r_inv_pm, mod_mag;
+#ifdef FOC_FLUX_OBSERVER
+	float emf_k, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
+#endif
 	bool injecting, observer, locked, scanned, transfer;
 #ifdef FOC_FLUX_OBSERVER
 	bool emf_valid;

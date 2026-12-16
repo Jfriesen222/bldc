@@ -198,9 +198,48 @@ void mcpwm_foc_hfi_switch(bool run) {
 	}
 }
 
-FOC_ICODERAM void mcpwm_foc_hfi_pi(void) {
-	motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
-	control_current(m, m->p_dt);
+// Standstill calibration/lab PI kept separate from control_current so that
+// control_current has a single caller (control_loop) and inlines cleanly.
+__attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(void) {
+	motor_all_state_t *motor = (motor_all_state_t*)&m_motor_1;
+	motor_state_t *state_m = &motor->m_motor_state;
+	mc_configuration *conf_now = motor->m_conf;
+	float dt = motor->p_dt;
+	float s = state_m->phase_sin;
+	float c = state_m->phase_cos;
+
+	motor->m_cc_was_hfi = false;
+	float max_duty = fabsf(state_m->max_duty);
+	if (max_duty > conf_now->l_max_duty) {
+		max_duty = conf_now->l_max_duty;
+	}
+
+	state_m->id = c * state_m->i_alpha + s * state_m->i_beta;
+	state_m->iq = c * state_m->i_beta  - s * state_m->i_alpha;
+
+	float Ierr_d = state_m->id_target - state_m->id;
+	float Ierr_q = state_m->iq_target - state_m->iq;
+	float ki_dt = (conf_now->foc_temp_comp ? motor->m_current_ki_temp_comp : conf_now->foc_current_ki) * dt;
+	state_m->vd_int += Ierr_d * ki_dt;
+	state_m->vq_int += Ierr_q * ki_dt;
+	float kp = conf_now->foc_current_kp;
+	state_m->vd = state_m->vd_int + Ierr_d * kp;
+	state_m->vq = state_m->vq_int + Ierr_q * kp;
+
+	float max_v_mag = ONE_BY_SQRT3 * max_duty * state_m->v_bus * conf_now->foc_overmod_factor;
+	float max_vd = max_v_mag * conf_now->foc_mag_vd_max;
+	utils_truncate_number_abs((float*)&state_m->vd, max_vd);
+	utils_truncate_number_abs((float*)&state_m->vd_int, max_vd);
+	float max_vq = sqrtf(SQ(max_v_mag) - SQ(state_m->vd));
+	UTILS_NAN_ZERO(max_vq);
+	utils_truncate_number_abs((float*)&state_m->vq, max_vq);
+	utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
+
+	const float voltage_normalize = 1.5 / state_m->v_bus;
+	state_m->mod_d = state_m->vd * voltage_normalize;
+	state_m->mod_q = state_m->vq * voltage_normalize;
+	state_m->mod_alpha_raw = c * state_m->mod_d - s * state_m->mod_q;
+	state_m->mod_beta_raw  = c * state_m->mod_q + s * state_m->mod_d;
 }
 #endif
 
@@ -3008,49 +3047,42 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 	}
 }
 
+#ifdef HFI_SAT_FOC
+FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_v7_isr(motor_all_state_t *m) {
+	const mc_configuration *c = m->m_conf;
+	if (UTILS_UNLIKELY(m->m_state != MC_STATE_RUNNING || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
+			m->m_phase_override || m->m_control_mode >= CONTROL_MODE_HANDBRAKE)) {
+		hfi_foc_reset(&m_sat);
+		return;
+	}
+	if (UTILS_UNLIKELY(m_sat.observer)) {
+		if (!hfi_foc_reenter(&m_sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
+			mcpwm_foc_stop_pwm(false);
+		}
+		return;
+	}
+	uint32_t pwm[3];
+	if (UTILS_UNLIKELY(!hfi_foc_voltage(&m_sat, m, true, pwm))) {
+		mcpwm_foc_stop_pwm(false);
+		return;
+	}
+	TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
+	float current[3] = {
+		(GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1,
+		(GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2,
+		(GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3
+	};
+	if (UTILS_UNLIKELY(!hfi_foc_seven(&m_sat, m, current, GET_INPUT_VOLTAGE(), pwm))) {
+		mcpwm_foc_stop_pwm(false);
+	}
+}
+#endif
+
 FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	(void)p;
 	(void)flags;
 
 	bool is_v7 = !(TIM1->CR1 & TIM_CR1_DIR);
-#ifdef HFI_SAT_FOC
-	if (is_v7 && (m_sat.injecting || m_sat.observer)) {
-		motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
-		const mc_configuration *c = m->m_conf;
-		if (m->m_state != MC_STATE_RUNNING || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
-				m->m_phase_override || m->m_control_mode >= CONTROL_MODE_HANDBRAKE) {
-			hfi_foc_reset(&m_sat);
-			return;
-		}
-		if (m_sat.observer) {
-			if (!hfi_foc_reenter(&m_sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
-				mcpwm_foc_stop_pwm(false);
-			}
-			return;
-		}
-		uint32_t pwm[3];
-		if (!hfi_foc_voltage(&m_sat, m, true, pwm)) {
-			mcpwm_foc_stop_pwm(false);
-			return;
-		}
-		TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
-		float current[3] = {
-			(GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1,
-			(GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2,
-			(GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3
-		};
-		if (!hfi_foc_seven(&m_sat, m, current, GET_INPUT_VOLTAGE(), pwm)) {
-			mcpwm_foc_stop_pwm(false);
-		}
-		return;
-	}
-#endif
-#ifdef HFI_LAB
-	if (hfi_lab_active && is_v7) {
-		hfi_lab_adc(true, NULL);
-		return;
-	}
-#endif
 
 	FOC_PROFILE_BEGIN();
 
@@ -3078,6 +3110,18 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		control_loop(motor_now, is_second_motor, is_v7);
 		return;
 	}
+#ifdef HFI_SAT_FOC
+	if (is_v7 && (m_sat.injecting || m_sat.observer)) {
+		hfi_sat_v7_isr(motor_now);
+		return;
+	}
+#endif
+#ifdef HFI_LAB
+	if (UTILS_UNLIKELY(hfi_lab_active && is_v7)) {
+		hfi_lab_adc(true, NULL);
+		return;
+	}
+#endif
 #endif
 
 	mc_configuration *conf_other = motor_other->m_conf;
@@ -3296,7 +3340,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #define SHUNT_PICK_THR 900
 
 #ifdef HFI_LAB
-	if (hfi_lab_active) {
+	if (UTILS_UNLIKELY(hfi_lab_active)) {
 		const float currents[] = {curr0, curr1, curr2};
 		ADC_curr_norm_value[0] = curr0;
 		ADC_curr_norm_value[1] = curr1;
@@ -3308,7 +3352,12 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	}
 #endif
 #ifdef HFI_SAT_FOC
-	const float hfi_abc[] = {curr0, curr1, curr2};
+	float hfi_abc[3];
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+		hfi_abc[0] = curr0;
+		hfi_abc[1] = curr1;
+		hfi_abc[2] = curr2;
+	}
 #endif
 
 #ifdef HW_HAS_3_SHUNTS
@@ -3506,6 +3555,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			state_now->i_alpha = ia;
 			state_now->i_beta = ONE_BY_SQRT3 * ia + TWO_BY_SQRT3 * ib;
 		}
+#ifdef HFI_SAT_FOC
+		const float raw_i_alpha = state_now->i_alpha;
+		const float raw_i_beta = state_now->i_beta;
+#endif
 
 #ifdef HW_HAS_PHASE_SHUNTS
 		// The HFI can sample in V7 too, see hfi_inject
@@ -3771,9 +3824,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		// Give the overcurrent check the instantaneous sample, even when
 		// the PI uses the carrier-rejected current.
 		if (m_sat.injecting) {
-			float a = (2.f * curr0 - curr1 - curr2) * (1.f / 3.f);
-			float b = (curr1 - curr2) * ONE_BY_SQRT3;
-			state_now->i_abs = NORM2_f(a, b);
+			state_now->i_abs = NORM2_f(raw_i_alpha, raw_i_beta);
 		}
 #endif
 		FOC_PROFILE_LINE_FINE();
@@ -3783,8 +3834,14 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	}
 
 	// Calculate duty cycle
+#ifdef HFI_SAT_FOC
+	const float duty_mag = (running && m_sat.injecting) ? m_sat.mod_mag :
+			NORM2_f(state_now->mod_d, state_now->mod_q);
+#else
+	const float duty_mag = NORM2_f(state_now->mod_d, state_now->mod_q);
+#endif
 	state_now->duty_now = SIGN(state_now->vq) *
-			NORM2_f(state_now->mod_d, state_now->mod_q) *
+			duty_mag *
 			motor_now->p_duty_norm; // p_duty_norm = TWO_BY_SQRT3 / conf_now->foc_overmod_factor;
 
 	float phase_for_speed_est = 0.0;
@@ -4688,7 +4745,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	//    voltage_normalize = 1/(2/3*V_bus)
 	// This includes overmodulation and therefore cannot be made in any direction.
 	// Note that this scaling is different from max_v_mag, which is without over modulation.
+#ifdef HFI_SAT_FOC
+	const float voltage_normalize = m_sat.injecting ? (1.5f * m_sat.inv_vbus) : (1.5f / state_m->v_bus);
+#else
 	const float voltage_normalize = 1.5 / state_m->v_bus;
+#endif
 	state_m->mod_d = state_m->vd * voltage_normalize;
 	state_m->mod_q = state_m->vq * voltage_normalize;
 	UTILS_NAN_ZERO(state_m->mod_q_filter);
@@ -4702,7 +4763,13 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	// TODO: Also calculate motor power based on v_alpha, v_beta, i_alpha and i_beta. This is much more accurate
 	// with phase filters than using the modulation and bus current.
 #endif
+#ifdef HFI_SAT_FOC
+	if (!m_sat.injecting) {
+		state_m->i_abs = NORM2_f(state_m->id, state_m->iq);
+	}
+#else
 	state_m->i_abs = NORM2_f(state_m->id, state_m->iq);
+#endif
 	state_m->i_abs_filter = NORM2_f(state_m->id_filter, state_m->iq_filter);
 
 	// Inverse Park transform: transforms the (normalized) voltages from the rotor reference frame to the stator frame
@@ -4718,7 +4785,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 #ifdef HFI_LAB
 	// The lab driver adds the carrier and checks the compare deadline.
-	if (hfi_lab_active) {
+	if (UTILS_UNLIKELY(hfi_lab_active)) {
 		return;
 	}
 #endif
