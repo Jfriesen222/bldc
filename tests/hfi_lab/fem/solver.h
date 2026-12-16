@@ -14,12 +14,22 @@ struct Steel {
 	static constexpr int count = 12000;
 	double h[count + 1], energy[count + 1];
 	static constexpr double step = .0002;
-	Steel() {
+	Steel(bool yoke = false) {
 		double b[] = {0, .3, .8, 1.12, 1.32, 1.46, 1.54, 1.61875, 1.74, 1.87, 1.99, 2.045964, 2.08, 2.6};
 		double y[] = {0,        39.78875, 79.5775, 159.155, 318.31,   795.775, 1591.55,
 		              3376.667, 7957.75,  15915.5, 31831.,  55102.04, 79577.5, 79577.5 + .52 / mu0};
+		if (yoke) {
+			// Solid 1018 steel rotor bell. The stator still uses M-19.
+			double field[] = {0, .2503, .925, 1.25, 1.39, 1.525, 1.71, 1.87, 1.955, 2.02, 2.11, 2.225, 2.43, 2.6};
+			double h0[] = {0, 238.7325, 795.775, 1591.55, 2387.325, 3978.875, 7957.75, 15915.5,
+				23873.25, 39788.75, 79577.5, 159155, 318310, 318310 + .17 / mu0};
+			copy(field, field + 14, b);
+			copy(h0, h0 + 14, y);
+		}
 		double slope[14], s[13];
-		for (int i = 0; i < 14; i++) b[i] = b[i] * cfg.fill + (1 - cfg.fill) * mu0 * y[i];
+		if (!yoke) {
+			for (int i = 0; i < 14; i++) b[i] = b[i] * cfg.fill + (1 - cfg.fill) * mu0 * y[i];
+		}
 		for (int i = 0; i < 13; i++) s[i] = (y[i + 1] - y[i]) / (b[i + 1] - b[i]);
 		slope[0] = s[0];
 		slope[13] = s[12];
@@ -44,7 +54,7 @@ struct Steel {
 		return energy[i] + db * (h[i] + .5 * k * db);
 	}
 };
-const Steel steel;
+const Steel steel, yoke(true);
 
 // Symmetric lower triangle in compressed column storage. Every element
 // reuses its index list and the symbolic ordering across Newton iterations.
@@ -205,8 +215,10 @@ struct FEM {
 	Mesh mesh;
 	int n;
 	Matrix K;
-	Vector rhsD, rhsQ, source, a, res;
-	FEM(int k) : mesh(k), n(mesh.nodes), K(n), rhsD(n + 1), rhsQ(n + 1), source(n + 1), a(n + 1), res(n + 1) {
+	Vector rhsZ, rhsD, rhsQ, source, a, res;
+	FEM(int k, double (*common)(int) = nullptr) : mesh(k), n(mesh.nodes), K(n), rhsD(n + 1),
+			rhsQ(n + 1), source(n + 1), a(n + 1), res(n + 1) {
+		if (common) rhsZ.resize(n + 1);
 		vector<vector<int>> cols(n);
 		auto &els = mesh.elems;
 		for (auto &e : els) {
@@ -216,8 +228,10 @@ struct FEM {
 				for (int v : e.nd)
 					if (u <= v && v < n) cols[u].push_back(v);
 			if (e.source) {
-				Vec w = winding(e.source - 1, mesh.angle) * (e.area / (3 * mesh.area[e.source]));
+				double weight = e.area / (3 * mesh.area[e.source]);
+				Vec w = winding(e.source - 1, mesh.angle) * weight;
 				for (int i = 0; i < 3; i++) {
+					if (common) rhsZ[e.nd[i]] += common(e.source - 1) * weight * e.sign[i];
 					rhsD[e.nd[i]] += w.x * e.sign[i];
 					rhsQ[e.nd[i]] += w.y * e.sign[i];
 				}
@@ -229,6 +243,7 @@ struct FEM {
 			for (int i = 0; i < 3; i++)
 				for (int j = 0; j <= i; j++) e.ij[k++] = K.index(e.nd[i], e.nd[j]);
 		}
+		if (common) rhsZ[n] = 0;
 		rhsD[n] = rhsQ[n] = 0;
 	}
 	double assemble(const Vector &x, bool jac) {
@@ -240,7 +255,7 @@ struct FEM {
 		for (auto &e : mesh.elems) {
 			Vec b = e.g[0] * x[e.nd[0]] + e.g[1] * x[e.nd[1]] + e.g[2] * x[e.nd[2]] - e.rem;
 			double nu = e.nu, dn = 0, b2 = b.dot(b);
-			cost += e.area * (nu ? .5 * nu * b2 : steel.law(b2, nu, dn));
+			cost += e.area * (nu > 0 ? .5 * nu * b2 : (nu < 0 ? yoke : steel).law(b2, nu, dn));
 			if (jac) {
 				double gb[3];
 				int k = 0;
@@ -267,8 +282,12 @@ struct FEM {
 			}
 		return (topology.innerRotor ? sectors : -sectors) * cfg.length * stress / (cfg.gap * mm * mu0);
 	}
-	Result solve(double d, double q) {
+	Result solve(double d, double q, double iz = 0.) {
 		for (int i = 0; i < n; i++) source[i] = d * rhsD[i] + q * rhsQ[i];
+		if (iz != 0.) {
+			assert(!rhsZ.empty());
+			for (int i = 0; i < n; i++) source[i] += iz * rhsZ[i];
+		}
 		Vector p(n + 1), y(n + 1);
 		double cost = 0, work = 0;
 		int it = 0;
@@ -351,7 +370,7 @@ struct FEM {
 		}
 	}
 };
-static void report(double angle, Result r) {
+[[maybe_unused]] static void report(double angle, Result r) {
 	printf("%.9f,%.9f,%.9f,%.12g,%.12g,%.12g,%.12g,%.12g,%.16g,%.5g,%.5g,%d\n", angle * 180 / Pi, r.d, r.q,
 	       r.psi_d, r.psi_q, r.ld, r.lq, r.ldq, r.energy, r.recip, r.rel, r.steps);
 	fflush(stdout);

@@ -88,12 +88,13 @@ double delta_energy(state_t s, field_t *f, double *dtheta) {
 		return a.value;
 	}
 	function_t b = series(1, x, y, c, t);
-	if (b.value < 3.e-6 || hypot(x, y) > 1.21) {
+	// See fem/skate.cpp for the independent three-current boundary sweep.
+	if (b.value < 3.e-6 || hypot(x, y) > 1.30) {
 		f->invalid = true;
 		return a.value;
 	}
 	double i = (s.z - a.value) / b.value;
-	if (fabs(i) > 30.) {
+	if (fabs(i) > 40.) {
 		f->invalid = true;
 	}
 	f->iz = i;

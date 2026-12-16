@@ -55,6 +55,18 @@ These are synthetic examples of the 63 mm class. The outer and active dimensions
 
 The normalization is five turns per tooth in delta, or \(5/\sqrt 3\) effective wye turns at balanced terminals. Each design uses 48 V and a 67 A phase-peak limit, 0.4 µH lumped leakage and seven pole pairs. The delta is a separate dynamical connection. Its third flux state has zero applied voltage, its own resistance drop and coupling to the two balanced axes. A branch current circulating around all three windings is invisible in line currents but can still change saturation, torque and loss. The delta winding transformation specifies the normalization and the 30° frame shift. For background see [Rasilo et al.](https://homepages.tuni.fi/paavo.rasilo/pubs/Rasilo2014c.pdf).
 
+#### Closed-delta boundary check
+
+[The field solver](fem/skate.cpp) drives all three winding modes independently. The simulator receives only the three computed fluxes and electrical angle. It must recover the three currents and torque. The [225 static solutions](data/delta-field.csv) span drive, braking and field weakening through 106 A on q and ±38 A in the circulating coordinate. They use M-19 laminations, a solid 1018 bell and the same nominal geometry as the skate model. This checks the reduction and its normalization. It cannot establish a real rotor's steel grade, leakage or response at PWM frequency.
+
+The reduced model stops outside a balanced flux radius of 1.30 × 0.90 mWb around the PM flux, or above 40 A in the circulating coordinate (16.3 A per branch). Nine reference cases cross the first limit and three more cross the second. Of the 213 accepted points, 196 would have exceeded the previous bounds. Their RMS errors are 1.27 A for the dq vector, 0.82 A for the circulating coordinate and 0.047 Nm for torque. Worst errors across all 213 are 3.29 A, 2.16 A and 0.152 Nm respectively. The energy fit is unchanged. The sweep deliberately concentrates on the boundary.
+
+`make -C tests/hfi_lab field` checks the stored solutions and the switched field trace. To regenerate and test the static reference on macOS with Accelerate, run
+
+```sh
+make -C tests/hfi_lab delta-check DELTA_FIELD=../../build/hfi_lab/native/delta-field.csv
+```
+
 ## Nonlinear field calculation
 
 The magnetostatic model uses first-order triangles in the full cross section with axial magnetic vector potential, permanent-magnet coercivity, stranded winding source functions and a Newton solve with a differential material Jacobian. The stator uses the FEMM M-19 curve at 95% stacking factor and the back iron uses the FEMM 1018 curve. The winding flux operator is the transpose of the current source operator with the same length and Clarke normalization. Rotor angle is varied by rebuilding the mesh. Torque is also measured in the air gap.

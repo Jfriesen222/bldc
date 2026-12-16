@@ -97,6 +97,7 @@ clean:
 	rm -f $(OBJECTS) $(OBJECTS:.o=.d) $(BUILD)/lab $(BUILD)/production.inc $(BUILD)/lab_low
 	rm -f $(BUILD)/low/*.o $(BUILD)/low/*.d $(BUILD)/low/lab $(BUILD)/low/production.inc
 	rm -f $(BUILD)/acfit $(BUILD)/noise $(BUILD)/motionfit
+	rm -f $(BUILD)/skate-field $(BUILD)/delta-field.csv $(BUILD)/delta.in $(BUILD)/delta.out
 	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/paired_conf
 	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal $(BUILD)/geared
 	rm -f $(addprefix $(BUILD)/,adapter.d normal.d geared.d stock_conf.d paired_conf.d)
@@ -152,7 +153,22 @@ margin-phase margin-low: both $(BUILD)/margin.plan
 	$(AWK) -F, 'NR>1 {n++; ok+=$$32; refused+=$$9!=0; outside+=$$29!=0} \
 		END {print "$@", ok "/" n, "passed,", refused, "blocked by calibration,", outside, "outside map"}' $(BUILD)/$@.csv
 
-field: low
+# Optional field reference regeneration on macOS. The replay itself is portable.
+$(BUILD)/skate-field: fem/skate.cpp fem/base.h fem/solver.h | $(BUILD)
+	$(CXX) $(FE_FLAGS) $< -framework Accelerate -o $@
+
+$(BUILD)/delta-field.csv: $(BUILD)/skate-field
+	VECLIB_MAXIMUM_THREADS=1 $< >$@.tmp
+	mv $@.tmp $@
+
+DELTA_FIELD ?= data/delta-field.csv
+.PHONY: delta-check
+delta-check: low $(DELTA_FIELD)
+	$(AWK) -F, 'NR>1 {printf "%.12g %s %s %s\n",$$1*atan2(0,-1)/180,$$5,$$6,$$7}' $(DELTA_FIELD) >$(BUILD)/delta.in
+	env -i PATH="$$PATH" $(BUILD)/lab_low delta <$(BUILD)/delta.in >$(BUILD)/delta.out
+	$(AWK) -f fem/delta.awk $(DELTA_FIELD) $(BUILD)/delta.out
+
+field: low delta-check
 	gzip -dc data/field.csv.gz >$(BUILD)/field.csv
 	( echo 'skate new hold ideal 136010002 37.125 0.6 0 1 0.3 1.3333333333333333 0 0 0.041008234 0.0089925015 8.0207778e-6 9.0265906e-6 0 0 0 0 136010000 0 16'; \
 		$(AWK) -F, 'NR>1 {print $$13,$$14,$$15}' $(BUILD)/field.csv ) >$(BUILD)/shadow.in
