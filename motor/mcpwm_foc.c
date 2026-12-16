@@ -5391,7 +5391,7 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 					utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples));
 			break;
 		case FOC_SENSOR_MODE_SENSORLESS:
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 		case FOC_SENSOR_MODE_HFI_SAT:
 #endif
 			state_now->phase = motor_now->m_phase_now_observer;

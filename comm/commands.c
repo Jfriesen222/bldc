@@ -57,6 +57,8 @@
 #include "comm_usb.h"
 #ifdef HFI_LAB
 #include "hfi_lab.h"
+#endif
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 _Static_assert(HFI_MCCONF_LEN + 3 <= PACKET_MAX_PL_LEN, "Motor configuration must fit a forwarded packet");
 #endif
 
@@ -552,7 +554,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 	case COMM_SET_MCCONF: {
 #ifndef	HW_MCCONF_READ_ONLY
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 		if (len != HFI_MCCONF_LEN) {
 			break;
 		}

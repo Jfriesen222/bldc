@@ -216,6 +216,32 @@ void utils_fast_sincos(float angle, float *sin, float *cos) {
 	*cos = utils_fast_sin_parabola(angle);
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#define UTILS_COLD __attribute__((optimize("Os")))
+#else
+#define UTILS_COLD
+#endif
+
+UTILS_COLD void utils_fast_sincos_call(float angle, float *sin, float *cos) {
+	utils_fast_sincos_better(angle, sin, cos);
+}
+
+UTILS_COLD float utils_fast_atan2_call(float y, float x) {
+	return utils_fast_atan2(y, x);
+}
+
+UTILS_COLD void utils_norm_angle_rad_call(float *angle) {
+	utils_norm_angle_rad(angle);
+}
+
+UTILS_COLD float utils_angle_difference_rad_call(float angle1, float angle2) {
+	return utils_angle_difference_rad(angle1, angle2);
+}
+
+UTILS_COLD bool utils_saturate_vector_2d_call(float *x, float *y, float max) {
+	return utils_saturate_vector_2d(x, y, max);
+}
+
 /**
  * Create string representation of the binary content of a byte
  *

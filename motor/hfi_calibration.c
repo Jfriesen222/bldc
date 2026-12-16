@@ -17,8 +17,37 @@ static float square(float x) {
 	return x * x;
 }
 
-static float magnitude(hfi_vec_t x) {
+static __attribute__((noinline)) float min_f(float a, float b) {
+	return a < b ? a : b;
+}
+
+static __attribute__((noinline)) float max_f(float a, float b) {
+	return a > b ? a : b;
+}
+
+static __attribute__((noinline)) int ceil_i(float x) {
+	int n = (int)x;
+	return x > (float)n ? n + 1 : n;
+}
+
+static __attribute__((noinline)) float magnitude(hfi_vec_t x) {
 	return sqrtf(square(x.x) + square(x.y));
+}
+
+// The multi-turn q excitation can reach thousands of radians. Reduce
+// it in constant time before using the same trig as the FOC loop.
+static __attribute__((noinline)) hfi_vec_t wave(float a) {
+	a -= (int)(a * (1.f / (2.f * (float)M_PI))) * (2.f * (float)M_PI);
+	hfi_vec_t v;
+	utils_fast_sincos_call(a, &v.y, &v.x);
+	return v;
+}
+
+static __attribute__((noinline)) void reset_carrier(hfi_sat_t *s, hfi_response_t mode) {
+	s->cal.mode = mode;
+	s->stage = 0;
+	s->pending.volts = 0.f;
+	s->carrier = (hfi_carrier_t){0};
 }
 
 static void observe(fit_t *f, const float *x, int n, hfi_vec_t y, float weight) {
@@ -76,8 +105,8 @@ static bool play(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
 	}
 }
 
-static float smooth(float t) {
-	t = fminf(fmaxf(t, 0), 1);
+static __attribute__((noinline)) float smooth(float t) {
+	t = min_f(max_f(t, 0.f), 1.f);
 	return t * t * (3.f - 2.f * t);
 }
 
@@ -116,7 +145,7 @@ static hfi_cal_result_t scan(hfi_fixture_t *d, scan_t plan) {
 		s->angle = plan.from;
 		plan.prefix = 3 * plan.width + 2 * plan.settle;
 	} else if (plan.rise) {
-		plan.prefix = (int)ceilf((plan.end + .10f + .004f) / d->cfg->dt);
+		plan.prefix = ceil_i((plan.end + .10f + .004f) / d->cfg->dt);
 	}
 	if (!play(d, scan_step, &plan)) {
 		return HFI_CAL_ABORTED;
@@ -132,21 +161,21 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 	float dt = d->cfg->dt;
 	// Start with a short impulse. On a light rotor a long impulse can
 	// rotate the saliency line past a quadrant and alias the sign.
-	float dwell = .5f * fminf(.020f, 100.f * dt);
+	float dwell = .5f * min_f(.020f, 100.f * dt);
 	float level = .15f * d->cfg->current;
 	for (int trial = 0; trial < 4; trial++) {
 		float swing = 0, drift = 0;
-		int width = (int)ceilf(dwell / dt);
+		int width = ceil_i(dwell / dt);
 		for (int side = 0; side < 2; side++) {
 			float start = s->angle;
 			float sign = side ? -1.f : 1.f;
-			scan_t p = {.width = width, .settle = (int)ceilf(.012f / dt),
+			scan_t p = {.width = width, .settle = ceil_i(.012f / dt),
 					.from = start, .amplitude = level * sign};
 			hfi_cal_result_t code = scan(d, p);
 			if (code != HFI_CAL_OK) {
 				return code;
 			}
-			float angle = utils_angle_difference_rad(s->angle, start) * sign;
+			float angle = utils_angle_difference_rad_call(s->angle, start) * sign;
 			if (fabsf(angle) > 1.25f) {
 				return HFI_CAL_MOTION;
 			}
@@ -158,7 +187,7 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 		}
 		// Cogging can pull the rotor the same way after both impulses.
 		// The smaller signed excursion must also clear the noise floor.
-		if (fabsf(swing) > fmaxf(.048f, fabsf(drift) + .015f)) {
+		if (fabsf(swing) > max_f(.048f, fabsf(drift) + .015f)) {
 			result->invert = swing < 0;
 			return HFI_CAL_OK;
 		}
@@ -187,12 +216,12 @@ static hfi_drive_t tilt_step(hfi_fixture_t *d, void *pattern, int k) {
 		float q = t->operating.y;
 		if (t->fresh && i % period >= .58f * period && magnitude(t->rho) > .06f &&
 				fabsf(q - p->target / d->cfg->current) < .175f) {
-			float angle = .5f * utils_fast_atan2(t->rho.y, t->rho.x);
+			float angle = .5f * utils_fast_atan2_call(t->rho.y, t->rho.x);
 			float x[] = {1.f, i / (3.f * period) - 1.f, q, q * q * q / (1.f + 2.f * q * q), p->travel};
 			float weight = 1.f / (1.f + square(t->operating.x / .06f));
 			observe(&p->fit, x, 5, (hfi_vec_t){angle, 0}, weight);
-			p->fit.qmin = fminf(q, p->fit.qmin);
-			p->fit.qmax = fmaxf(q, p->fit.qmax);
+			p->fit.qmin = min_f(q, p->fit.qmin);
+			p->fit.qmax = max_f(q, p->fit.qmax);
 		}
 	}
 	if (k >= 6 * period || s->status != HFI_TRACKING) {
@@ -214,25 +243,26 @@ static hfi_cal_result_t measure_tilt(hfi_fixture_t *d, hfi_cal_t *result) {
 	hfi_sat_t *s = d->state;
 	if (result->invert) {
 		s->angle += (float)M_PI;
-		utils_norm_angle_rad(&s->angle);
+		utils_norm_angle_rad_call(&s->angle);
 	}
 	s->cal.mode = HFI_ROTATING;
 	float width = c->lq * c->current / (.48f * d->bus) + 6.f * c->dt;
-	int period = 7 * (int)fmaxf(3.f, ceilf(width / (7.f * c->dt)));
+	int period = 7 * (int)max_f(3.f, (float)ceil_i(width / (7.f * c->dt)));
 	fit_t combined = {0};
 	int terms = 5;
 	int n = terms - 2;
 	for (int group = 0; group < 6; group++) {
 		float amp = .68f * c->current * level[group] * (group % 2 ? -1.f : 1.f);
-		tilt_t p = {.period = period, .amplitude = amp, .axis = {-sinf(s->angle), cosf(s->angle)}};
+		hfi_vec_t wv = wave(s->angle);
+		tilt_t p = {.period = period, .amplitude = amp, .axis = {-wv.y, wv.x}};
 		if (!play(d, tilt_step, &p)) {
 			return HFI_CAL_ABORTED;
 		}
 		if (s->status != HFI_TRACKING) {
 			return HFI_CAL_WEAK;
 		}
-		combined.qmin = fminf(combined.qmin, p.fit.qmin);
-		combined.qmax = fmaxf(combined.qmax, p.fit.qmax);
+		combined.qmin = min_f(combined.qmin, p.fit.qmin);
+		combined.qmax = max_f(combined.qmax, p.fit.qmax);
 		if (!eliminate(&p.fit, terms, 2)) {
 			return HFI_CAL_FIT;
 		}
@@ -259,7 +289,7 @@ static hfi_cal_result_t measure_tilt(hfi_fixture_t *d, hfi_cal_t *result) {
 // followed the commanded step exactly.
 static hfi_cal_result_t reposition(hfi_fixture_t *d, float from, float to, bool slow, float level) {
 	const hfi_settings_t *c = d->cfg;
-	float amp = fminf(level * c->current, .31f * c->flux / fmaxf(fabsf(c->lq - c->ld), 1e-8f));
+	float amp = min_f(level * c->current, .31f * c->flux / max_f(fabsf(c->lq - c->ld), 1e-8f));
 	float rise = slow ? .52f : .25f;
 	float end = rise + (slow ? .75f : .42f);
 	return scan(d, (scan_t){.from = from, .to = to, .amplitude = amp, .rise = rise, .end = end});
@@ -280,7 +310,7 @@ static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal, bool retry
 		if (code != HFI_CAL_OK) {
 			return code;
 		}
-		float vote = cosf(s->angle - target);
+		float vote = wave(s->angle - target).x;
 		if (i && (fabsf(vote) < .5f || vote * direction < 0)) {
 			// A lightly damped rotor can swing well past the second
 			// target after the field is released. Make one shorter move
@@ -292,15 +322,15 @@ static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal, bool retry
 			if (code != HFI_CAL_OK) {
 				return code;
 			}
-			vote = cosf(s->angle - target);
+			vote = wave(s->angle - target).x;
 		}
 		if (fabsf(vote) < .5f || vote * direction < 0) {
 			return HFI_CAL_MOTION;
 		}
 		// The two targets are only 39 degrees from the initial estimate.
 		// An immobile rotor would pass both 60-degree polarity gates.
-		float delta = utils_angle_difference_rad(s->angle, origin);
-		float requested = utils_angle_difference_rad(target, origin);
+		float delta = utils_angle_difference_rad_call(s->angle, origin);
+		float requested = utils_angle_difference_rad_call(target, origin);
 		moved |= vote < 0.f ? fabsf(delta) > 1.f : delta * requested > .14f * fabsf(requested);
 		cross += s->cross;
 		direction = vote;
@@ -336,10 +366,7 @@ static hfi_drive_t center_step(hfi_fixture_t *d, void *pattern, int k) {
 
 static hfi_cal_result_t measure_center(hfi_fixture_t *d, float *a, float *b) {
 	hfi_sat_t *s = d->state;
-	s->cal.mode = HFI_CURVATURE;
-	s->stage = 0;
-	s->pending.volts = 0.f;
-	s->carrier = (hfi_carrier_t){0};
+	reset_carrier(s, HFI_CURVATURE);
 	fit_t f = {0};
 	if (!play(d, center_step, &f)) {
 		return HFI_CAL_ABORTED;
@@ -375,10 +402,8 @@ static hfi_drive_t response_step(hfi_fixture_t *d, void *pattern, int k) {
 
 static hfi_cal_result_t response(hfi_fixture_t *d, relaxation_t *r) {
 	hfi_sat_t *s = d->state;
-	s->cal.mode = HFI_ECHO;
-	s->pending.volts = s->speed = 0;
-	s->stage = 0;
-	s->carrier = (hfi_carrier_t){0};
+	s->speed = 0.f;
+	reset_carrier(s, HFI_ECHO);
 	if (!play(d, response_step, r)) {
 		return HFI_CAL_ABORTED;
 	}
@@ -390,7 +415,7 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias);
 // A provisional axis must show a consistent slot harmonic while turning.
 // A poor fit here must not silently fall back to an uncompensated axis.
 static hfi_cal_result_t confirm_axis(hfi_fixture_t *d, hfi_cal_t *result, float chi, float bias) {
-	result->a = fmaxf(0.f, chi);
+	result->a = max_f(0.f, chi);
 	hfi_cal_result_t code = wind(d, result, bias);
 	if (code != HFI_CAL_OK) {
 		return code;
@@ -418,20 +443,23 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 		}
 		last = target;
 		float angle = s->pole;
-		travel += utils_angle_difference_rad(angle, pole);
+		travel += utils_angle_difference_rad_call(angle, pole);
 		pole = angle;
 		float x = s->spatial.x, y = s->spatial.y;
-		forward += x * cosf(2.f * angle) + y * sinf(2.f * angle);
-		backward += x * cosf(4.f * angle) - y * sinf(4.f * angle);
-		overlap += cosf(6.f * angle);
+		hfi_vec_t w2 = wave(2.f * angle);
+		float c4 = w2.x * w2.x - w2.y * w2.y;
+		float s4 = 2.f * w2.x * w2.y;
+		forward += x * w2.x + y * w2.y;
+		backward += x * c4 - y * s4;
+		overlap += c4 * w2.x - s4 * w2.y;
 		power += x * x + y * y;
-		float vote = cosf(angle - target);
+		float vote = wave(angle - target).x;
 		aligned += vote;
 		cross += s->cross;
 		cubic += s->saturation - 3.f * s->cross;
 		if (vote < 0) {
 			s->angle += (float)M_PI;
-			utils_norm_angle_rad(&s->angle);
+			utils_norm_angle_rad_call(&s->angle);
 		}
 		code = response(d, &h);
 		if (code != HFI_CAL_OK) {
@@ -510,14 +538,13 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 		result->a = (2.f * a_sum + b_sum) / (3.f * fits);
 		// Hddd - 3 Hdqq is the odd third spatial harmonic. Its sign
 		// distinguishes a steepening response from a soft shoulder.
-		float bend = (result->invert ? -cubic : cubic) * (5.f / PASSES);
-		utils_truncate_number(&bend, -.15f, .17f);
+		float bend = min_f(max_f((result->invert ? -cubic : cubic) * (5.f / PASSES), -.15f), .17f);
 		result->a *= 1.f + bend;
 		if (hfi_sat_long_deadtime(d->cfg)) {
 			// The two terms in the q-slope residual are a*q^2 and
 			// 3*chi*q*angle. Limit this extrapolation to one radian
 			// at full current when blanking can inflate the fit.
-			result->a = fminf(result->a, 3.f * chi);
+			result->a = min_f(result->a, 3.f * chi);
 		}
 		result->b = chi;
 		result->mode = HFI_CURVATURE;
@@ -541,15 +568,6 @@ typedef struct {
 	float si, co, s2, c2, angle, next, speed, q, bias;
 	int n, ramp;
 } wind_t;
-
-// The multi-turn q excitation can reach thousands of radians. Reduce
-// it in constant time before using the same trig as the FOC loop.
-static hfi_vec_t wave(float a) {
-	a -= (int)(a * (1.f / (2.f * (float)M_PI))) * (2.f * (float)M_PI);
-	hfi_vec_t v;
-	utils_fast_sincos_better(a, &v.y, &v.x);
-	return v;
-}
 
 static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	wind_t *w = pattern;
@@ -582,7 +600,7 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	s->angle = w->angle = w->next;
 	s->speed = speed * scale;
 	w->next += c->dt * speed * scale;
-	utils_norm_angle_rad(&w->next);
+	utils_norm_angle_rad_call(&w->next);
 	return (hfi_drive_t){HFI_WIND, s->angle, id * c->current, w->q * c->current};
 }
 
@@ -598,7 +616,7 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	// under gearbox drag. Increase the synchronizing torque for the
 	// sweep while keeping peak vector current below the tilt test.
 	float speed = 100.f;
-	int n = (int)roundf(4.f * (float)M_PI / (speed * c->dt));
+	int n = (int)(4.f * (float)M_PI / (speed * c->dt) + .5f);
 	speed = 4.f * (float)M_PI / (n * c->dt);
 	hfi_sat_init(s, (hfi_cal_t){0});
 	s->status = HFI_TRACKING;
@@ -606,7 +624,7 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	if (c->ld > .965f * c->lq && r->a > -.005f && r->a < .018f) {
 		// On a nearly round rotor the stationary tilt can be smaller
 		// than its measurement error. Resolve its sign from the sweep.
-		r->a = fmaxf(0.f, r->a);
+		r->a = max_f(0.f, r->a);
 		bias = HFI_SAT_D_BIAS;
 		s->cal.mode = HFI_AXIS_SIX;
 	}
@@ -614,11 +632,11 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 		// Measure the slope with a probe above the blanking error.
 		// Cap the requested half-step at 23.5% of the current limit.
 		// This boost ends with the measurement.
-		float step = 2.f * fminf(c->ld, c->lq) * c->current / c->dt;
-		s->wind_voltage = fminf(.235f * step, 8.f * d->bus * c->deadtime / c->dt);
+		float step = 2.f * min_f(c->ld, c->lq) * c->current / c->dt;
+		s->wind_voltage = min_f(.235f * step, 8.f * d->bus * c->deadtime / c->dt);
 	}
 	s->saliency = .15f;
-	wind_t w = {.next = a, .speed = speed, .n = n, .ramp = (int)ceilf(.48f / c->dt),
+	wind_t w = {.next = a, .speed = speed, .n = n, .ramp = ceil_i(.48f / c->dt),
 			.bias = bias};
 	if (!play(d, wind_step, &w)) {
 		return HFI_CAL_ABORTED;
@@ -644,7 +662,7 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 		float limit = b1 > 8.f * b2 ? 36.f : 7.f;
 		if (si > .25f * fundamental && b1 > .02f && b1 > 2.f * b2 && qual < limit * b1 * b1) {
 			r->mode = HFI_AXIS_SIX;
-			r->b = fminf(.047f, fmaxf(.037f, b1));
+			r->b = min_f(.047f, max_f(.037f, b1));
 		}
 		return HFI_CAL_OK;
 	}
@@ -668,8 +686,9 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	bool clear = clean && consistent && b1 > .003f && fabsf(si) > .65f * fundamental;
 	if (clear && b2 > .007f && coherence > .55f * (si * si + co * co) * second && b2 > .65f * b1 &&
 			b2 < 3.0f * b1) {
-		r->a = fminf(.20f, k);
-		r->b = copysignf(fminf(.016f, (b1 + 1.7f * b2) / 3.89f), si);
+		r->a = min_f(.20f, k);
+		float mag = min_f(.016f, (b1 + 1.7f * b2) / 3.89f);
+		r->b = si < 0.f ? -mag : mag;
 	} else if (clear && (b2 <= .80f * b1 || coherence < 0.f)) {
 		// A weak or oppositely phased second harmonic invalidates the
 		// two-harmonic shape, but the measured fundamental still carries
@@ -677,8 +696,9 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 		r->mode = HFI_AXIS_SIX;
 		// Only trust a large winding slope if the stationary probes
 		// also saw a substantial mixed derivative.
-		r->a = fminf(k, fmaxf(.20f, 2.f * r->a));
-		r->b = copysignf(fminf(.025f, b1), si);
+		r->a = min_f(k, max_f(.20f, 2.f * r->a));
+		float mag = min_f(.025f, b1);
+		r->b = si < 0.f ? -mag : mag;
 	}
 	return HFI_CAL_OK;
 }

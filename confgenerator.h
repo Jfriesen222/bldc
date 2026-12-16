@@ -8,7 +8,7 @@
 #include <stdbool.h>
 
 // Constants
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 #ifdef FOC_FLUX_OBSERVER
 #define MCCONF_SIGNATURE		18482858U
 #define HFI_MCCONF_LEN			509

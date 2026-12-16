@@ -66,7 +66,7 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
 	FOC_SENSOR_MODE_ENCODER_AB,
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 	FOC_SENSOR_MODE_HFI_SAT
 #endif
 } mc_foc_sensor_mode;
@@ -604,7 +604,7 @@ typedef struct {
 
 	// Protect from flash corruption.
 	uint16_t crc;
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 	// Leave the complete 8.00 EEPROM record, including its CRC, in place.
 	float foc_hfi_sat_a;
 	float foc_hfi_sat_b;

@@ -68,7 +68,7 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 	t->integrator = clamp_abs(t->integrator + t->ki * error, t->voltage);
 	*alpha = t->integrator + t->kp * error;
 	*beta = -t->kp * (ib - .92f * clamp_abs(ib, .5f * t->high));
-	utils_saturate_vector_2d(alpha, beta, t->voltage);
+	utils_saturate_vector_2d_call(alpha, beta, t->voltage);
 
 	int samples = 32 * ms;
 	if (n > duration - samples) {
@@ -122,8 +122,8 @@ static __attribute__((noinline)) void axes(foc_flux_test_t *t, float ia, float i
 	if (n == 16) {
 		float min = .32f * v * t->dt / t->ld;
 		if (t->ld < .96f * t->lq && t->gd * t->gd + t->gq * t->gq > min * min) {
-			float angle = .5f * utils_fast_atan2(t->gq, t->gd);
-			utils_fast_sincos_better(angle, &t->sine, &t->cosine);
+			float angle = .5f * utils_fast_atan2_call(t->gq, t->gd);
+			utils_fast_sincos_call(angle, &t->sine, &t->cosine);
 		}
 		t->tick = 0;
 		t->stage = SWING;
@@ -233,7 +233,7 @@ __attribute__((cold)) foc_flux_result foc_flux_step(foc_flux_test_t *t, float bu
 		float k = t->sign > 0 ? t->kp : 1.75f * t->kp;
 		*alpha = -k * ia;
 		*beta = -k * ib;
-		utils_saturate_vector_2d(alpha, beta, t->voltage);
+		utils_saturate_vector_2d_call(alpha, beta, t->voltage);
 		if (++t->tick >= 24) {
 			t->tick = t->edge = t->turn = 0;
 			t->prev = t->flux = 0.f;

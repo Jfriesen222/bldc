@@ -87,7 +87,7 @@ FOC_FLUX_COLD void foc_flux_stop(motor_all_state_t *motor) {
 	// Current disappears on release. Remove its flux before integrating the
 	// open-circuit voltage and averaging the first two coasting estimates.
 	float s, c;
-	utils_fast_sincos_better(f->angle, &s, &c);
+	utils_fast_sincos_call(f->angle, &s, &c);
 	motor->m_x1_prev = obs->x1 = c * obs->lambda_est;
 	motor->m_x2_prev = obs->x2 = s * obs->lambda_est;
 	f->tracking = false;

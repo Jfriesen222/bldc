@@ -42,7 +42,7 @@
 
 #include <string.h>
 #include <math.h>
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 #include "hfi_lab_storage.h"
 #endif
 
@@ -469,7 +469,7 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 #ifdef TEST_BAD_MC_CRC
 	conf->crc++;
 #endif
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 	if (!hfi_lab_unpack(conf, i * 2)) {
 #else
 	if (i != sizeof(mc_configuration) / 2 || conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
@@ -507,7 +507,7 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 	uint8_t *conf_addr = (uint8_t*)conf;
 	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
 
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 	hfi_lab_pack(conf);
 #else
 	conf->crc = mc_interface_calc_crc(conf, is_motor_2);
@@ -527,7 +527,7 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 		}
 	}
 
-#ifdef HFI_LAB
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 	hfi_lab_restore(conf);
 #endif
 	FLASH_Lock();

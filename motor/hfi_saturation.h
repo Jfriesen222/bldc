@@ -274,19 +274,31 @@ void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration);
 // the first V0 sample. Never retain measurements across a configuration.
 void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain);
 
+// Production builds without commissioning (HFI_LAB) never set probing/wind/follow_axis;
+// folding them to false drops dead calibration-only paths from Flash and hot ISR checks.
+#ifdef HFI_SAT_NO_PROBING
+#define HFI_PROBING(s) (false)
+#define HFI_WIND(s) (false)
+#define HFI_FOLLOW_AXIS(s) (false)
+#else
+#define HFI_PROBING(s) ((s)->probing)
+#define HFI_WIND(s) ((s)->wind)
+#define HFI_FOLLOW_AXIS(s) ((s)->follow_axis)
+#endif
+
 // With weak transverse curvature the remaining pulse tail biases the
 // slot signal. On a strong line the same timing limits current overshoot
 // on low-side boards. Move only the running pulses, never the scan.
 static inline bool hfi_sat_near_sample(const hfi_sat_t *s) {
 	return s->cal.mode == HFI_AXIS_SIX && s->cal.a >= 0.f &&
 			(s->cal.a < .03f || (s->v0_only && s->saliency > .20f && s->cal.a < .10f)) &&
-			s->status == HFI_TRACKING && !s->probing && !s->wind;
+			s->status == HFI_TRACKING && !HFI_PROBING(s) && !HFI_WIND(s);
 }
 
 // Only low-side hardware needs the full amplifier settling window.
 // A phase-shunt axis probe just needs the current sampling aperture.
 static inline uint32_t hfi_sat_margin(const hfi_sat_t *s, const hfi_settings_t *c, uint32_t top) {
-	if (hfi_sat_low_side(c) || (s->status != HFI_ACQUIRING && !s->probing &&
+	if (hfi_sat_low_side(c) || (s->status != HFI_ACQUIRING && !HFI_PROBING(s) &&
 			(s->cal.mode == HFI_CURVATURE || s->cal.mode == HFI_ECHO))) {
 		return 960;
 	}
@@ -305,7 +317,7 @@ static inline __attribute__((always_inline)) void hfi_sat_set_unit(hfi_sat_t *s,
 // slow PWM rate and Lq much larger than Ld, a PI tuned to their mean can
 // be unstable through that delay. Limit its proportional term on this path.
 static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
-	if (s->cal.mode == HFI_ROTATING && !s->probing && s->status == HFI_TRACKING) {
+	if (s->cal.mode == HFI_ROTATING && !HFI_PROBING(s) && s->status == HFI_TRACKING) {
 		float limit = .38f * c->ld * (s->inv_dt > 0.f ? s->inv_dt : (1.f / c->dt));
 		if (kp > limit) {
 			return limit;

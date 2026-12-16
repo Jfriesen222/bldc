@@ -59,13 +59,21 @@ static volatile bool cancelled;
 static volatile systime_t heartbeat;
 volatile bool hfi_lab_active;
 
+static __attribute__((noinline)) float min_f(float a, float b) {
+	return a < b ? a : b;
+}
+
+static __attribute__((noinline)) float max_f(float a, float b) {
+	return a > b ? a : b;
+}
+
 static float current_limit(const volatile mc_configuration *c) {
 	float high = c->l_current_max * c->l_current_max_scale;
 	float low = -c->l_current_min * c->l_current_min_scale;
 	if (!(high > 0.f && low > 0.f && c->l_abs_current_max > 0.f)) {
 		return 0.f;
 	}
-	return fminf(c->l_abs_current_max, fminf(high, low));
+	return min_f(c->l_abs_current_max, min_f(high, low));
 }
 
 static bool has_profile(const volatile mc_configuration *c) {
@@ -107,22 +115,30 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	out[10] = c->m_sensor_port_mode == SENSOR_PORT_MODE_HALL ? utils_read_hall(false, 0) : 0;
 	out[11] = mc_interface_get_fault();
 	int32_t i = 12;
-	buffer_append_float32_auto(out, measured ? found->a : stored ? c->foc_hfi_sat_a : 0.f, &i);
-	buffer_append_float32_auto(out, measured ? found->b : stored ? c->foc_hfi_sat_b : 0.f, &i);
-	buffer_append_float32_auto(out, measured ? drive.cfg.current : stored ? c->foc_hfi_sat_current : 0.f, &i);
+	float vals[8] = {
+		measured ? found->a : stored ? c->foc_hfi_sat_a : 0.f,
+		measured ? found->b : stored ? c->foc_hfi_sat_b : 0.f,
+		measured ? drive.cfg.current : stored ? c->foc_hfi_sat_current : 0.f,
+	};
+	int count = 3;
 	// A passive read must not race the ADC's updates.
 	if (flux) {
 		// a and b carry the low-current Lq percentage and fractional drop.
-		buffer_append_float32_auto(out, drive.flux.dead_us, &i);
-		buffer_append_float32_auto(out, sqrtf(drive.peak2), &i);
-		buffer_append_float32_auto(out, drive.flux.resistance, &i);
-		buffer_append_float32_auto(out, drive.flux.probe > 0.f, &i);
+		vals[3] = drive.flux.dead_us;
+		vals[4] = sqrtf(drive.peak2);
+		vals[5] = drive.flux.resistance;
+		vals[6] = drive.flux.probe > 0.f;
+		count = 7;
 	} else if (state != LAB_BUSY && code != LAB_NOT_IDLE) {
-		buffer_append_float32_auto(out, RAD2DEG_f(drive.angle), &i);
-		buffer_append_float32_auto(out, sqrtf(drive.peak2), &i);
-		buffer_append_float32_auto(out, drive.snr, &i);
-		buffer_append_float32_auto(out, drive.saliency, &i);
-		buffer_append_float32_auto(out, RAD2DEG_f(drive.travel), &i);
+		vals[3] = RAD2DEG_f(drive.angle);
+		vals[4] = sqrtf(drive.peak2);
+		vals[5] = drive.snr;
+		vals[6] = drive.saliency;
+		vals[7] = RAD2DEG_f(drive.travel);
+		count = 8;
+	}
+	for (int k = 0; k < count; k++) {
+		buffer_append_float32_auto(out, vals[k], &i);
 	}
 	reply(out, sizeof(out));
 }
@@ -250,7 +266,7 @@ static bool track(drive_t *d) {
 		d->origin = d->angle = s->angle;
 		return isfinite(s->saliency) && s->snr >= 6.f;
 	}
-	float delta = utils_angle_difference_rad(s->angle, d->angle);
+	float delta = utils_angle_difference_rad_call(s->angle, d->angle);
 	d->travel += delta;
 	d->speed += 315.f * (delta - d->cfg.dt * d->speed);
 	if (fabsf(delta) > .075f || fabsf(d->speed) > 110.f) {
@@ -260,16 +276,16 @@ static bool track(drive_t *d) {
 	float z = (t - .080f) * 2.f;
 	float span = operation == LAB_FORWARD ? 2.f * (float)M_PI : -2.f * (float)M_PI;
 	float ref = d->origin + span * ramp(z);
-	utils_norm_angle_rad(&ref);
+	utils_norm_angle_rad_call(&ref);
 	float speed = z > 0.f && z < 1.f ? 12.f * span * z * (1.f - z) : 0.f;
-	float error = utils_angle_difference_rad(ref, s->angle);
+	float error = utils_angle_difference_rad_call(ref, s->angle);
 	if (fabsf(error) > 1.67f) {
 		return false;
 	}
 	float iq = 6.5f * error + .055f * (speed - d->speed);
 	utils_truncate_number_abs(&iq, LAB_MAX_IQ);
 	iq *= ramp((.75f - t) / .08f);
-	float max_iq = fminf(.30f * d->cfg.current, LAB_MAX_IQ);
+	float max_iq = min_f(.30f * d->cfg.current, LAB_MAX_IQ);
 	utils_truncate_number_abs(&iq, max_iq);
 	d->iq = iq * ramp(t / .06f);
 	s->target = d->iq;
@@ -295,7 +311,7 @@ static void pulse_gain(drive_t *d, motor_state_t *st) {
 	const mc_configuration *c = d->motor->m_conf;
 	float q = st->phase_cos * st->i_beta - st->phase_sin * st->i_alpha;
 	float norm = q / d->cfg.current;
-	float k = .22f * fmaxf(d->cfg.ld, d->cfg.lq / (1.f + 4.f * norm * norm)) / d->cfg.dt;
+	float k = .22f * max_f(d->cfg.ld, d->cfg.lq / (1.f + 4.f * norm * norm)) / d->cfg.dt;
 	float feed = 0.f;
 	if (d->command.mode == HFI_WIND) {
 		feed = d->sat.speed * (d->cfg.flux + st->id_target * d->cfg.ld);
@@ -444,7 +460,7 @@ void hfi_lab_adc(bool v7, const float *sample) {
 		st->phase = phase;
 		st->i_alpha = alpha;
 		st->i_beta = beta;
-		utils_fast_sincos_better(phase, &st->phase_sin, &st->phase_cos);
+		utils_fast_sincos_call(phase, &st->phase_sin, &st->phase_cos);
 		st->id_target = id;
 		st->iq_target = iq;
 		bool fast = p.mode == HFI_PROBE_FAST || p.mode == HFI_FORCE_FAST || p.mode == HFI_WIND;
@@ -616,9 +632,10 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 			.resistance = c->foc_motor_r, .deadtime = HW_DEAD_TIME_NSEC * 1e-9f};
 	// The wire format stores tenths of an amp. Quantize before we fit
 	// the profile. A change in available current must never rescale it.
-	float room = fminf(9.f, d->span * bus);
+	float room = min_f(9.f, d->span * bus);
+	float ref_a = 10.f * hfi_sat_reference(&d->cfg, current_limit(c), .805f * room);
 	float current = operation == LAB_FLUX ? current_limit(c) : move ? c->foc_hfi_sat_current :
-			floorf(10.f * hfi_sat_reference(&d->cfg, current_limit(c), .805f * room)) / 10.f;
+			(ref_a >= 0.f ? (float)(int)ref_a : 0.f) * .1f;
 	if (!(current >= 32.f * FAC_CURRENT1 && c->lo_current_max >= current && -c->lo_current_min >= current)) {
 		return LAB_LIMIT;
 	}
@@ -633,7 +650,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 				d->cfg.lq, d->cfg.flux, d->cfg.resistance) ? HFI_CAL_OK : LAB_CONFIG;
 	}
 	hfi_sat_defaults(&d->cfg, bus, cal);
-	d->cfg.startup = fminf(d->cfg.startup, 7.9f);
+	d->cfg.startup = min_f(d->cfg.startup, 7.9f);
 	// Fit at the nominal probe level even if the user has reduced the
 	// running carrier. Only the closed-loop moves use the saved tuning.
 	if (move) {
@@ -641,7 +658,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 		d->cfg.run_scale = c->foc_hfi_sat_scale;
 		d->cfg.run *= d->cfg.run_scale;
 	}
-	d->cfg.run = fminf(7.9f, d->cfg.run);
+	d->cfg.run = min_f(7.9f, d->cfg.run);
 	hfi_sat_init(&d->sat, cal);
 	if (!hfi_sat_valid(&d->cfg, cal) ||
 			!hfi_sat_tuning_valid(c->foc_hfi_sat_gain, c->foc_hfi_sat_scale)) {

@@ -8,6 +8,11 @@
 #ifndef FOC_ICODERAM
 #define FOC_ICODERAM
 #endif
+#ifndef HW_HAS_DUAL_MOTORS
+#define HFI_FOC_ICODE FOC_ICODERAM
+#else
+#define HFI_FOC_ICODE
+#endif
 
 #if defined(__GNUC__) && !defined(__clang__)
 #define HFI_FOC_COLD __attribute__((cold, optimize("Os")))
@@ -212,7 +217,7 @@ HFI_FOC_COLD static bool catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	obs->x2 = -x * inv;
 	obs->lambda_est = m->m_conf->foc_motor_flux_linkage;
 	obs->i_alpha_last = obs->i_beta_last = 0.f;
-	m->m_pll_phase = m->m_phase_before_speed_est = m->m_phase_now_observer = utils_fast_atan2(obs->x2, obs->x1);
+	m->m_pll_phase = m->m_phase_before_speed_est = m->m_phase_now_observer = utils_fast_atan2_call(obs->x2, obs->x1);
 	m->m_pll_speed = m->m_speed_est_fast = m->m_speed_est_faster = speed;
 	st->vd_int = 0.f;
 	mc_foc_cc_decoupling_mode mode = m->m_conf->foc_cc_decoupling;
@@ -234,7 +239,7 @@ static inline float drop_speed_cold(const motor_all_state_t *m) {
 
 // Decide on V7 after writing PWM. Consume the decision at the next V0,
 // where the back-EMF integrator sees the corresponding current sample.
-static __attribute__((noinline)) bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
+HFI_FOC_COLD static __attribute__((noinline)) bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
 	float speed = fabsf(m->m_speed_est_fast);
 	float drop = min_f(fabsf(m->m_motor_state.iq_target) * h->r_inv_pm, HANDOVER_LIMIT);
 	float threshold = max_f(drop, h->crossover);
@@ -243,9 +248,6 @@ static __attribute__((noinline)) bool transfer_ready(const hfi_foc_t *h, motor_a
 	// filter time constants before switching back on that signal.
 	float tracker = fabsf(h->sat.speed);
 	bool braking = h->sat.speed * h->sat.target < 0.f;
-	if (m->m_hfi.observer_zero_time < 4.f * HFI_SAT_SPEED_TAU) {
-		m->m_hfi.observer_zero_time += h->cfg.dt;
-	}
 	// During braking a lagging observer can enter HFI just above the
 	// nominal crossover. Keep the hysteresis on the return trip too.
 	if (braking) {
@@ -299,7 +301,7 @@ HFI_FOC_COLD bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float dead
 		h->emf_speed = h->emf_lag = m->m_flux.speed + 2.f * change;
 		m->m_speed_est_fast = clamp_abs_f(m->m_speed_est_fast + 2.f * change, 800.f);
 		m->m_phase_now_observer += HFI_SAT_SPEED_TAU * change;
-		utils_norm_angle_rad(&m->m_phase_now_observer);
+		utils_norm_angle_rad_call(&m->m_phase_now_observer);
 	} else
 #endif
 	{
@@ -345,7 +347,7 @@ HFI_FOC_COLD static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, f
 
 // Called before the regular observer and Park transform at V0. The raw
 // shunt samples must reach the estimator before any phase reconstruction.
-FOC_ICODERAM bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime) {
+bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime) {
 	if (UTILS_UNLIKELY(h->observer)) {
 		return true;
 	}
@@ -384,7 +386,7 @@ FOC_ICODERAM bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float
 
 // Reserve modulation for the carrier before PI anti-windup. The ordinary
 // battery, thermal and current-vector limits are applied after this.
-FOC_ICODERAM void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq) {
+void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq) {
 	const hfi_sat_t *s = &h->sat;
 	if (UTILS_UNLIKELY(!h->locked)) {
 		*iq = 0.f;
@@ -454,7 +456,7 @@ FOC_ICODERAM bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, u
 // back EMF from the q-axis voltage balance over the preceding PWM period.
 // Only feed the change in filtered speed into the tracker. A steady error
 // in R, Lq or the bridge drop must never integrate into a false angle.
-static inline void accelerate(hfi_foc_t *h, const motor_all_state_t *m) {
+static __attribute__((noinline)) void accelerate(hfi_foc_t *h, const motor_all_state_t *m) {
 	const motor_state_t *st = &m->m_motor_state;
 	float v = st->mod_q * (st->v_bus * (2.f / 3.f));
 	if (UTILS_UNLIKELY(!h->emf_valid)) {
@@ -493,7 +495,7 @@ static inline void accelerate(hfi_foc_t *h, const motor_all_state_t *m) {
 #endif
 
 // Write the second half before reducing the directional scan on V7.
-bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
+HFI_FOC_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
 	if (UTILS_UNLIKELY(h->prime)) {
 		h->prime--;
 	} else {
@@ -505,6 +507,15 @@ bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float
 		accelerate(h, m);
 	}
 #endif
-	h->transfer = h->locked && transfer_ready(h, m);
+	if (UTILS_LIKELY(h->locked)) {
+		if (UTILS_UNLIKELY(m->m_hfi.observer_zero_time < 4.f * HFI_SAT_SPEED_TAU)) {
+			m->m_hfi.observer_zero_time += h->cfg.dt;
+		}
+		h->transfer = UTILS_UNLIKELY(fabsf(m->m_speed_est_fast) > h->crossover ||
+				fabsf(h->sat.speed) > h->crossover || h->sat.clipped_time > 0.f) &&
+				transfer_ready(h, m);
+	} else {
+		h->transfer = false;
+	}
 	return hfi_sat_active(&h->sat);
 }
