@@ -1,13 +1,13 @@
 # Print inclusive, paired results. Refused calibrations carry the same
 # 180-degree score as an aborted run. Keep them in the denominator.
-BEGIN { FS = "," }
+BEGIN { FS = ","; if (!stock) stock = "tuned" }
 NR == 1 {
 	if ($1 != "shunts" || $17 != "pass") exit 2
 	next
 }
 {
-	g = ($4 == "new" ? "new" : "tuned")
-	if (NF != 17 || seen[g, $6]++ || ($1 != layout && NR > 2)) exit 2
+	g = ($4 == "new" ? "new" : stock)
+	if ((stock == "v4" && $4 != "v4" && $4 != "new") || NF != 17 || seen[g, $6]++ || ($1 != layout && NR > 2)) exit 2
 	layout = $1
 	trial = $2 SUBSEP $3 SUBSEP $5 SUBSEP $6
 	if (g == "new") {
@@ -56,9 +56,9 @@ function report(g) {
 		layout, g, good[g], n[g], refused[g], abort_count[g], quantile(g, .5), quantile(g, .9), peak[g]
 }
 END {
-	if (pending || !n["new"] || n["new"] != n["tuned"] || (count && n["new"] != count)) exit 2
+	if (pending || !n["new"] || n["new"] != n[stock] || (count && n["new"] != count)) exit 2
 	report("new")
-	report("tuned")
+	report(stock)
 	if (regression == 2 && (refused["new"] != 8 || good["new"] != n["new"] - 8)) exit 1
 	if (regression == 1 && (good["new"] != n["new"] || quantile("new", .9) > 8)) exit 1
 }

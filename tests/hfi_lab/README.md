@@ -6,6 +6,7 @@ The host simulation and the opt-in MK3 test firmware share a C estimator and com
 
 * [Method and calibration](METHOD.md) explains the existing HFI modes, the derivation, pulse timing and the controller interface.
 * [Motor and inverter models](MODEL.md) describes the field solutions, materials, errors, mechanics and measured MK3 noise.
+* [QS138](QS138.md) records the 90H teardown, nonlinear field checks, winding variants and paired V4 comparison.
 * [Results and limitations](RESULTS.md) covers blind starts, failures, independent checks, flash and interrupt deadlines.
 * [Estimator](../../motor/hfi_saturation.c) and [calibration](../../motor/hfi_calibration.c) have no dependency on the plant or test data.
 

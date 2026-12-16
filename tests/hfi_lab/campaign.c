@@ -25,6 +25,12 @@ static double measured(double value) {
 // Stock was tuned per motor on separate assemblies. Apply a frozen
 // setting from the nearest training motor for each new geometry.
 static bool stock_setting(job_t *j, measurement_t d) {
+	// There is no independent stock tuning set for the QS138. Run
+	// stock V4 with the measured L and the same nominal carrier.
+	if (!strncmp(j->motor, "qs138_", 6)) {
+		strcpy(j->method, "v4");
+		return true;
+	}
 	const char *motor = j->motor;
 	if (!strcmp(motor, "wide") || !strcmp(motor, "short") || !strcmp(motor, "faded")) {
 		motor = "skate";

@@ -20,8 +20,11 @@ typedef struct {
 static const fe_scale_t fe_scale[] = {{"data/lrk.bin", .00113, 20, 25e-6, 26},
 		{"data/ten.bin", .00137, 20, 25e-6, 26}, {"data/skate.bin", .00416, 75, 12.5e-6, 100},
 		{"data/wide.bin", .00406, 100, 12.5e-6, 100}, {"data/short.bin", .00354, 100, 12.5e-6, 100},
-		{"data/faded.bin", .00402, 75, 12.5e-6, 100}};
-static float fe[FADED - LRK + 1][NT][NX][NY];
+		{"data/faded.bin", .00402, 75, 12.5e-6, 100},
+		{"data/qs90.bin", .01145, 150, 38e-6, 225},
+		{"data/qs90_bias.bin", .01350, 150, 28e-6, 225},
+		{"data/qs90_light.bin", .00902, 150, 42e-6, 225}};
+static float fe[sizeof(fe_scale) / sizeof(fe_scale[0])][NT][NX][NY];
 static bool loaded;
 static float baldor[23 * 29], brusa[33 * 33];
 static void read_surface(const char *path, float *values, size_t size) {
@@ -38,7 +41,7 @@ void load_map(const char *path) {
 	load_delta();
 	read_surface("data/baldor.bin", baldor, sizeof(baldor));
 	read_surface("data/brusa.bin", brusa, sizeof(brusa));
-	for (int i = 0; i <= FADED - LRK; i++) {
+	for (int i = 0; i < (int)(sizeof(fe_scale) / sizeof(fe_scale[0])); i++) {
 		read_surface(i == 0 ? path : fe_scale[i].path, (float *)fe[i], sizeof(fe[i]));
 	}
 	loaded = true;
@@ -70,7 +73,7 @@ static int basis(double v, double *b, double *d) {
 // Differentiate the same potential with respect to flux and angle.
 static void fe_energy(const machine_t *m, state_t s, field_t *f, double *dtheta) {
 	int index = m->model - LRK;
-	if (spectrum(m->model)) {
+	if (m->model >= LRK_AC) {
 		index = m->model == SKATE_DELTA ? SKATE - LRK : m->model - LRK_AC;
 	}
 	const fe_scale_t *cfg = &fe_scale[index];

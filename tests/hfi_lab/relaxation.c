@@ -13,7 +13,17 @@ static const struct {
 		{"data/skate_delta_ac.txt", .00061}};
 static branch_t spectra[SKATE_DELTA - LRK_AC + 1][RELAXATION_POLES];
 
+// Dimensionless increases in d/q reluctance, relative to DC. These
+// two modes fit the QS138 LCR sweep. Unlike the FE factors they are
+// diagonal, independent of bias and already squared. See QS138.md.
+static const branch_t qs138[RELAXATION_POLES] = {
+		{.tau = 4e-6, .d = {.495}, .q = {.517}},
+		{.tau = 94e-6, .d = {.047}, .q = {.101}}};
+
 const branch_t *spectrum(model_t model) {
+	if (qs_motor(model)) {
+		return qs138;
+	}
 	return model >= LRK_AC && model <= SKATE_DELTA ? spectra[model - LRK_AC] : NULL;
 }
 
@@ -102,6 +112,21 @@ static partial_t coupling(const double *a, bias_t b, double c, double s, bool q)
 // Dropping these derivatives introduces a spurious source of energy.
 double ac_energy(const machine_t *m, const state_t *s, field_t *f, tensor_t *k) {
 	const branch_t *ac = spectrum(m->model);
+	if (qs_motor(m->model)) {
+		for (int i = 0; i < RELAXATION_POLES && ac[i].tau; i++) {
+			double dd = ac[i].d[0] / m->ld, qq = ac[i].q[0] / m->lq;
+			vec_t r = s->lag[i];
+			double energy = dd * r.x * r.x + qq * r.y * r.y;
+			f->id += dd * r.x;
+			f->iq += qq * r.y;
+			f->energy += .5 * energy;
+			f->ac_loss += 1.5 * energy / ac[i].tau;
+			if (k) {
+				k[i] = (tensor_t){.dd = dd, .qq = qq};
+			}
+		}
+		return 0;
+	}
 	double scale = 1. / setups[m->model - LRK_AC].scale;
 	double x = (s->d - m->pm) * scale, y = s->q * scale;
 	double ax = 1. / sqrt(1. + .65 * x * x), ay = 1. / sqrt(1. + .30 * y * y);
@@ -168,7 +193,7 @@ double relax(const branch_t *ac, const state_t *start, state_t *end, double dt, 
 	bool loop = ac == spectra[SKATE_DELTA - LRK_AC];
 	double z = end->z - start->z;
 	double loss = 0;
-	for (int i = 0; i < RELAXATION_POLES; i++) {
+	for (int i = 0; i < RELAXATION_POLES && ac[i].tau; i++) {
 		double u = dt / ac[i].tau;
 		double decay = exp(-u);
 		double f = u < 1e-5 ? 1. - u * (.5 - u / 6.) : (1. - decay) / u;

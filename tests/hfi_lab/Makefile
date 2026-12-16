@@ -205,3 +205,5 @@ distortion: both
 	done
 
 test: check field fit motion demo noise
+
+include qs138/model.mk

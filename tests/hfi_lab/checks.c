@@ -572,6 +572,44 @@ static void dry_friction(void) {
 	}
 }
 
+// Recover the complex impedance from the time-domain current response.
+// The controller and the fitting expression are both outside this test.
+static void qs_impedance(void) {
+	plant_t p = model("qs138_5k");
+	const machine_t *m = &p.m;
+	const double hz[] = {120, 1000, 10000, 20000};
+	const double inductance[][2] = {{21, 31}, {21, 30}, {19, 27}, {18, 25}};
+	const double resistance[][2] = {{3, 3}, {67, 111}, {148, 210}, {390, 575}};
+	for (int j = 0; j < 4; j++) {
+		for (int q = 0; q < 2; q++) {
+			const int n = 512;
+			double omega = 2 * M_PI * hz[j], dt = 1. / (n * hz[j]), flux = 1e-7;
+			state_t x = {.d = m->pm};
+			double a = 0, b = 0;
+			for (int i = -(int)ceil(.002 / dt); i < n; i++) {
+				double t = 2 * M_PI * i / n, v = flux * cos(t);
+				state_t y = {.d = m->pm + (q ? 0 : v), .q = q ? v : 0};
+				relax(spectrum(m->model), &x, &y, dt, NULL, NULL, 0, 0, 0);
+				x = y;
+				if (i >= 0) {
+					field_t f = magnetic_field(m, x);
+					double current = q ? f.iq : f.id;
+					a += 2 * current * cos(t) / (flux * n);
+					b -= 2 * current * sin(t) / (flux * n);
+				}
+			}
+			double l = 1e6 * a / (a * a + b * b);
+			double r = 1e3 * (m->r + omega * b / (a * a + b * b));
+			printf("QS138 %5.0f Hz %c  %.3f uH  %.3f mOhm\n", hz[j], q ? 'q' : 'd', l, r);
+			CHECK(fabs(l - inductance[j][q]) < .55 && r > 0.);
+			// The anomalous 1 kHz resistance pair is a reported fit residual.
+			if (j != 1) {
+				CHECK(fabs(r / resistance[j][q] - 1.) < .10);
+			}
+		}
+	}
+}
+
 void check_physics(void) {
 	dry_friction();
 	check_interface(false);
@@ -579,7 +617,8 @@ void check_physics(void) {
 	const char *names[] = {"interior", "outrunner", "hub", "ipm750", "spm1500", "linear", "round", "smooth",
 			"steep", "roundpm", "lrk", "ten", "skate_dc", "skate", "magnet", "magnet_hot", "magnet_six",
 			"magnet_weak", "magnet_linear", "lrk_ac", "ten_ac", "wide_dc", "wide", "short_dc", "short",
-			"skate_delta", "faded", "faded_dc"};
+			"skate_delta", "faded", "faded_dc", "qs138_70", "qs138_90", "qs138_90_bias",
+			"qs138_90_light", "qs138_v3", "qs138_5k", "qs138_5k_ll"};
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		gradient(model(names[i]));
 	}
@@ -594,6 +633,14 @@ void check_physics(void) {
 	energy("baldor");
 	energy("brusa");
 	energy("interior");
+	qs_impedance();
+	energy("qs138_70");
+	energy("qs138_90");
+	energy("qs138_90_bias");
+	energy("qs138_90_light");
+	energy("qs138_v3");
+	energy("qs138_5k");
+	energy("qs138_5k_ll");
 	energy("magnet_hot");
 	energy("magnet_six");
 	energy("lrk");

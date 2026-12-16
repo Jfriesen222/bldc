@@ -14,7 +14,24 @@ static const stop_t lrk_loops[STOPS] = {{14.e-6, 1.e5, .00961518 / 14.e-6}, {42.
 static const stop_t skate_loops[STOPS] = {{25.125e-6, 1.e5, .01326977 / 25.125e-6},
 		{75.375e-6, 0., .02720257 / 75.375e-6}, {226.125e-6, 0., .08602975 / 226.125e-6}};
 
-static const spec_t models[] = {{{"ipm750", 1.52, 9.15e-3, 13.58e-3, .196, 4.51, .006, 3, .039, .053, .0051,
+// The three 90H maps use nonlinear field solutions. The other
+// windings use the normalized IPM curve and separate electrical
+// estimates. 150 A is the upper trial command, in peak phase amps.
+#define QS_IPM(key, r, ld, lq, pm, inertia)                                                                    \
+	{{key, r, ld, lq, pm, 150., inertia, 5, .039, .053, .0051, .0171, .0060, 0, 0, 0, 0, 0, QS138, NULL},    \
+			72, .16117, 30000}
+#define QS_MAP(key, kind, ld, lq, pm)                                                                           \
+	{{key, .0025, ld, lq, pm, 150., .0016, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, kind, NULL}, 72, .16117, 30000}
+
+static const spec_t models[] = {
+		QS_MAP("qs138_90", QS90, 32.75e-6, 39.88e-6, .01145),
+		QS_MAP("qs138_90_bias", QS90_BIAS, 24.64e-6, 30.00e-6, .01350),
+		QS_MAP("qs138_90_light", QS90_LIGHT, 35.24e-6, 45.06e-6, .00902),
+		QS_IPM("qs138_70", .005, 30.07e-6, 42.93e-6, .018378, .0027),
+		QS_IPM("qs138_v3", .0025, 15.80e-6, 22.56e-6, .015105, .0035),
+		QS_IPM("qs138_5k", .003, 21e-6, 31e-6, .015105, .0035),
+		QS_IPM("qs138_5k_ll", .0015, 10.5e-6, 15.5e-6, .015105, .0035),
+		{{"ipm750", 1.52, 9.15e-3, 13.58e-3, .196, 4.51, .006, 3, .039, .053, .0051,
 										 .0171, .0060, 0, 0, 0, 0, 0, ANALYTIC, NULL},
 										400, .005, 8000},
 		{{"spm1500", 2.10, 7.86e-3, 8.18e-3, .155, 5.19, .009, 5, .056, .055, .0164, .027, .0067, 0, 0, 0, 0, 0,
@@ -212,6 +229,19 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 			.start_count = 0,
 			.ambiguity = FOC_AMB_MODE_SIX_VECTOR};
 	s->cal = j->cal;
+	if (qs_motor(m->model)) {
+		if (getenv("QS_REF")) {
+			s->reference = atof(getenv("QS_REF"));
+			if (!(s->reference > 0 && s->reference <= s->max_current)) {
+				unknown("QS_REF");
+			}
+		}
+		if (m->model == QS138 && getenv("QS_BIAS")) {
+			double bias = atof(getenv("QS_BIAS"));
+			m->a30 *= bias;
+			m->a12 *= bias;
+		}
+	}
 	if (getenv("J")) {
 		m->inertia *= atof(getenv("J"));
 	}

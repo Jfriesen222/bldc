@@ -15,12 +15,16 @@ typedef enum {
 	STEEP,
 	BIASED,
 	SIXTH,
+	QS138,
 	LRK,
 	TEN,
 	SKATE,
 	WIDE,
 	SHORT_STACK,
 	FADED,
+	QS90,
+	QS90_BIAS,
+	QS90_LIGHT,
 	LRK_AC,
 	TEN_AC,
 	SKATE_AC,
@@ -31,6 +35,10 @@ typedef enum {
 	BALDOR,
 	BRUSA
 } model_t;
+
+static inline bool qs_motor(model_t m) {
+	return m == QS138 || (m >= QS90 && m <= QS90_LIGHT);
+}
 
 #define STOPS 3
 
