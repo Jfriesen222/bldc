@@ -5,7 +5,7 @@ BEGIN {
 	n = split(motors, m)
 	if (!base) base = 38100000
 	k = split(noise ? noise : "adc5 adc10 bench", env)
-	if (!n || (hz != 30000 && hz != 40000)) exit 2
+	if (!n || (hz != 23000 && hz != 30000 && hz != 40000)) exit 2
 	for (a = 1; a <= n; a++) for (b = 1; b <= k; b++) for (r = 0; r < 2; r++) {
 		variant = shared ? 0 : a
 		seed = base + 10*hz + 10000*variant + 1000*b + 100*r

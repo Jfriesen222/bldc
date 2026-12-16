@@ -2,6 +2,7 @@
 // Only the plant sees these parameters. The controller gets nominal dead
 // time, applied CCRs and simultaneous ADC samples at permitted extrema.
 #include "plant.h"
+#include "recordings.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,23 +13,17 @@ static double clamp(double x, double lo, double hi) {
 	return fmin(hi, fmax(x, lo));
 }
 
-static int8_t mk3[3][24000][3];
-static const double offsets[2][3] = {
-		{3.553955078125, 3.889892578125, 4.218994140625}, {2.81591796875, 3.7080078125, 4.169921875}};
-
-static void read_noise(const char *path, int source) {
-	FILE *f = fopen(path, "rb");
-	if (!f || fread(mk3[source], sizeof(mk3[source]), 1, f) != 1 || fgetc(f) != EOF) {
-		fprintf(stderr, "Cannot read three-shunt recording %s\n", path);
-		exit(2);
-	}
-	fclose(f);
-}
+static int8_t codes[RECORDINGS][RECORD_SAMPLES][3];
 
 void load_noise(void) {
-	read_noise("data/mk3.bin", 0);
-	read_noise("data/battery.bin", 1);
-	read_noise("data/laptop.bin", 2);
+	for (int i = 0; i < RECORDINGS; i++) {
+		FILE *f = fopen(recordings[i].path, "rb");
+		if (!f || fread(codes[i], sizeof(codes[i]), 1, f) != 1 || fgetc(f) != EOF) {
+			fprintf(stderr, "Cannot read three-shunt recording %s\n", recordings[i].path);
+			exit(2);
+		}
+		fclose(f);
+	}
 }
 
 static vec_t clarke(const double abc[3]) {
@@ -274,12 +269,12 @@ void sample_adc(plant_t *p, bool v7, double currents[3]) {
 			currents[i] = inv->shunt[i];
 		}
 	}
-	// Actual MK3 V0 scans, 24 blocks of 1000. V7 was not recorded. Draw
+	// Measured V0 scans. V7 was not recorded. On phase shunts, draw
 	// another section at the same rate, preserving inter-channel covariance.
 	// A uniform sub-count dither lets nonintegral signals change a code, yet
 	// exactly reproduces the captured codes at zero input.
-	const int8_t *record = mk3[inv->recording][p->inv.sample[v7]++ % 24000];
-	const double *offset = offsets[inv->recording != 0];
+	const int8_t *record = codes[inv->recording][p->inv.sample[v7]++ % RECORD_SAMPLES];
+	const double *offset = recordings[inv->recording].offset;
 	for (int j = 0; j < 3; j++) {
 		// Six uniforms give unit variance after scaling, with bounded tails.
 		double noise = 0;

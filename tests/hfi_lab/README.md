@@ -1,12 +1,13 @@
 # Low-speed HFI lab
 
-The host simulation and the opt-in MK3 test firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. Normal firmware builds are unchanged. None of the host targets open a serial port or flash hardware.
+The host simulation and the opt-in MK3 test firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. Normal firmware builds leave the experimental observers disabled. None of the host targets open a serial port or flash hardware.
 
 **The central idea** is to measure how magnetic saturation moves the apparent rotor axis. Apply opposite flux excursions. Their difference measures the local inductance tensor. Their sum reveals the curvature that distinguishes the magnetic poles and predicts the change in apparent angle with load. On some outrunners the current that remains after a pulse gives a better reference than the peak current. The free-shaft calibration chooses the observation and keeps a mode, a polarity bit and up to two numbers. It needs no encoder or locked-rotor load sweep.
 
 * [Saturated flux and low-speed HFI](SENSORLESS.md) covers the current MK3 image, free-shaft calibration, observer comparison and reversals.
 * [Method and calibration](METHOD.md) explains the existing HFI modes, the derivation, pulse timing and the controller interface.
 * [Motor and inverter models](MODEL.md) describes the field solutions, materials, errors, mechanics and measured MK3 noise.
+* [DUET XS60](XS60.md) compares measured low-side shunt noise with the MK3 and replays it in the host model.
 * [QS138](QS138.md) records the 90H teardown, nonlinear field checks, winding variants and paired V4 comparison.
 * [Hairpin](hairpin/README.md) models the SIA155-48 winding, uncertain magnetics and sensitivity to cogging.
 * [Current limits and motor families](RANGE.md) explains the wizard comparison and the wider current sweep.

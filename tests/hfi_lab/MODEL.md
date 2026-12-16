@@ -133,6 +133,7 @@ The last change had little effect here. USB remained connected, and removing pow
 | `bench` | 0.42 count RMS before quantization, up to 0.3% gain error, 0.4 count offset and 0.18 count pedestal. |
 | `stress` | 1.1 counts RMS, larger mismatch, bus modulation and uncertainty in dead time, inductances, resistance and bandwidth. |
 | `supply`, `ringplus` | Stress plus common and differential coherent interference with a frequency fixed for each assembly. The latter also adds edge pickup. |
+| `xs1off`, `xs2off`, `xs1on`, `xs2on` | [DUET XS60](XS60.md) low-side V0 records with both bridges off or switching at 2%, 23.5 V, 11.5 kHz sampling. |
 | `pack`, `laptop` | Replay the two 24.5 V captures with the original rate and offsets. |
 | `cell5`, `cell10`, `mk3`, `mk3plus` | 26.1 V, 30 kHz zero-vector rate. Compare idealized battery noise with the actual recording, alone and with stress. For phase V7, use a displaced section of the V0 record. No simultaneous V7 recording exists. |
 

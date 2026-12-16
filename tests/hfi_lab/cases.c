@@ -1,5 +1,6 @@
 #include "cases.h"
 #include "gearbox.h"
+#include "recordings.h"
 #include "mcconf_default.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -348,13 +349,33 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		p->stiction = atof(getenv("STICK")) * 1.5 * m->pairs * m->pm * m->rated;
 	}
 	s->deadtime = cfg->bus > 200 ? 1e-6f : 360e-9f;
+	const recording_t *record = NULL;
+	const char *source = !strcmp(j->env, "mk3plus") ? "mk3" : j->env;
+	for (int i = 0; i < RECORDINGS; i++) {
+		if (!strcmp(source, recordings[i].name)) {
+			inv->recording = i;
+			record = &recordings[i];
+			break;
+		}
+	}
 	// Real board gain and nominal dead time for the ARM-in-the-loop
 	// comparison. Use the same scale during detection and commissioning.
 	const char *board = getenv("HFI_BOARD");
 	// Replay a winding on the MK3 bench supply, including motors normally
 	// simulated at a higher bus voltage. This selects a host plant only.
 	const char *bench = getenv("MK3_BUS");
-	if (bench) {
+	if (record && record->low_side) {
+		board = "duet_xs60";
+	}
+	bool xs60 = board && !strcmp(board, "duet_xs60");
+	if (xs60) {
+		if (bench || cfg->bus > 100 || !inv->low_side || (record && !record->low_side)) {
+			unknown(board);
+		}
+		s->bus = inv->bus = 23.5;
+		s->f_zv = 23000.f;
+		s->max_current = fminf(60.f, s->max_current);
+	} else if (bench) {
 		board = "60_mk3";
 		s->bus = inv->bus = atof(bench);
 		if (!(s->bus >= 22. && s->bus <= 25.8 && cfg->bus <= 100.)) {
@@ -373,7 +394,10 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		if (s->bus > 60) {
 			unknown(j->motor);
 		}
-		if (inv->low_side && !strcmp(board, "75_100")) {
+		if (xs60) {
+			lsb = 3.3 / 4095 / .01;
+			s->deadtime = 200e-9f;
+		} else if (inv->low_side && !strcmp(board, "75_100")) {
 			lsb = 3.3 / 4095 / .01;
 			s->deadtime = 660e-9f;
 		} else if (inv->low_side && !strcmp(board, "duet")) {
@@ -444,8 +468,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		settings(j, s);
 		return;
 	}
-	inv->recording = !strcmp(j->env, "pack") ? 1 : !strcmp(j->env, "laptop") ? 2 : 0;
-	bool replay = inv->recording || !strcmp(j->env, "mk3") || !strcmp(j->env, "mk3plus");
+	bool replay = record != NULL;
 	bool stress = stress_supply(j);
 	bool quiet = !strcmp(j->env, "battery5") || !strcmp(j->env, "battery10");
 	bool analog = !strcmp(j->env, "adc5") || !strcmp(j->env, "adc10");
@@ -493,16 +516,17 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	}
 	if (replay || cell) {
 		if (industrial) {
-			unknown("MK3 recording is for low-voltage cases");
+			unknown("ADC recordings are for low-voltage cases");
 		}
 		inv->replay = replay;
-		inv->dead = 360e-9;
+		inv->dead = xs60 ? s->deadtime : 360e-9;
 		uint32_t start = j->board ? noise : seed;
-		inv->sample[0] = start % 24000;
-		inv->sample[1] = (inv->sample[0] + 7139 + start % 9111) % 24000;
-		s->f_zv = 30000;
-		s->bus = inv->recording ? 24.5 : 26.1;
-		inv->bus = s->bus;
+		inv->sample[0] = start % RECORD_SAMPLES;
+		inv->sample[1] = (inv->sample[0] + 7139 + start % 9111) % RECORD_SAMPLES;
+		if (!xs60) {
+			s->f_zv = record ? 2 * record->sample_hz : 30000;
+			s->bus = inv->bus = record ? record->bus : 26.1;
+		}
 		inv->adc_step = 3.3 / 4095 / .01;
 		if (replay && !stress) {
 			inv->noise = 0;
