@@ -148,7 +148,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 				}
 			// These recordings begin at the directional sweep. Feed a
 			// neutral input through the new range check first.
-			} else if (n >= (int)drive.settle && drive.command.mode == HFI_PROBE &&
+			} else if (operation == LAB_CALIBRATE && n >= (int)drive.settle && drive.command.mode == HFI_PROBE &&
 					drive.sat.sweep.scale && (scan_pos || !v7) &&
 					drive.sat.status == HFI_ACQUIRING && scan_pos < 194 && event != NO_SIGNAL) {
 				unsigned scan = event == STUCK ? 0 : starts - 1;
@@ -281,6 +281,19 @@ static void packet_check(void) {
 	cancelled = false;
 }
 
+// Electrical scale from the 6374. Inertia, friction, higher
+// derivatives and switching parasitics are assumptions.
+static void setup_skate(void) {
+	plant = (plant_t){.m = {.r = .023315, .ld = 9.07e-6, .lq = 14.77e-6, .pm = .00245,
+				.pairs = 7, .rated = 31, .inertia = .00026, .a30 = .027, .a12 = .0276,
+				.a40 = .007, .a22 = .012, .a04 = .006, .damper = .035, .tau = 90e-6},
+			.inv = {.bus = 24.4, .adc_step = FAC_CURRENT1, .noise = .010, .dead = 360e-9,
+				.diode = .75, .ron = .0018, .filter = 1.2e-6, .substeps = 2,
+				.sample_delay = .37e-6, .slices = 8}, .friction = .00015, .coulomb = .003, .rng = 991};
+	init_poles(&plant.inv, 1.);
+	initialize(&plant, .6, 0);
+}
+
 int main(void) {
 	packet_check();
 	for (int i = 0; i < 3; i++) {
@@ -302,7 +315,11 @@ int main(void) {
 	}
 	assert(operation == LAB_STATUS && !starts);
 	job(LAB_FORWARD, NORMAL, LAB_NO_PROFILE, 0);
-	job(LAB_SCAN, NORMAL, HFI_CAL_OK, 1);
+	// The recorded sweeps used the commissioning order. A normal
+	// start swaps the order of selected pairs, so drive the plant.
+	setup_skate();
+	job(LAB_SCAN, MODEL, HFI_CAL_OK, 1);
+	assert(fabs(remainder(drive.angle - plant.x.theta, 2 * M_PI)) < .15);
 	job(LAB_SCAN, CANCEL, HFI_CAL_ABORTED, 1);
 	job(LAB_SCAN, FAULTED, LAB_FAULT, 1);
 	job(LAB_SCAN, KILLED, LAB_FAULT, 1);
@@ -338,17 +355,8 @@ int main(void) {
 	assert(!hfi_lab_config_ok(c));
 	c->l_current_max_scale = 1.f;
 	assert(hfi_lab_config_ok(c));
-	// The electrical scale is from the 6374. The inertia, friction,
-	// higher derivatives and switching parasitics are assumptions.
 	for (int dir = -1; dir <= 1; dir += 2) {
-		plant = (plant_t){.m = {.r = .023315, .ld = 9.07e-6, .lq = 14.77e-6, .pm = .00245,
-					.pairs = 7, .rated = 31, .inertia = .00026, .a30 = .027, .a12 = .0276,
-					.a40 = .007, .a22 = .012, .a04 = .006, .damper = .035, .tau = 90e-6},
-				.inv = {.bus = 24.4, .adc_step = FAC_CURRENT1, .noise = .010, .dead = 360e-9,
-					.diode = .75, .ron = .0018, .filter = 1.2e-6, .substeps = 2,
-					.sample_delay = .37e-6, .slices = 8}, .friction = .00015, .coulomb = .003, .rng = 991};
-		init_poles(&plant.inv, 1.);
-		initialize(&plant, .6, 0);
+		setup_skate();
 		job(dir == 1 ? LAB_FORWARD : LAB_REVERSE, MODEL, HFI_CAL_OK, 1);
 		double motion = plant.x.theta - .6;
 		printf("Paired closed loop %+d, shaft %.2f, estimated %.2f electrical degrees, peak %.2f A\n",

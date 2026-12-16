@@ -617,7 +617,28 @@ static void qs_impedance(void) {
 	}
 }
 
+// Deliberately supply a stale profile for motors with no pole signal.
+// Supply interference and edge ringing can mimic either motion or H3.
+static void reject_false_poles(void) {
+	job_t j = {.motor = "linear", .method = "new", .profile = "identify", .env = "ringplus",
+			.seed = 835534, .angle = 335.578, .volts = 1., .gain = .3, .freq = 1.,
+			.cal = {.mode = HFI_AXIS, .a = .026f}};
+	CHECK(evaluate(&j).aborted);
+	j.seed = 91352058;
+	j.angle = 47.3206;
+	j.freq = 1.33333;
+	j.cal = (hfi_cal_t){.mode = HFI_AXIS_SIX, .a = .026f, .b = .045f};
+	CHECK(evaluate(&j).aborted);
+	strcpy(j.motor, "round");
+	j.seed = 840233;
+	j.angle = 338.285;
+	j.freq = 4. / 3.;
+	j.cal = (hfi_cal_t){.mode = HFI_AXIS, .a = .026f};
+	CHECK(evaluate(&j).aborted);
+}
+
 void check_physics(void) {
+	reject_false_poles();
 	dry_friction();
 	check_interface(false);
 	check_interface(true);

@@ -26,6 +26,9 @@ static void sample(hfi_sat_t *s, int k, float abc[3], float duty[3], float bus) 
 static void replay(int index) {
 	hfi_sat_t s;
 	hfi_sat_init(&s, (hfi_cal_t){0});
+	// This recording used the fixed commissioning order. Only the
+	// synthesized currents below can follow a changed pulse order.
+	s.probing = true;
 	for (int k = 0; k <= 801; k++) {
 		float abc[3] = {0}, bus = 24.f, duty[3] = {.5f, .5f, .5f};
 		if (k < 801) {

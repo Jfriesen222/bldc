@@ -508,6 +508,12 @@ static void accumulate(hfi_sweep_t *w, hfi_vec_t u, hfi_vec_t negative) {
 	b->linkage = w->linkage;
 }
 
+// Leave the longer, voltage-limited sweeps and the calibration grid
+// alone. The slot probe already has its own spread sequence.
+static bool spread_start(const hfi_sat_t *s, const hfi_settings_t *c) {
+	return !s->probing && s->cal.mode != HFI_SLOTS && s->sweep.width == (hfi_sat_low_side(c) ? 2 : 1);
+}
+
 // A quarter sweep covers eight distinct directions modulo pi. After
 // sixteen pairs the extra bin fills in the unsampled half of the grid.
 static int direction(const hfi_sat_t *s, const hfi_settings_t *c, int i) {
@@ -517,10 +523,15 @@ static int direction(const hfi_sat_t *s, const hfi_settings_t *c, int i) {
 	if (s->prior.count & 1) {
 		stride = SCAN - stride;
 	}
-	// The two halves of a probe pair are interchangeable. A length-32
-	// Rudin-Shapiro sign sequence spreads the odd response while
-	// preserving the exact even-harmonic quadrature of each block.
-	uint32_t code = (s->cal.mode == HFI_SLOTS) ? 0x4748b848u : 0u;
+	// A set bit swaps the two excursions of one diameter. For short
+	// starts each byte repeats so directions eight places apart stay
+	// opposite. The slot probe keeps its own Rudin-Shapiro sequence.
+	uint32_t code = 0;
+	if (s->cal.mode == HFI_SLOTS) {
+		code = 0x4748b848u;
+	} else if (spread_start(s, c)) {
+		code = 0x4d4d7e7eu;
+	}
 	int offset = 4 * (s->prior.count / 2);
 	return (i * stride + offset + i / 16 + 16 * ((code >> (i & 31)) & 1u)) & 31;
 }
@@ -552,7 +563,8 @@ static float motion(hfi_sat_t *s, const hfi_settings_t *c) {
 	}
 	// Prefer the line to a weak, noisy pole. All three successive
 	// displacements must agree before the voltage can supply polarity.
-	bool line = s->sweep.width > 1 && axis_mode(s->cal.mode) && mag > .06f * w->mean &&
+	bool line = s->sweep.width > 1 && (axis_mode(s->cal.mode) || s->cal.mode == HFI_ROTATING) &&
+			mag > .06f * w->mean &&
 			length(add(h[0], h[1])) < .025f * w->mean;
 	w->rotating = line && (low > .25f * high || high < .25f * low);
 	bool strong = mag > .12f * w->mean || line;
@@ -678,7 +690,10 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	// The integrated voltage then resolves which end of the line is
 	// north, independently of the sign of the saturation response.
 	float turn = s->sweep.delta;
-	if (!s->probing && w->rotating && fabsf(turn) > .012f && fabsf(s->speed) <= HFI_SAT_MAX_SPEED &&
+	// With just one V0 per ramp, edge error can imitate a very small
+	// change of angle. Require a longer arc before trusting its sign.
+	float min_turn = hfi_sat_low_side(c) && s->sweep.width == 2 ? .025f : .012f;
+	if (!s->probing && w->rotating && fabsf(turn) > min_turn && fabsf(s->speed) <= HFI_SAT_MAX_SPEED &&
 			length(w->second) > .06f * w->mean) {
 		float line = .5f * argument(w->second);
 		hfi_vec_t emf = scale(mul(s->sweep.emf, conj_v(unit(line))), .125f * c->dt / c->flux);
@@ -696,7 +711,9 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 			s->status = HFI_TRACKING;
 			s->pending = (hfi_pulse_t){0};
 			start_carrier(s);
-			prepare_axis(s, c);
+			if (axis_mode(s->cal.mode)) {
+				prepare_axis(s, c);
+			}
 			return;
 		}
 	}
@@ -710,9 +727,10 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	// terms (0 and ±2) on a stationary 32-point scan. Remove their
 	// energy, charging two fit terms, without changing the pole vote.
 	bool wide = s->sweep.width > 1;
+	float line_amp = length(w->second);
 	bool steady = fabsf(s->sweep.delta) < .05f &&
-			(wide ? axis_mode(s->cal.mode) && length(w->second) > .06f * w->mean :
-					s->cal.mode == HFI_AXIS && length(w->second) > .12f * w->mean);
+			(wide ? (axis_mode(s->cal.mode) || s->cal.mode == HFI_ROTATING) && line_amp > .06f * w->mean :
+					s->cal.mode == HFI_AXIS && line_amp > .12f * w->mean);
 	if (steady || fabsf(s->sweep.delta) < .01f) {
 		float leak = inv * inv * (dot(w->forward, w->forward) + dot(w->backward, w->backward));
 		var = max_f(.10f * var, var - leak) * ((SCAN - 3.f) / (SCAN - 5.f));
@@ -734,7 +752,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		// saliency line can be followed modulo pi over this short gap.
 		// Near a round rotor, use the measured motion of the new scan.
 		float delta = 4.f * s->sweep.delta;
-		if (length(w->second) > .025f * w->mean && s->cal.mode != HFI_SLOTS) {
+		if (line_amp > .025f * w->mean && s->cal.mode != HFI_SLOTS) {
 			hfi_vec_t diff = mul(w->second, conj_v(prior->second));
 			delta = .5f * argument(diff);
 		}
@@ -774,10 +792,8 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	// noise. The second harmonic has 32 complex samples per sweep.
 	float residual = dot(artifact, pole);
 	float base = max_f(dot(pole, pole), 1e-6f * avg * avg);
-	if (residual > .40f * base && residual * residual > (2.f / SCAN) * variance * base) {
-		s->status = HFI_INCONCLUSIVE;
-		return;
-	}
+	bool contaminated = residual > .40f * base &&
+			residual * residual > (2.f / SCAN) * variance * base;
 	s->snr = length(pole) * sqrtf(10.f * (SCAN - 3) / max_f(var, 1e-10f));
 	s->confidence = length(pole) / avg;
 	float snr = sqrtf(2.f * (SCAN - 3) / max_f(var, 1e-10f));
@@ -798,8 +814,12 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		float u = dot(pole, d);
 		float v = dot(h3, mul(d, mul(d, d)));
 		float total = 3.f * u + v;
+		// Even when H3 dominates, the two projections of the pole
+		// should obey H0 = 2 H1 to within noise. Under independent
+		// bin noise their difference has five times the variance.
+		float dc = dot(h0, d), ac = dot(h1, d);
 		if (total > .004f * avg && u * snr > 1.35f && v * snr > 4.f &&
-				dot(h0, d) > 0.f && dot(h1, d) > 0.f) {
+				dc > 0.f && ac > 0.f && fabsf(dc - 2.f * ac) * snr < 3.5f * sqrtf(5.f)) {
 			// Relative variance of 3u + v is 9/5 + 1.
 			s->snr = (1.f / sqrtf(2.8f)) * total * snr;
 			s->confidence = .25f * total / avg;
@@ -807,12 +827,17 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 			resolved = true;
 		}
 	}
-	if (!resolved || !finite_f(s->snr) || s->confidence < .001f || s->snr < 6.f) {
+	// Without an independent line, the pole sets the entire angle.
+	float required = line_amp > .04f * w->mean ? 6.f : 8.f;
+	if (contaminated || !resolved || !finite_f(s->snr) || s->confidence < .001f || s->snr < required) {
 		// Allow one more long sweep, or at most eight short sweeps
 		// (53 ms at 30 kHz). Keep torque off until polarity is clear.
 		bool retry = !n && s->snr >= 2.5f && s->lag > 1.f && s->sweep.width <= 2 &&
 				fabsf(s->sweep.delta) < .2f;
-		if (finite_f(s->snr) && (retry || (steady && n < (wide ? 1u : 7u)))) {
+		// On a stable line a wider sweep can separate magnetic curvature
+		// from common mode. The combined vote must pass the same veto.
+		bool repeat = retry || (steady && n < (wide ? 1u : 7u));
+		if (repeat && finite_f(s->snr) && (!contaminated || (wide && steady && !s->probing))) {
 			// Low-side ADCs miss the peak at V7. Limit any increase by
 			// the largest observed V0 as well as the average response.
 			float boost = 1.f;
@@ -1728,6 +1753,11 @@ HFI_COLD static void pulse_scan(
 		}
 		p->volts = min_f(max_v, span * base / s->sweep.width) *
 				(s->sweep.scale ? s->sweep.scale : .5f);
+		// The new order can put consecutive excursions close together.
+		// Leave room for the current tail of the preceding diameter.
+		if (spread_start(s, c)) {
+			p->volts *= .92f;
+		}
 	}
 	if (!(p->volts > 0 && p->volts <= room)) {
 		s->status = HFI_NO_ROOM;
