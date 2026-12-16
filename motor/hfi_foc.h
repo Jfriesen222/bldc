@@ -16,21 +16,28 @@ typedef struct {
 		hfi_vec_t next; // V7 preload while injecting
 		hfi_vec_t lag;  // Filtered terminal voltages while coasting
 	};
+#ifdef FOC_FLUX_OBSERVER
+	float vq, vq_last, iq_last, emf_speed, emf_lag;
+#endif
 	float coast_time;
 	// At each trigger the observed half is the one written at the
 	// previous trigger of the SAME kind, due to timer preload.
 	float duty[2][3];
 	float inv_top, ceiling, crossover;
-	bool injecting, observer, locked;
-	unsigned prime;
+	bool injecting, observer, locked, scanned, transfer;
+#ifdef FOC_FLUX_OBSERVER
+	bool emf_valid;
+#endif
+	uint8_t prime;
 } hfi_foc_t;
 
 void hfi_foc_reset(hfi_foc_t *h);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
+bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadtime);
 bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime);
 void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq);
 bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, uint32_t duty[3]);
-bool hfi_foc_seven(hfi_foc_t *h, const float abc[3], float bus, const uint32_t duty[3]);
+bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]);
 
 #endif

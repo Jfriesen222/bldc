@@ -5,6 +5,14 @@
 
 #include "foc_math.h"
 
+// The MK3's 4.5 A sum check corresponds to about 56 ADC counts.
+// Keep it unchanged here. On simulated higher-range shunts allow for
+// gain mismatch, common-mode pickup and quantization in the same units.
+static inline float hfi_lab_sum_limit(float amps_per_count) {
+	float allowance = 48.f * amps_per_count;
+	return allowance > 4.5f ? allowance : 4.5f;
+}
+
 typedef void (*hfi_reply_t)(unsigned char *data, unsigned int len);
 
 // Only a true return reserves a job on the blocking thread.

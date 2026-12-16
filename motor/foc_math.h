@@ -100,6 +100,17 @@ typedef struct {
 	float i_beta_last;
 } observer_state;
 
+#ifdef FOC_FLUX_OBSERVER
+typedef struct {
+	float ld, lq, leak, knee, cross, coupling, gain;
+	float angle, speed;
+	float psi_d, psi_q;
+	float first_alpha, first_beta;
+	float r_bias, z_alpha, z_beta;
+	bool tracking;
+} foc_flux_state_t;
+#endif
+
 #define MC_AUDIO_CHANNELS	4
 
 typedef enum {
@@ -169,6 +180,9 @@ typedef struct {
 	float m_phase_now_encoder_no_index;
 	float m_enc_ang_deg; // Encoder angle from this control loop iteration
 	observer_state m_observer_state;
+#ifdef FOC_FLUX_OBSERVER
+	foc_flux_state_t m_flux;
+#endif
 	float m_pll_phase;
 	float m_pll_speed;
 	float m_speed_est_fast;
@@ -290,8 +304,30 @@ void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
+#ifdef FOC_FLUX_OBSERVER
+void foc_flux_configure(motor_all_state_t *motor);
+void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *phase,
+		float i_alpha, float i_beta, float dt);
+void foc_flux_stop(motor_all_state_t *motor);
+void foc_flux_advance(motor_all_state_t *motor);
+#endif
 
 // The functions below are inlined as they are small and called from the FOC interrupt
+
+// Speed is least reliable around an HFI reversal. Below the electrical
+// pole, let the current controller supply more of the back-EMF voltage.
+// Coast and catch must subtract the same amount from the PI preload.
+static inline float foc_bemf(const mc_configuration *conf, float speed) {
+	float emf = speed * conf->foc_motor_flux_linkage;
+#if defined(FOC_FLUX_OBSERVER) && defined(HFI_SAT_FOC)
+	if (conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
+		float x = fabsf(speed) * conf->foc_motor_l;
+		emf *= x / (x + conf->foc_motor_r);
+	}
+#endif
+	return emf;
+}
 
 // Used in two places of the HFI injection, so the compiler has to be told to inline it.
 static inline __attribute__((always_inline)) void foc_hfi_adjust_angle(float ang_err,
@@ -390,12 +426,36 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
-// This one is not small, so the compiler has to be told to inline it. Otherwise it
-// would be a function in flash that the control loop calls from RAM.
-static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
+// The extended image shares one RAM copy between running and coasting.
+// Other builds retain the original inline path.
+#if defined(FOC_FLUX_OBSERVER) && defined(FOC_ICODERAM)
+FOC_ICODERAM static __attribute__((unused, noinline, optimize("Os")))
+#else
+static inline __attribute__((always_inline))
+#endif
+void foc_observer_update(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
 
 	mc_configuration *conf_now = motor->m_conf;
+
+#ifdef FOC_FLUX_OBSERVER
+	if (conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
+		bool forced = motor->m_phase_observer_override || motor->m_cc_was_hfi;
+#ifdef HFI_SAT_FOC
+		// The open-loop timer runs in every sensor mode. Saturation
+		// HFI skips this call during injection and owns the handover.
+		forced = forced && conf_now->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT;
+#endif
+		if (phase && motor->m_flux.lq > 0.0f && motor->m_control_mode < CONTROL_MODE_HANDBRAKE && !forced) {
+			foc_flux_update(motor, state, phase, i_alpha, i_beta, dt);
+			return;
+		}
+		// Off-state voltage sensing and forced angles use the ordinary flux integrator.
+		if (motor->m_flux.tracking) {
+			foc_flux_stop(motor);
+		}
+	}
+#endif
 
 	float R = conf_now->foc_motor_r;
 	float L = conf_now->foc_motor_l;
@@ -461,6 +521,9 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	float x2 = state->x2;
 
 	switch (conf_now->foc_observer_type) {
+#ifdef FOC_FLUX_OBSERVER
+	case FOC_OBSERVER_SATURATED_FLUX:
+#endif
 	case FOC_OBSERVER_ORTEGA_ORIGINAL: {
 		float err = SQ(lambda) - (SQ(x1 - L_ia) + SQ(x2 - L_ib));
 

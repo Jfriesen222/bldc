@@ -226,6 +226,9 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float16(buffer, conf->foc_hfi_sat_current, 10, &ind);
 	buffer_append_float16(buffer, conf->foc_hfi_sat_gain, 1000, &ind);
 	buffer_append_float16(buffer, conf->foc_hfi_sat_scale, 1000, &ind);
+#ifdef FOC_FLUX_OBSERVER
+	buffer[ind++] = conf->foc_flux_lq;
+#endif
 #endif
 
 	return ind;
@@ -588,6 +591,13 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->foc_hfi_sat_current = buffer_get_float16(buffer, 10, &ind);
 	conf->foc_hfi_sat_gain = buffer_get_float16(buffer, 1000, &ind);
 	conf->foc_hfi_sat_scale = buffer_get_float16(buffer, 1000, &ind);
+#ifdef FOC_FLUX_OBSERVER
+	conf->foc_flux_lq = buffer[ind++];
+	if (conf->foc_observer_type > FOC_OBSERVER_SATURATED_FLUX || conf->foc_sat_comp_mode > SAT_COMP_LAMBDA_AND_FACTOR ||
+			conf->foc_flux_lq < 35) {
+		return false;
+	}
+#endif
 	if (ind != HFI_MCCONF_LEN || conf->foc_sensor_mode > FOC_SENSOR_MODE_HFI_SAT ||
 			conf->foc_hfi_sat_mode > 6 || !hfi_sat_tuning_valid(conf->foc_hfi_sat_gain, conf->foc_hfi_sat_scale)) {
 		return false;
@@ -954,6 +964,10 @@ void confgenerator_set_hfi_defaults(mc_configuration *conf) {
 	conf->foc_hfi_sat_gain = .30f;
 	conf->foc_hfi_sat_scale = 1.f;
 	conf->hfi_selected = conf->hfi_format = 0;
+#ifdef FOC_FLUX_OBSERVER
+	conf->foc_flux_lq = 111;
+	conf->flux_selected = 0;
+#endif
 	conf->hfi_crc = 0;
 }
 #endif

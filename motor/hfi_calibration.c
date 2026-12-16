@@ -385,6 +385,19 @@ static hfi_cal_result_t response(hfi_fixture_t *d, relaxation_t *r) {
 	return s->status == HFI_TRACKING ? HFI_CAL_OK : HFI_CAL_WEAK;
 }
 
+static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias);
+
+// A provisional axis must show a consistent slot harmonic while turning.
+// A poor fit here must not silently fall back to an uncompensated axis.
+static hfi_cal_result_t confirm_axis(hfi_fixture_t *d, hfi_cal_t *result, float chi, float bias) {
+	result->a = fmaxf(0.f, chi);
+	hfi_cal_result_t code = wind(d, result, bias);
+	if (code != HFI_CAL_OK) {
+		return code;
+	}
+	return result->mode == HFI_AXIS_SIX ? HFI_CAL_OK : HFI_CAL_AMBIGUOUS;
+}
+
 // Both spatial columns are referenced to the measured direction of
 // saturation. The command is used only as a polarity vote.
 static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
@@ -394,7 +407,7 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 	float pole = s->pole;
 	float travel = 0;
 	float aligned = 0, forward = 0, backward = 0, overlap = 0, power = 0;
-	float cross = 0, a_sum = 0, b_sum = 0;
+	float cross = 0, cubic = 0, a_sum = 0, b_sum = 0;
 	int fits = 0;
 	relaxation_t h = {0};
 	for (int i = 0; i < PASSES; i++) {
@@ -415,6 +428,7 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 		float vote = cosf(angle - target);
 		aligned += vote;
 		cross += s->cross;
+		cubic += s->saturation - 3.f * s->cross;
 		if (vote < 0) {
 			s->angle += (float)M_PI;
 			utils_norm_angle_rad(&s->angle);
@@ -450,6 +464,16 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 	}
 	result->invert = aligned < 0;
 	float chi = (result->invert ? -cross : cross) / PASSES;
+	// A strong reversed line crosses zero as magnetizing current
+	// increases. Acquire the spatial harmonic above that crossing.
+	bool reversed = forward < -.65f * peak && peak > .012f * PASSES && peak < .05f * PASSES;
+	bool flat = chi < .070f && peak < .008f * PASSES;
+	bool direct = peak >= .010f * PASSES && forward > .78f * peak && h.n && h.forward > .006f * h.n &&
+			forward > fabsf(chi) * PASSES * .12f;
+	bool faint = !direct && forward > .62f * peak && peak > .003f * PASSES && peak < .017f * PASSES && chi < .02f;
+	if ((chi > .012f && (reversed || flat)) || faint) {
+		return confirm_axis(d, result, chi, faint ? HFI_SAT_D_BIAS : .4f);
+	}
 	// The backward slot term and forward saliency can nearly cancel at a
 	// sampled position. A strong directional lag is independent evidence
 	// against choosing a quasi-static slot tracker from that one ratio.
@@ -463,8 +487,7 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (delayed) {
 		return HFI_CAL_AMBIGUOUS;
 	}
-	if (peak >= .010f * PASSES && forward > .78f * peak && h.n && h.forward > .006f * h.n &&
-			(forward > fabsf(chi) * PASSES * .155f)) {
+	if (direct) {
 		result->a = chi;
 		return HFI_CAL_OK;
 	}
@@ -472,6 +495,12 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 		return HFI_CAL_UNSUPPORTED;
 	}
 	if (fits < 3) {
+		// A forward line can dominate the individual probes enough to
+		// skip the centre fits, yet fall short after averaging over slots.
+		// Check it independently over complete electrical turns.
+		if (h.n && h.forward > .012f * h.n && forward > .62f * peak && forward > fabsf(backward)) {
+			return confirm_axis(d, result, chi, HFI_SAT_D_BIAS);
+		}
 		return HFI_CAL_FIT;
 	}
 	if (peak < .017f * PASSES) {
@@ -479,6 +508,11 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 			return HFI_CAL_WEAK;
 		}
 		result->a = (2.f * a_sum + b_sum) / (3.f * fits);
+		// Hddd - 3 Hdqq is the odd third spatial harmonic. Its sign
+		// distinguishes a steepening response from a soft shoulder.
+		float bend = (result->invert ? -cubic : cubic) * (5.f / PASSES);
+		utils_truncate_number(&bend, -.15f, .17f);
+		result->a *= 1.f + bend;
 		if (hfi_sat_long_deadtime(d->cfg)) {
 			// The two terms in the q-slope residual are a*q^2 and
 			// 3*chi*q*angle. Limit this extrapolation to one radian
@@ -504,7 +538,7 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 
 typedef struct {
 	fit_t fit;
-	float si, co, s2, c2, angle, next, speed, q;
+	float si, co, s2, c2, angle, next, speed, q, bias;
 	int n, ramp;
 } wind_t;
 
@@ -526,7 +560,7 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	float speed = w->speed;
 	if (i > n && i <= 3 * n && s->carrier.fresh) {
 		float y = s->carrier.rho.y;
-		float p = 6.f * (w->angle - (hfi_sat_low_side(c) ? 1.5f : 3.f) * speed * c->dt);
+		float p = 6.f * (w->angle - (hfi_sat_low_side(c) || s->cal.mode == HFI_AXIS_SIX ? 1.5f : 3.f) * speed * c->dt);
 		float x[] = {1.f, w->q, s->carrier.operating.y};
 		observe(&w->fit, x, 3, (hfi_vec_t){y, 0}, 1.f);
 		hfi_vec_t v = wave(p);
@@ -543,7 +577,7 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	float z = t + time0;
 	float u = (i - 3 * n) * c->dt;
 	float scale = smooth((z - .06f) / (.57f * time0)) * smooth(1.f - (u - .06f) / (.57f * time0));
-	float id = HFI_SAT_D_BIAS * smooth(z / .04f) * smooth((time0 - u) / .04f);
+	float id = w->bias * smooth(z / .04f) * smooth((time0 - u) / .04f);
 	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * .55f * wave(27.f * speed * t).y : 0;
 	s->angle = w->angle = w->next;
 	s->speed = speed * scale;
@@ -556,16 +590,26 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 // excitation. Harmonic *magnitudes* are invariant to a constant slip
 // angle. Modulate q faster than the rotor can follow, off the spatial
 // harmonics. Fit the coupling using actual current, including phase lag.
-static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r) {
+static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	hfi_sat_t *s = d->state;
 	const hfi_settings_t *c = d->cfg;
 	float a = s->angle + (r->invert ? (float)M_PI : 0.f);
+	// A strongly salient motor with reversed tilt can lose the field
+	// under gearbox drag. Increase the synchronizing torque for the
+	// sweep while keeping peak vector current below the tilt test.
 	float speed = 100.f;
 	int n = (int)roundf(4.f * (float)M_PI / (speed * c->dt));
 	speed = 4.f * (float)M_PI / (n * c->dt);
 	hfi_sat_init(s, (hfi_cal_t){0});
 	s->status = HFI_TRACKING;
 	s->wind = true;
+	if (c->ld > .965f * c->lq && r->a > -.005f && r->a < .018f) {
+		// On a nearly round rotor the stationary tilt can be smaller
+		// than its measurement error. Resolve its sign from the sweep.
+		r->a = fmaxf(0.f, r->a);
+		bias = HFI_SAT_D_BIAS;
+		s->cal.mode = HFI_AXIS_SIX;
+	}
 	if (hfi_sat_long_deadtime(c)) {
 		// Measure the slope with a probe above the blanking error.
 		// Cap the requested half-step at 23.5% of the current limit.
@@ -574,7 +618,8 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r) {
 		s->wind_voltage = fminf(.235f * step, 8.f * d->bus * c->deadtime / c->dt);
 	}
 	s->saliency = .15f;
-	wind_t w = {.next = a, .speed = speed, .n = n, .ramp = (int)ceilf(.48f / c->dt)};
+	wind_t w = {.next = a, .speed = speed, .n = n, .ramp = (int)ceilf(.48f / c->dt),
+			.bias = bias};
 	if (!play(d, wind_step, &w)) {
 		return HFI_CAL_ABORTED;
 	}
@@ -592,22 +637,47 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r) {
 	float b2 = 2.f * second / f->weight;
 	float k = f->a[2][3];
 	float qual = f->energy / f->weight - .5f * (b1 * b1 + b2 * b2);
+	if (r->a < 0.f) {
+		// Drag can raise the broadband residual while the sixth
+		// harmonic remains distinct. Require stronger rejection of
+		// the twelfth harmonic before accepting a noisy fit.
+		float limit = b1 > 8.f * b2 ? 36.f : 7.f;
+		if (si > .25f * fundamental && b1 > .02f && b1 > 2.f * b2 && qual < limit * b1 * b1) {
+			r->mode = HFI_AXIS_SIX;
+			r->b = fminf(.047f, fmaxf(.037f, b1));
+		}
+		return HFI_CAL_OK;
+	}
 	// A constant rotor lag rotates the second phasor twice as far
 	// as the first. Their phase difference phi12 - 2 phi6 survives
 	// that rotation. The sign of the sixth harmonic is still needed.
 	float coherence = (si * si - co * co) * s2 + 2.f * si * co * c2;
-	bool clear = fabsf(f->a[0][3]) < .050f && qual < .045f * .045f && k > .004f && k < .20f && b1 > .003f &&
-			fabsf(si) > .65f * fundamental;
+	// The mixed derivative and the spatial terms come from different
+	// columns. A smooth rotor can have a good tilt fit with no slot term.
+	// Distinguish broadband interference from uncertainty in a coherent
+	// slot harmonic. A large in-phase line must also beat its overtone.
+	bool strong = b1 > .012f && b1 > 3.f * b2 && fabsf(si) > .90f * fundamental;
+	// A sine projection of white residuals has variance 2*qual/N.
+	bool resolved = strong && qual * 128.f < f->weight * b1 * b1;
+	bool clean = fabsf(f->a[0][3]) < .05f && k > .004f &&
+			(qual < .045f * .045f + .5f * b1 * b1 || resolved);
+	if (clean && k < .20f && k > 1.40f * r->a && b1 <= .003f) {
+		r->a = .94f * k;
+	}
+	bool consistent = k < .21f || (k < .32f && (r->a < .08f || r->a > .8f * k || qual < .02f * .02f));
+	bool clear = clean && consistent && b1 > .003f && fabsf(si) > .65f * fundamental;
 	if (clear && b2 > .007f && coherence > .55f * (si * si + co * co) * second && b2 > .65f * b1 &&
 			b2 < 3.0f * b1) {
-		r->a = k;
+		r->a = fminf(.20f, k);
 		r->b = copysignf(fminf(.016f, (b1 + 1.7f * b2) / 3.89f), si);
 	} else if (clear && (b2 <= .80f * b1 || coherence < 0.f)) {
 		// A weak or oppositely phased second harmonic invalidates the
 		// two-harmonic shape, but the measured fundamental still carries
 		// position. Keep its sign and use the same two coefficients.
 		r->mode = HFI_AXIS_SIX;
-		r->a = k;
+		// Only trust a large winding slope if the stationary probes
+		// also saw a substantial mixed derivative.
+		r->a = fminf(k, fmaxf(.20f, 2.f * r->a));
 		r->b = copysignf(fminf(.025f, b1), si);
 	}
 	return HFI_CAL_OK;
@@ -639,8 +709,9 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	// A long pulse can mean limited bus voltage. Let the measured
 	// harmonic strength and fit quality decide whether it is useful.
 	if (code == HFI_CAL_OK && found.mode == HFI_AXIS && d->state->saliency > 0.f &&
-			d->state->saliency < (d->state->sweep.width == 1 ? .20f : .32f) && d->cfg->dt <= .000125f) {
-		code = wind(d, &found);
+			(d->state->saliency < (d->state->sweep.width == 1 ? .22f : .35f) ||
+			(found.a < 0.f && d->cfg->ld < .75f * d->cfg->lq)) && d->cfg->dt <= .000125f) {
+		code = wind(d, &found, found.a < 0.f ? .38f : HFI_SAT_D_BIAS);
 	}
 	hfi_sat_init(d->state, (hfi_cal_t){0});
 	if (code == HFI_CAL_OK) {

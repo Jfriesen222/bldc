@@ -6,6 +6,7 @@
 #include "hal.h"
 #include "hfi_lab.h"
 #include "hfi_calibration.h"
+#include "foc_flux_calibration.h"
 #include "mc_interface.h"
 #include "comm_usb.h"
 #include "buffer.h"
@@ -19,7 +20,7 @@
 #error "The HFI Lab adapter requires the single-motor VESC 6 MK3 with hardware limits"
 #endif
 
-enum { LAB_STATUS, LAB_CALIBRATE, LAB_SCAN, LAB_FORWARD, LAB_REVERSE, LAB_STOP };
+enum { LAB_STATUS, LAB_CALIBRATE, LAB_SCAN, LAB_FORWARD, LAB_REVERSE, LAB_STOP, LAB_FLUX };
 enum { LAB_IDLE, LAB_BUSY, LAB_SUCCESS, LAB_FAILED };
 // Codes 0..6 have the same values as hfi_cal_result_t.
 enum { LAB_CONFIG = 7, LAB_NOT_IDLE, LAB_TIMING, LAB_LIMIT, LAB_FAULT, LAB_TIMEOUT, LAB_NO_PROFILE };
@@ -33,7 +34,10 @@ typedef struct {
 } compare_t;
 
 typedef struct {
-	hfi_sat_t sat;
+	union {
+		hfi_sat_t sat;
+		foc_flux_test_t flux;
+	};
 	hfi_settings_t cfg;
 	motor_all_state_t *motor;
 	hfi_fixture_t *fixture;
@@ -94,10 +98,11 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		return;
 	}
 	const volatile mc_configuration *c = mc_interface_get_configuration();
-	bool measured = state == LAB_SUCCESS && op == LAB_CALIBRATE && found;
+	bool flux = op == LAB_FLUX && state == LAB_SUCCESS;
+	bool measured = state == LAB_SUCCESS && (op == LAB_CALIBRATE || flux) && found;
 	bool stored = op != LAB_CALIBRATE && has_profile(c);
 	uint8_t out[44] = {COMM_HFI_SAT, 'H', 'F', 'I', 1, op, state, code};
-	out[8] = measured ? found->mode + 1 : stored ? c->foc_hfi_sat_mode : 0;
+	out[8] = flux ? 0 : measured ? found->mode + 1 : stored ? c->foc_hfi_sat_mode : 0;
 	out[9] = measured ? found->invert : stored && c->foc_hfi_sat_invert;
 	out[10] = c->m_sensor_port_mode == SENSOR_PORT_MODE_HALL ? utils_read_hall(false, 0) : 0;
 	out[11] = mc_interface_get_fault();
@@ -106,7 +111,13 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	buffer_append_float32_auto(out, measured ? found->b : stored ? c->foc_hfi_sat_b : 0.f, &i);
 	buffer_append_float32_auto(out, measured ? drive.cfg.current : stored ? c->foc_hfi_sat_current : 0.f, &i);
 	// A passive read must not race the ADC's updates.
-	if (state != LAB_BUSY && code != LAB_NOT_IDLE) {
+	if (flux) {
+		// a and b carry the low-current Lq percentage and fractional drop.
+		buffer_append_float32_auto(out, drive.flux.dead_us, &i);
+		buffer_append_float32_auto(out, sqrtf(drive.peak2), &i);
+		buffer_append_float32_auto(out, drive.flux.resistance, &i);
+		buffer_append_float32_auto(out, drive.flux.probe > 0.f, &i);
+	} else if (state != LAB_BUSY && code != LAB_NOT_IDLE) {
 		buffer_append_float32_auto(out, RAD2DEG_f(drive.angle), &i);
 		buffer_append_float32_auto(out, sqrtf(drive.peak2), &i);
 		buffer_append_float32_auto(out, drive.snr, &i);
@@ -158,7 +169,7 @@ static void reserve(unsigned op) {
 }
 
 __attribute__((cold)) bool hfi_lab_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool busy) {
-	if (len != 5 || memcmp(data, "HFI\1", 4) || data[4] > LAB_STOP) {
+	if (len != 5 || memcmp(data, "HFI\1", 4) || data[4] > LAB_FLUX) {
 		return false;
 	}
 	unsigned op = data[4];
@@ -336,11 +347,12 @@ void hfi_lab_adc(bool v7, const float *sample) {
 	}
 	hfi_drive_t p = d->ticks >= d->settle ? d->command : (hfi_drive_t){.mode = HFI_FORCE};
 	bool probe = p.mode == HFI_PROBE || p.mode == HFI_PROBE_FAST || p.mode == HFI_WIND;
-	float limit = (!probe ? .49f : d->start ? .68f : .90f) * d->cfg.current;
+	bool flux = operation == LAB_FLUX;
+	float limit = (flux ? .96f : !probe ? .49f : d->start ? .68f : .90f) * d->cfg.current;
 	if (!(bus >= 21.8f && bus <= 26.f && st->v_bus >= 21.8f && st->v_bus <= 26.f &&
 			bus > c->l_min_vin && bus < c->l_max_vin &&
 			c->lo_current_max >= d->cfg.current && -c->lo_current_min >= d->cfg.current &&
-			limit < c->l_abs_current_max && norm2 <= limit * limit && common < 4.5f &&
+			limit < c->l_abs_current_max && norm2 <= limit * limit && common < hfi_lab_sum_limit(FAC_CURRENT1) &&
 			fabsf(sample[0]) < limit + 1.f && fabsf(sample[1]) < limit + 1.f &&
 			fabsf(sample[2]) < limit + 1.f)) {
 		finish(LAB_LIMIT);
@@ -357,6 +369,24 @@ void hfi_lab_adc(bool v7, const float *sample) {
 	compare_t applied = d->applied;
 	if (v7 && !output(true, d->other, st->v_bus)) {
 		return;
+	}
+	if (flux) {
+		if (!v7) {
+			float scale = bus * d->inv_top;
+			float a = applied.v[0], b = applied.v[1], third = applied.v[2];
+			float va = (2.f * a - b - third) * (scale / 3.f);
+			float vb = (b - third) * (scale * ONE_BY_SQRT3);
+			foc_flux_result result = foc_flux_step(&d->flux, bus, alpha, beta, va, vb, &d->other.x, &d->other.y);
+			if (result != FLUX_MEASURING) {
+				finish(result == FLUX_COMPLETE ? HFI_CAL_OK : HFI_CAL_WEAK);
+				return;
+			}
+			st->i_abs = sqrtf(norm2);
+			if (!output(false, d->other, st->v_bus)) {
+				return;
+			}
+		}
+		goto check_time;
 	}
 	hfi_sat_t *s = &d->sat;
 	if (probe) {
@@ -459,6 +489,7 @@ void hfi_lab_adc(bool v7, const float *sample) {
 			return;
 		}
 	}
+check_time:
 	if (ticks_left(v7) < 130) {
 		finish(LAB_TIMING);
 		return;
@@ -491,12 +522,14 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	d->fixture = fixture;
 	d->step = step;
 	d->pattern = pattern;
-	d->command = step ? step(fixture, pattern, 0) : (hfi_drive_t){.mode = HFI_PROBE};
+	d->command = step ? step(fixture, pattern, 0) :
+			(hfi_drive_t){.mode = operation == LAB_FLUX ? HFI_FORCE : HFI_PROBE};
 	if (d->command.mode == HFI_END) {
 		return false;
 	}
 	d->settle = d->command.mode == HFI_PROBE && d->sat.status == HFI_ACQUIRING ? 32 : 0;
-	d->finish = step ? 1430 * d->samples_ms : operation == LAB_SCAN ?
+	d->finish = operation == LAB_FLUX ? 3600 * d->samples_ms :
+			step ? 1430 * d->samples_ms : operation == LAB_SCAN ?
 			d->settle + LAB_SCAN_MS * d->samples_ms : 807 * d->samples_ms;
 	d->error = guard();
 	if (d->error) {
@@ -584,12 +617,21 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	// The wire format stores tenths of an amp. Quantize before we fit
 	// the profile. A change in available current must never rescale it.
 	float room = fminf(9.f, d->span * bus);
-	float current = move ? c->foc_hfi_sat_current :
+	float current = operation == LAB_FLUX ? current_limit(c) : move ? c->foc_hfi_sat_current :
 			floorf(10.f * hfi_sat_reference(&d->cfg, current_limit(c), .805f * room)) / 10.f;
 	if (!(current >= 32.f * FAC_CURRENT1 && c->lo_current_max >= current && -c->lo_current_min >= current)) {
 		return LAB_LIMIT;
 	}
 	d->cfg.current = current;
+	if (fabsf((.5f * c->foc_f_zv) * d->cfg.dt - 1.f) > 1e-5f) {
+		return LAB_CONFIG;
+	}
+	if (operation == LAB_FLUX) {
+		// A V0-only frame supplies both halves. Reserve modulation
+		// headroom for bus ripple and the shunt settling window.
+		return foc_flux_begin(&d->flux, d->cfg.dt, current, .94f * room, d->cfg.ld,
+				d->cfg.lq, d->cfg.flux, d->cfg.resistance) ? HFI_CAL_OK : LAB_CONFIG;
+	}
 	hfi_sat_defaults(&d->cfg, bus, cal);
 	d->cfg.startup = fminf(d->cfg.startup, 7.9f);
 	// Fit at the nominal probe level even if the user has reduced the
@@ -601,7 +643,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	}
 	d->cfg.run = fminf(7.9f, d->cfg.run);
 	hfi_sat_init(&d->sat, cal);
-	if (!hfi_sat_valid(&d->cfg, cal) || fabsf((.5f * c->foc_f_zv) * d->cfg.dt - 1.f) > 1e-5f ||
+	if (!hfi_sat_valid(&d->cfg, cal) ||
 			!hfi_sat_tuning_valid(c->foc_hfi_sat_gain, c->foc_hfi_sat_scale)) {
 		return LAB_CONFIG;
 	}
@@ -628,6 +670,10 @@ __attribute__((cold)) void hfi_lab_execute(hfi_reply_t reply) {
 			code = hfi_calibrate(&test, &found);
 			if (!code && !hfi_sat_valid(&drive.cfg, found)) {
 				code = HFI_CAL_UNSUPPORTED;
+			}
+		} else if (op == LAB_FLUX) {
+			if (execute(&test, NULL, NULL) && !foc_flux_fit(&drive.flux, &found.a, &found.b)) {
+				code = HFI_CAL_WEAK;
 			}
 		} else {
 			execute(&test, NULL, NULL);

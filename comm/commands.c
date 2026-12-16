@@ -57,7 +57,7 @@
 #include "comm_usb.h"
 #ifdef HFI_LAB
 #include "hfi_lab.h"
-_Static_assert(HFI_MCCONF_LEN + 1 <= PACKET_MAX_PL_LEN, "Motor configuration must fit one packet");
+_Static_assert(HFI_MCCONF_LEN + 3 <= PACKET_MAX_PL_LEN, "Motor configuration must fit a forwarded packet");
 #endif
 
 #include <math.h>

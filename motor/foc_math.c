@@ -472,6 +472,9 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_fw_ramp_rate = conf_now->foc_fw_current_max / conf_now->foc_fw_ramp_time;
 
 	foc_precalc_live_values(motor);
+#ifdef FOC_FLUX_OBSERVER
+	foc_flux_configure(motor);
+#endif
 }
 
 /**

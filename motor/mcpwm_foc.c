@@ -748,6 +748,7 @@ void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 		mcpwm_foc_stop_pwm(false);
 		utils_sys_unlock_cnt();
 	}
+	m_sat.scanned = false;
 #endif
 	get_motor_now()->m_conf = configuration;
 	foc_precalc_values((motor_all_state_t*)get_motor_now());
@@ -3013,12 +3014,18 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 	bool is_v7 = !(TIM1->CR1 & TIM_CR1_DIR);
 #ifdef HFI_SAT_FOC
-	if (is_v7 && m_sat.injecting) {
+	if (is_v7 && (m_sat.injecting || m_sat.observer)) {
 		motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
 		const mc_configuration *c = m->m_conf;
 		if (m->m_state != MC_STATE_RUNNING || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
 				m->m_phase_override || m->m_control_mode >= CONTROL_MODE_HANDBRAKE) {
 			hfi_foc_reset(&m_sat);
+			return;
+		}
+		if (m_sat.observer) {
+			if (!hfi_foc_reenter(&m_sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
+				mcpwm_foc_stop_pwm(false);
+			}
 			return;
 		}
 		uint32_t pwm[3];
@@ -3032,7 +3039,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 			(GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2,
 			(GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3
 		};
-		if (!hfi_foc_seven(&m_sat, current, GET_INPUT_VOLTAGE(), pwm)) {
+		if (!hfi_foc_seven(&m_sat, m, current, GET_INPUT_VOLTAGE(), pwm)) {
 			mcpwm_foc_stop_pwm(false);
 		}
 		return;
@@ -3138,6 +3145,11 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 	if (conf_other->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL && !skip_interpolation) {
 		float interpolated_phase = motor_other->m_motor_state.phase + motor_other->m_speed_est_fast * motor_now->p_dt * 0.5;
+#ifdef FOC_FLUX_OBSERVER
+		if (motor_other->m_flux.tracking && !motor_other->m_using_encoder) {
+			interpolated_phase = motor_other->m_motor_state.phase + 1.25f * motor_other->m_flux.speed * motor_other->p_dt;
+		}
+#endif
 		utils_norm_angle_rad(&interpolated_phase);
 
 		float s, c;
@@ -3540,7 +3552,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				state_now->vq_int = state_now->vq;
 				if (conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_BEMF ||
 						conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF) {
-					state_now->vq_int -= motor_now->m_pll_speed * conf_now->foc_motor_flux_linkage;
+					state_now->vq_int -= foc_bemf(conf_now, motor_now->m_pll_speed);
 				}
 				motor_now->m_was_control_duty = false;
 			}
@@ -3593,6 +3605,11 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				// that run on high ERPM compared to the switching frequency.
 				motor_now->m_phase_now_observer += motor_now->m_pll_speed * dt * (0.5 + conf_now->foc_observer_offset);
 				utils_norm_angle_rad((float*)&motor_now->m_phase_now_observer);
+#ifdef FOC_FLUX_OBSERVER
+			} else {
+				// Reconstruct stator flux from the new angle after an HFI or forced-angle interval.
+				motor_now->m_flux.tracking = false;
+#endif
 			}
 
 			FOC_PROFILE_LINE_FINE();
@@ -3868,6 +3885,12 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 // Private functions
 
+// Keep the interrupt at its normal optimization level. The worker
+// threads can share a smaller build on the extended image.
+#ifdef FOC_FLUX_OBSERVER
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
 static void timer_update(motor_all_state_t *motor, float dt) {
 	const mc_configuration *conf_now = motor->m_conf;
 
@@ -4478,6 +4501,10 @@ static THD_FUNCTION(pid_thread, arg) {
 	}
 }
 
+#ifdef FOC_FLUX_OBSERVER
+#pragma GCC pop_options
+#endif
+
 /**
  * Run the current control loop.
  *
@@ -4572,8 +4599,14 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	state_m->vq_int += Ierr_q * ki * dt;
 
 	// Feedback (PI controller). No D action needed because the plant is a first order system (tf = 1/(Ls+R))
-	state_m->vd = state_m->vd_int + Ierr_d * conf_now->foc_current_kp;
-	state_m->vq = state_m->vq_int + Ierr_q * conf_now->foc_current_kp;
+	float kp = conf_now->foc_current_kp;
+#ifdef HFI_SAT_FOC
+	if (m_sat.injecting) {
+		kp = hfi_sat_current_kp(&m_sat.sat, &m_sat.cfg, kp);
+	}
+#endif
+	state_m->vd = state_m->vd_int + Ierr_d * kp;
+	state_m->vq = state_m->vq_int + Ierr_q * kp;
 
 	// Decoupling. Using feedforward this compensates for the fact that the equations of a PMSM
 	// are not really decoupled (the d axis current has impact on q axis voltage and visa-versa):
@@ -4587,6 +4620,20 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	FOC_PROFILE_LINE_FINE();
 
 	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_DISABLED) {
+#ifdef FOC_FLUX_OBSERVER
+		if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi) {
+			// Use the same flux surface as the observer. A constant Lq
+			// overestimates the cross voltage at a saturated torque step.
+			float w = motor->m_flux.speed;
+			if (conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_BEMF) {
+				dec_vd = w * motor->m_flux.psi_q;
+				dec_vq = w * (motor->m_flux.psi_d - conf_now->foc_motor_flux_linkage);
+			}
+			if (conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_CROSS) {
+				dec_bemf = foc_bemf(conf_now, w);
+			}
+		} else
+#endif
 		switch (conf_now->foc_cc_decoupling) {
 		case FOC_CC_DECOUPLING_CROSS:
 			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq; // m_speed_est_fast is ωe in [rad/s]
@@ -4594,13 +4641,13 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 			break;
 
 		case FOC_CC_DECOUPLING_BEMF:
-			dec_bemf = motor->m_speed_est_fast * conf_now->foc_motor_flux_linkage;
+			dec_bemf = foc_bemf(conf_now, motor->m_speed_est_fast);
 			break;
 
 		case FOC_CC_DECOUPLING_CROSS_BEMF:
 			dec_vd = state_m->iq * motor->m_speed_est_fast * motor->p_lq;
 			dec_vq = state_m->id * motor->m_speed_est_fast * motor->p_ld;
-			dec_bemf = motor->m_speed_est_fast * conf_now->foc_motor_flux_linkage;
+			dec_bemf = foc_bemf(conf_now, motor->m_speed_est_fast);
 			break;
 
 		default:
@@ -4623,6 +4670,15 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	float max_vq = sqrtf(SQ(max_v_mag) - SQ(state_m->vd));
 	UTILS_NAN_ZERO(max_vq);
 
+#ifdef FOC_FLUX_OBSERVER
+	// With flux feedforward, back EMF can use almost the entire q
+	// voltage. Clamping the integrator to max_vq alone lets it wind up
+	// until the speed falls. Always allow a step out of saturation.
+	if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi &&
+			fabsf(state_m->vq) > max_vq && state_m->vq * Ierr_q > 0.0f) {
+		state_m->vq_int -= Ierr_q * ki * dt;
+	}
+#endif
 	utils_truncate_number_abs((float*)&state_m->vq, max_vq);
 	utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
 
@@ -4652,6 +4708,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	// Inverse Park transform: transforms the (normalized) voltages from the rotor reference frame to the stator frame
 	state_m->mod_alpha_raw = c * state_m->mod_d - s * state_m->mod_q;
 	state_m->mod_beta_raw  = c * state_m->mod_q + s * state_m->mod_d;
+#ifdef FOC_FLUX_OBSERVER
+	if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi) {
+		foc_flux_advance(motor);
+	}
+#endif
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -5331,7 +5392,7 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 
 	if (conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_BEMF ||
 			conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF) {
-		state_now->vq_int -= motor_now->m_pll_speed * conf_now->foc_motor_flux_linkage;
+		state_now->vq_int -= foc_bemf(conf_now, motor_now->m_pll_speed);
 	}
 
 	// Update corresponding modulation
@@ -5539,7 +5600,7 @@ static float control_mode_other(motor_all_state_t *motor_now, const mc_configura
 		state_now->vq_int = state_now->vq;
 		if (conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_BEMF ||
 				conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF) {
-			state_now->vq_int -= motor_now->m_pll_speed * conf_now->foc_motor_flux_linkage;
+			state_now->vq_int -= foc_bemf(conf_now, motor_now->m_pll_speed);
 		}
 	}
 	motor_now->m_was_control_duty = control_duty;

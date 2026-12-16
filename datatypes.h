@@ -136,6 +136,9 @@ typedef enum {
 	FOC_OBSERVER_MXV,
 	FOC_OBSERVER_MXV_LAMBDA_COMP,
 	FOC_OBSERVER_MXV_LAMBDA_COMP_LIN,
+#ifdef FOC_FLUX_OBSERVER
+	FOC_OBSERVER_SATURATED_FLUX,
+#endif
 } mc_foc_observer_type;
 
 typedef enum {
@@ -612,7 +615,13 @@ typedef struct {
 	bool foc_hfi_sat_invert;
 	uint8_t hfi_selected;
 	uint8_t hfi_format;
+#ifdef FOC_FLUX_OBSERVER
+	uint8_t foc_flux_lq; // Unsaturated Lq as a percentage of detected Lq (35 to 255)
+	uint8_t flux_selected;
+#endif
 	uint16_t hfi_crc;
+#elif defined(FOC_FLUX_OBSERVER)
+	uint8_t foc_flux_lq;
 #endif
 } mc_configuration;
 

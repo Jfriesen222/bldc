@@ -528,9 +528,7 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 	}
 
 #ifdef HFI_LAB
-	if (conf->hfi_selected) {
-		conf->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
-	}
+	hfi_lab_restore(conf);
 #endif
 	FLASH_Lock();
 	timeout_configure_IWDT();

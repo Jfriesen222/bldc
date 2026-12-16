@@ -44,7 +44,9 @@
 #endif
 
 #ifndef FW_NAME
-#ifdef HFI_LAB
+#if defined(HFI_LAB) && defined(FOC_FLUX_OBSERVER)
+#define FW_NAME "HFI Lab 2"
+#elif defined(HFI_LAB)
 #define FW_NAME "HFI Lab"
 #elif defined(DISABLE_HW_LIMITS)
 #define FW_NAME "no_hw_limits"

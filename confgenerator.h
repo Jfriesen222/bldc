@@ -9,8 +9,13 @@
 
 // Constants
 #ifdef HFI_LAB
+#ifdef FOC_FLUX_OBSERVER
+#define MCCONF_SIGNATURE		18482858U
+#define HFI_MCCONF_LEN			509
+#else
 #define MCCONF_SIGNATURE		2629101766U
 #define HFI_MCCONF_LEN			508
+#endif
 void confgenerator_set_hfi_defaults(mc_configuration *conf);
 #else
 #define MCCONF_SIGNATURE		471314414

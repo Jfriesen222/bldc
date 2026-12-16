@@ -152,6 +152,9 @@ typedef struct {
 	union {
 		struct {
 			float half_inv_current, dead_ratio, min_run, load_shape, mean_error;
+			hfi_pair_t input;
+			bool settling, fast;
+			float armature, tilt;
 		};
 		struct {
 			hfi_vec_t edge, lag0, div[2], mix;
@@ -160,12 +163,16 @@ typedef struct {
 		};
 		struct {
 			hfi_vec_t direction, walsh_i[3], walsh_v[3];
+			hfi_vec_t last_direction;
+			float last_reduction;
 		};
 	};
 	int ng;
 	int samples, index, count;
 	bool fresh;
 	bool flip;
+	uint8_t ready; // One-based index of the sample to finish at V7.
+	float phase;
 	uint32_t rand;
 } hfi_carrier_t;
 
@@ -193,7 +200,12 @@ typedef struct {
 	} sweep;
 	union {
 		hfi_evidence_t prior;
-		hfi_level_t level;
+		struct {
+			hfi_level_t level;
+			struct {
+				float abc[3], duty[3], bus;
+			} v0;
+		};
 	};
 	union {
 		hfi_sweep_t scan;
@@ -213,7 +225,7 @@ typedef struct {
 
 // A terminal status latches until reset. The application must leave HFI
 // immediately and discard queued duties when this returns false.
-static inline bool hfi_sat_active(const hfi_sat_t *s) {
+static inline __attribute__((always_inline)) bool hfi_sat_active(const hfi_sat_t *s) {
 	return s->status == HFI_ACQUIRING || s->status == HFI_SETTLING || s->status == HFI_TRACKING;
 }
 
@@ -244,9 +256,42 @@ void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal);
 // or settings change. No initial position is required.
 void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration);
 
-// Start with an independently established pole and speed. The estimate
-// refers to the time of the first incoming V0 sample.
-void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed);
+// A falling-speed handover may reuse the no-load line and magnetic
+// derivatives of a completed scan on this motor. The input angle is for
+// the first V0 sample. Never retain measurements across a configuration.
+void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain);
+
+// With weak transverse curvature the remaining pulse tail biases the
+// slot signal. On a strong line the same timing limits current overshoot
+// on low-side boards. Move only the running pulses, never the scan.
+static inline bool hfi_sat_near_sample(const hfi_sat_t *s) {
+	return s->cal.mode == HFI_AXIS_SIX && s->cal.a >= 0.f &&
+			(s->cal.a < .03f || (s->v0_only && s->saliency > .20f && s->cal.a < .10f)) &&
+			s->status == HFI_TRACKING && !s->probing && !s->wind;
+}
+
+// Only low-side hardware needs the full amplifier settling window.
+// A phase-shunt axis probe just needs the current sampling aperture.
+static inline uint32_t hfi_sat_margin(const hfi_sat_t *s, const hfi_settings_t *c, uint32_t top) {
+	if (hfi_sat_low_side(c) || (s->status != HFI_ACQUIRING && !s->probing &&
+			(s->cal.mode == HFI_CURVATURE || s->cal.mode == HFI_ECHO))) {
+		return 960;
+	}
+	return hfi_sat_near_sample(s) ? top / 32 : 0;
+}
+
+// The rotating carrier uses several currents to suppress ripple. With a
+// slow PWM rate and Lq much larger than Ld, a PI tuned to their mean can
+// be unstable through that delay. Limit its proportional term on this path.
+static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
+	if (s->cal.mode == HFI_ROTATING && !s->probing && s->status == HFI_TRACKING) {
+		float limit = .38f * c->ld / c->dt;
+		if (kp > limit) {
+			return limit;
+		}
+	}
+	return kp;
+}
 
 // Move common-mode duty to preserve a measurable all-low interval.
 bool hfi_sat_window(
