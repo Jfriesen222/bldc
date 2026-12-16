@@ -538,15 +538,24 @@ static float motion(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_vec_t h[2] = {{0}};
 	hfi_vec_t sum = {0};
 	float mag = 0;
+	float low = 1e30f, high = -1e30f;
 	for (int j = 0; j < 4; j++) {
 		const hfi_block_t *b = &w->blocks[j];
 		h[j / 2] = add(h[j / 2], add(b->first, scale(b->dc, 2.f)));
 		mag += length(b->second);
 		if (j) {
-			sum = add(sum, mul(b->second, conj_v(w->blocks[j - 1].second)));
+			hfi_vec_t step = mul(b->second, conj_v(w->blocks[j - 1].second));
+			low = min_f(low, step.y);
+			high = max_f(high, step.y);
+			sum = add(sum, step);
 		}
 	}
-	bool strong = mag > .12f * w->mean;
+	// Prefer the line to a weak, noisy pole. All three successive
+	// displacements must agree before the voltage can supply polarity.
+	bool line = s->sweep.width > 1 && axis_mode(s->cal.mode) && mag > .06f * w->mean &&
+			length(add(h[0], h[1])) < .025f * w->mean;
+	w->rotating = line && (low > .25f * high || high < .25f * low);
+	bool strong = mag > .12f * w->mean || line;
 	if (!strong) {
 		sum = mul(h[1], conj_v(h[0]));
 	}
@@ -664,6 +673,33 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		start_carrier(s);
 		return;
 	}
+	// Each block spans the same time. A line that moves consistently
+	// predicts a signed PM flux increment j * psi * turn per block.
+	// The integrated voltage then resolves which end of the line is
+	// north, independently of the sign of the saturation response.
+	float turn = s->sweep.delta;
+	if (!s->probing && w->rotating && fabsf(turn) > .012f && fabsf(s->speed) <= HFI_SAT_MAX_SPEED &&
+			length(w->second) > .06f * w->mean) {
+		float line = .5f * argument(w->second);
+		hfi_vec_t emf = scale(mul(s->sweep.emf, conj_v(unit(line))), .125f * c->dt / c->flux);
+		float diff = fabsf(emf.y) - fabsf(turn);
+		if (emf.x * emf.x + diff * diff < .36f * turn * turn) {
+			if (emf.y * turn < 0.f) {
+				line += (float)M_PI;
+				emf = scale(emf, -1.f);
+			}
+			s->angle = line;
+			utils_norm_angle_rad(&s->angle);
+			s->saliency = (c->lq - c->ld) / c->lq;
+			s->cross = s->cal.a;
+			s->sweep.emf = emf;
+			s->status = HFI_TRACKING;
+			s->pending = (hfi_pulse_t){0};
+			start_carrier(s);
+			prepare_axis(s, c);
+			return;
+		}
+	}
 	// Reciprocity implies H0=2*H1. Combine both observations and measure
 	// unexplained energy in the other harmonics. This is a quality score,
 	// not a probability of a correct polarity decision.
@@ -673,8 +709,10 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	// even response at +1 and -1. These bins are orthogonal to the PM
 	// terms (0 and ±2) on a stationary 32-point scan. Remove their
 	// energy, charging two fit terms, without changing the pole vote.
-	bool steady = s->sweep.width == 1 && fabsf(s->sweep.delta) < .05f &&
-			s->cal.mode == HFI_AXIS && length(w->second) > .12f * w->mean;
+	bool wide = s->sweep.width > 1;
+	bool steady = fabsf(s->sweep.delta) < .05f &&
+			(wide ? axis_mode(s->cal.mode) && length(w->second) > .06f * w->mean :
+					s->cal.mode == HFI_AXIS && length(w->second) > .12f * w->mean);
 	if (steady || fabsf(s->sweep.delta) < .01f) {
 		float leak = inv * inv * (dot(w->forward, w->forward) + dot(w->backward, w->backward));
 		var = max_f(.10f * var, var - leak) * ((SCAN - 3.f) / (SCAN - 5.f));
@@ -706,7 +744,8 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		// A noisy vector alone is a poor rotation reference. With a
 		// stationary, resolved line we can transport even weak votes.
 		// Never pool contradictory poles that are individually resolved.
-		bool resolved = dot(pole, pole) * (10.f * (SCAN - 3)) > 16.f * var &&
+		bool resolved = (!wide || length(old) > .001f * prior->amplitude) &&
+				dot(pole, pole) * (10.f * (SCAN - 3)) > 16.f * var &&
 				dot(old, old) * (10.f * (SCAN - 3)) > 16.f * prior->variance;
 		if (fabsf(delta) > .86f || (n > 1 && !steady) ||
 				((!steady || resolved) && dot(pole, old) < .5f * length(pole) * length(old))) {
@@ -745,18 +784,46 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->axial = dot(h1, pole) * snr / max_f(length(pole), 1e-8f);
 	s->lag = dot(h0, pole) * snr / max_f(length(pole), 1e-8f);
 
-	if (!finite_f(s->snr) || s->confidence < .001f || s->snr < 6.f || s->axial < 2.25f || s->lag < 4.0f ||
-			s->axial < .20f * s->lag || s->axial > 1.25f * s->lag) {
-		// Only a strong stationary line justifies the longer average.
-		// Eight short sweeps take 53 ms at 30 kHz. Torque stays off
-		// until the combined response meets the original pole tests.
+	// The trace can be small even on a motor with a strong axis.
+	// Project the two independent harmonics onto that line. With
+	// u = P.d and v = H3.d^3, 3u + v isolates F^2 Hddd / 2. Require
+	// both to support the same pole, including both components of P.
+	bool resolved = s->axial >= 2.25f && s->lag >= 4.f &&
+			s->axial >= .20f * s->lag && s->axial <= 1.25f * s->lag;
+	if (steady && wide && s->confidence < .002f) {
+		hfi_vec_t d = unit(.5f * argument(w->second));
+		if (dot(pole, d) < 0.f) {
+			d = scale(d, -1.f);
+		}
+		float u = dot(pole, d);
+		float v = dot(h3, mul(d, mul(d, d)));
+		float total = 3.f * u + v;
+		if (total > .004f * avg && u * snr > 1.35f && v * snr > 4.f &&
+				dot(h0, d) > 0.f && dot(h1, d) > 0.f) {
+			// Relative variance of 3u + v is 9/5 + 1.
+			s->snr = (1.f / sqrtf(2.8f)) * total * snr;
+			s->confidence = .25f * total / avg;
+			pole = scale(d, u);
+			resolved = true;
+		}
+	}
+	if (!resolved || !finite_f(s->snr) || s->confidence < .001f || s->snr < 6.f) {
+		// Allow one more long sweep, or at most eight short sweeps
+		// (53 ms at 30 kHz). Keep torque off until polarity is clear.
 		bool retry = !n && s->snr >= 2.5f && s->lag > 1.f && s->sweep.width <= 2 &&
 				fabsf(s->sweep.delta) < .2f;
-		if (finite_f(s->snr) && (retry || (steady && n < 7))) {
+		if (finite_f(s->snr) && (retry || (steady && n < (wide ? 1u : 7u)))) {
 			// Low-side ADCs miss the peak at V7. Limit any increase by
 			// the largest observed V0 as well as the average response.
 			float boost = 1.f;
-			if (hfi_sat_low_side(c)) {
+			if (steady && wide) {
+				// A voltage-limited scan can use another half-period.
+				// Estimate the allowable flux from the actual peak.
+				float span = s->sweep.width * s->pending.volts * c->dt / (2.f * c->ld * c->current);
+				float goal = hfi_sat_low_side(c) ? .71f : .78f;
+				float gain = goal * c->current / sqrtf(w->peak_squared);
+				boost = clip(gain * span / .60f, span / .60f, 1.17f);
+			} else if (hfi_sat_low_side(c)) {
 				float limit = max_f(avg / .65f, sqrtf(w->peak_squared) / .78f);
 				boost = clip(c->current / limit, 1.f, 1.20f);
 			}
@@ -1647,6 +1714,14 @@ HFI_COLD static void pulse_scan(
 		float span = .60f - (c->ld > .87f * c->lq ? .07f * clip((loss - .235f) * 9.f, 0, 1) : 0.f);
 		if (s->prior.count) {
 			span *= s->prior.boost;
+			if (s->sweep.width > 1 && s->prior.boost != 1.f &&
+					length(s->prior.second) > .06f * SCAN * s->prior.amplitude) {
+				// Both peaks must land on V0 with low-side shunts.
+				int max_width = hfi_sat_low_side(c) ? (c->ld < .45f * c->lq ? 4 : 6) : 5;
+				while (s->sweep.width < max_width && s->sweep.width * max_v < span * base) {
+					s->sweep.width += hfi_sat_low_side(c) ? 2 : 1;
+				}
+			}
 		}
 		if (s->sweep.width != 1) {
 			s->sweep.scale = 1.f;

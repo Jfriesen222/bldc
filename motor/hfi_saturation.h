@@ -116,7 +116,7 @@ typedef struct {
 	float even_sum, even_power;
 	float mean, power, peak_squared;
 	int sent;
-	bool primed, complete;
+	bool primed, complete, rotating;
 } hfi_sweep_t;
 
 // A weak pole can take more than one sweep. Store sufficient statistics

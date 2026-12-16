@@ -621,9 +621,10 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			code = HFI_CAL_UNSUPPORTED;
 		}
 	}
+	// A long pulse can mean limited bus voltage. Let the measured
+	// harmonic strength and fit quality decide whether it is useful.
 	if (code == HFI_CAL_OK && found.mode == HFI_AXIS && d->state->saliency > 0.f &&
-			d->state->saliency < .20f &&
-			d->cfg->dt <= .000125f && d->state->sweep.width <= 2) {
+			d->state->saliency < (d->state->sweep.width == 1 ? .20f : .32f) && d->cfg->dt <= .000125f) {
 		code = wind(d, &found);
 	}
 	hfi_sat_init(d->state, (hfi_cal_t){0});
