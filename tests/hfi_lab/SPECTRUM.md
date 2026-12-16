@@ -34,3 +34,48 @@ The original sweep can still be replayed from the saved MK3 calibration logs. A 
 On 317 stationary assembly replays per layout, the new order and voltage changed 245 low-side and 226 phase sweeps. Mean paired changes in the strongest 250 Hz current band were −6.89 and −7.12 dB on those sweeps. Integrated main-band current changed by −0.74 and −0.76 dB. The strongest torque band changed by −6.11 and −5.78 dB. Neither peak current nor time to decision increased on those 634 replays.
 
 Over 2,536 startup positions per layout, including rolling starts, all decisions were within 15 electrical degrees. Mean absolute error was 1.28° low-side and 1.31° phase. The worst was 13.70°. Doubling the voltage cut to 16% pushed one result over 15°. Separate stationary negative controls use an explicitly forced calibration profile on motors with no magnetic pole response. The regression cases in [checks.c](checks.c) target false motion, a weak apparent pole with no saliency and a spurious third harmonic. The latter requires the two pole components to agree with magnetic reciprocity as well as having the correct sign.
+
+## Running carrier
+
+The code changes pulse order in normal tracking. Synchronous calibration retains its regular excitation. A pseudorandom generator in each motor's existing state makes tests reproducible. No new settings are needed.
+
+* **Axis with V0 samples and Axis Six on either layout.** Pick the sign of the first ripple peak of a pair, then invert it for the second. Call the signed voltage vector for peak \(n\) \(a_n\). The two half-period commands are \(a_n-0.85a_{n-1}\) and \(-0.15a_n\). With sufficient headroom, their accumulated volt-seconds leave exactly the intended state for the next step. An opposite pair gives the midpoint used by the current PI. A repeated sign holds that midpoint for at most one tick. The angle loop uses the mean spacing of opposite edges, 4/3 control periods. The nominal amplitude is 85% of the former one.
+* **Axis with phase shunts.** Reverse the sign after three to six control periods. Leave a transition half-step blank to exchange the V0 and V7 peaks. Only difference opposite observations at the same position within a group. Amplitude is 82% of the former value.
+* **Rotating and Slots.** Perturb the next vertex of the seven-point carrier by one position in either direction every other control period. Fit both sequences to the applied voltage. Nonuniform coverage couples the two coefficients, so remove the cross term and reject groups with little angular diversity. In complex notation, the normalized off-diagonal entry is \(h=\sum v^2/\sum|v|^2\). The normalized determinant \(1-|h|^2\) must exceed 0.05.
+* **Echo.** Change sign only between complete four-step contrasts. This preserves the zero-sum excitation and the relationship between the pulse and its relaxation.
+* **Curvature.** The running sequence was already randomized. The change here is confined to the pauses at idle.
+
+### Paired replay
+
+The [frozen fixture](data/tones.txt) contains 22 commissioning results per shunt layout with four independent starts each. It covers 12 models, including a QS138 90H. Most use 30 and 40 kHz. Brusa and Baldor use 16 and 8 kHz. To compare against the previous carrier, build revision `6319da54` separately and supply the absolute path of its host binary directory as `OLD`. Run from this directory.
+
+```sh
+make both
+for side in lo ph
+do
+    exe=lab
+    if [ "$side" = lo ]; then exe=lab_low; fi
+    awk -v side="$side" -f tones.awk data/tones.txt > "$side.in"
+    for dir in "$OLD" ../../build/hfi_lab/native
+    do
+        env -i PATH="$PATH" MOTOR_ERR=.5 DRAG=.006 "$dir/$exe" tones < "$side.in" > "$dir/tones-$side.csv"
+    done
+    awk -v side="$side" -v match_voltage=1 -f tones.awk data/tones.txt |
+        env -i PATH="$PATH" MOTOR_ERR=.5 DRAG=.006 "$OLD/$exe" tones > "$OLD/matched-$side.csv"
+done
+```
+
+The table shows mean paired changes in the strongest 25 Hz current interval during **loaded** tracking. Each setup runs at 35% current and 100 ERPM, 60% at standstill and 7% at 80 ERPM. The fourth, idle case is excluded from this table. Mode selection can differ across shunt layouts.
+
+| Mode | V0 trials | Phase trials | V0 change (dB) | Phase change (dB) |
+| --- | ---: | ---: | ---: | ---: |
+| Axis | 24 | 30 | −19.9 | −14.9 |
+| Rotating | 6 | 6 | −16.9 | −16.9 |
+| Curvature | 6 | 6 | +0.1 | +0.1 |
+| Slots | 6 | 6 | −2.1 | −4.1 |
+| Echo | 6 | 6 | −14.8 | −14.8 |
+| Axis Six | 18 | 12 | −19.7 | −20.7 |
+
+With the old pulse voltage reduced to match the new Axis amplitude, the strongest current interval still fell by 18.9 dB on V0 and 13.2 dB on phase shunts. Integrated 500 Hz–16 kHz current changed by −0.2 and +0.2 dB respectively. Idle Axis current lines fell by 13.7 and 12.5 dB against the original voltage.
+
+All 176 replays passed on both revisions. Worst tracking RMS rose from 7.07° to 9.52°. There are tradeoffs. The loaded V0 Axis torque band grew by 0.9 dB on average. On the weak magnet model at 60% current and 40 kHz the strongest torque interval grew from 0.90 to 3.05 mN·m, even as the strongest current interval fell from 7.27 to 0.68 A. These metrics cannot establish acoustic loudness or comfort on a particular installation.

@@ -1175,7 +1175,13 @@ static float slot_error(hfi_sat_t *s, const hfi_settings_t *c, float d, float q,
 static void track_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_vec_t v7) {
 	bool low = long_pulse(s, c);
 	if (low) {
-		s->current = s->prev.volts ? scale(add(v0, s->peak), .5f) : v0;
+		// Average across opposite peaks. At a repeated sign the previous
+		// midpoint is valid for one more tick. Every doublet has both signs.
+		if (!s->pending.volts || (s->wind && !s->prev.volts)) {
+			s->current = v0;
+		} else if (s->prev.volts * s->pending.volts < 0.f) {
+			s->current = scale(add(v0, s->peak), .5f);
+		}
 	} else {
 		s->current = scale(add(v7, s->pending.volts ? v0 : s->peak), .5f);
 	}
@@ -1188,7 +1194,7 @@ static void track_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_
 		hfi_vec_t voltage = low ? add(t->voltage[0], t->voltage[1]) : t->voltage[1];
 		hfi_vec_t duty = scale(sub(t->base, voltage), .5f);
 		if (low) {
-			mid = scale(add(mid, s->peak), .5f);
+			mid = s->wind ? scale(add(mid, s->peak), .5f) : s->current;
 		}
 		hfi_pair_t old = s->pairs[slot];
 		s->pairs[slot] = (hfi_pair_t){raw, duty, mid, s->prev.axis, s->prev.volts};
@@ -1225,7 +1231,8 @@ static void track_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_
 					if (t->index) {
 						err *= .65f;
 					}
-					adjust(s, c, err, low ? 1.f : 4.f / 3.f);
+					// One opposite edge per doublet, plus half the boundaries.
+					adjust(s, c, err, low ? 4.f / 3.f : 1.75f);
 				}
 			} else if (++s->missing >= 12) {
 				s->status = HFI_NO_RESPONSE;
@@ -1300,92 +1307,69 @@ static uint32_t scramble(hfi_carrier_t *t) {
 	return x;
 }
 
-static bool coded(const hfi_sat_t *s) {
-	return !s->probing && s->cal.mode == HFI_SLOTS;
-}
-
 static void track_carrier(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_vec_t v7) {
 	hfi_carrier_t *t = &s->carrier;
 	// Unit DC gain and a zero at the carrier, with equal total weight
 	// on the two shunt sampling instants.
-	float m = 1.f - 2.f * polygon[1].x;
+	float c1 = polygon[1].x;
+	float m = 1.f - 2.f * c1;
 	hfi_vec_t outer = add(v0, t->seven[0]);
 	hfi_vec_t inner = add(v7, t->zero[0]);
 	if (hfi_sat_low_side(c)) {
 		outer = add(v0, t->zero[1]);
-		inner = scale(t->zero[0], -2.f * polygon[1].x);
-		s->current = t->samples > 1 ? scale(add(outer, inner), .5f / (1.f - polygon[1].x)) : v0;
+		inner = scale(t->zero[0], -2.f * c1);
+		s->current = t->samples > 1 ? scale(add(outer, inner), .5f / (1.f - c1)) : v0;
 	} else {
-		s->current = t->samples ? scale(add(outer, scale(inner, m)), .25f / (1.f - polygon[1].x)) : v0;
+		s->current = t->samples ? scale(add(outer, scale(inner, m)), .25f / (1.f - c1)) : v0;
 	}
 	t->fresh = false;
-	hfi_vec_t reg0 = {0}, reg7 = {0};
-	if (coded(s)) {
-		float c1 = polygon[1].x;
-		if (t->samples > 1) {
-			hfi_vec_t a = s->prev.axis;
-			hfi_vec_t b = s->pending.axis;
-			hfi_vec_t z;
-			if (hfi_sat_low_side(c)) {
-				z = scale(sub(add(t->edge, b), scale(a, 2.f * c1)), .5f / (1.f - c1));
-			} else {
-				z = scale(add(add(mul(b, polygon[1]), a), scale(add(mul(a, polygon[1]), b), m)),
-						.25f / (1.f - c1));
-			}
-			float k = .639524004f * s->prev.volts * (t->g > 0 ? t->g : c->dt / (c->ld + c->lq));
-			s->current = sub(s->current, scale(z, k));
+	// Use the actual voltage even for the regular polygon during
+	// commissioning. A coded step need not visit every vertex once.
+	hfi_vec_t reg0, reg7 = {0};
+	if (t->samples > 1) {
+		hfi_vec_t a = s->prev.axis;
+		hfi_vec_t b = s->pending.axis;
+		hfi_vec_t z;
+		if (hfi_sat_low_side(c)) {
+			z = scale(sub(add(t->edge, b), scale(a, 2.f * c1)), .5f / (1.f - c1));
+		} else {
+			z = scale(add(add(mul(b, polygon[1]), a), scale(add(mul(a, polygon[1]), b), m)),
+					.25f / (1.f - c1));
 		}
-		t->edge = s->prev.axis;
-		hfi_vec_t x = add(t->voltage[0], t->voltage[1]);
-		reg0 = scale(sub(t->div[0], x), .25f);
-		t->div[0] = x;
-		if (!hfi_sat_low_side(c)) {
-			hfi_vec_t z = add(t->lag0, t->voltage[1]);
-			reg7 = scale(sub(t->div[1], z), .25f);
-			t->div[1] = z;
-			t->lag0 = t->voltage[0];
-		}
+		float k = .639524004f * s->prev.volts * (t->g > 0 ? t->g : c->dt / (c->ld + c->lq));
+		s->current = sub(s->current, scale(z, k));
+	}
+	t->edge = s->prev.axis;
+	hfi_vec_t x = add(t->voltage[0], t->voltage[1]);
+	reg0 = scale(sub(t->div[0], x), .25f);
+	t->div[0] = x;
+	if (!hfi_sat_low_side(c)) {
+		hfi_vec_t z = add(t->lag0, t->voltage[1]);
+		reg7 = scale(sub(t->div[1], z), .25f);
+		t->div[1] = z;
+		t->lag0 = t->voltage[0];
 	}
 	if (t->samples >= 3) {
 		hfi_vec_t a = ripple(t->zero, v0, s->artifact[0]);
-		hfi_vec_t u = s->prev.axis;
-		if (coded(s)) {
-			code_term(t, reg0, a);
-			if (!hfi_sat_low_side(c)) {
-				code_term(t, reg7, ripple(t->seven, v7, s->artifact[1]));
-			}
-		} else if (hfi_sat_low_side(c)) {
-			// One flux vertex at each V0. Restore the center at V7.
-			demodulate(t, u, a);
-			t->volt_sum += .5f * dot(u, sub(t->seven[1], t->voltage[1]));
-		} else {
-			hfi_vec_t b = ripple(t->seven, v7, s->artifact[1]);
-			hfi_vec_t u1 = mul(u, polygon[1]);
-			hfi_vec_t u2 = mul(u, polygon[2]);
-			hfi_vec_t u3 = mul(u, polygon[3]);
-			t->volt_sum += .639524004f * (dot(t->voltage[1], sub(u2, u1)) + dot(t->voltage[0], sub(u3, u2)));
-			demodulate(t, u, b);
-			demodulate(t, u1, a);
+		code_term(t, reg0, a);
+		if (!hfi_sat_low_side(c)) {
+			code_term(t, reg7, ripple(t->seven, v7, s->artifact[1]));
 		}
 		t->base = add(t->base, s->current);
 		if (++t->count == 7) {
-			float expected;
-			if (coded(s)) {
-				float inv = 1.f / max_f(1.e-8f, t->gain2);
-				hfi_vec_t h = scale(t->mix, inv);
-				hfi_vec_t y = sub(t->positive, mul(conj_v(h), t->negative));
-				t->negative = sub(t->negative, mul(h, t->positive));
-				t->positive = y;
-				float k = t->gain2 * (1.f - dot(h, h));
-				t->volt_sum = k;
-				expected = k * .5f * c->dt / c->ld;
-				t->mix = (hfi_vec_t){0};
-				t->gain2 = 0;
-			} else {
-				expected = c->dt * fabsf(s->prev.volts) / c->ld;
-			}
+			float inv = 1.f / max_f(1.e-8f, t->gain2);
+			hfi_vec_t h = scale(t->mix, inv);
+			hfi_vec_t y = sub(t->positive, mul(conj_v(h), t->negative));
+			t->negative = sub(t->negative, mul(h, t->positive));
+			t->positive = y;
+			// The two regressors coincide if all voltages lie on one line.
+			float diversity = 1.f - dot(h, h);
+			float k = t->gain2 * diversity;
+			float expected = k * .5f * c->dt / c->ld;
+			t->mix = (hfi_vec_t){0};
+			t->gain2 = 0;
 			float mag = length(t->positive);
-			if (mag > .20f * expected && mag > 1e-6f) {
+			if (diversity > .05f && mag > .20f * expected && mag > 1e-6f) {
 				s->missing = 0;
 				hfi_vec_t d = unit(s->angle - (hfi_sat_low_side(c) ? 4.f : 4.5f) * s->speed * c->dt);
 				hfi_vec_t axis = conj_v(d);
@@ -1393,8 +1377,7 @@ static void track_carrier(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, h
 				// common temporal phase lag before rotating into dq.
 				hfi_vec_t rho = scale(mul(t->positive, t->negative), 1.f / (mag * mag));
 				t->rho = mul(mul(axis, axis), rho);
-				t->g = mag /
-						max_f(t->volt_sum, coded(s) ? 1.e-8f : (hfi_sat_low_side(c) ? 1.5f : 4.f) * c->run);
+				t->g = mag / max_f(k, 1.e-8f);
 				t->operating = mul(axis, scale(t->base, 1.f / (7.f * c->current)));
 				t->fresh = true;
 				if (!s->probing) {
@@ -1405,13 +1388,12 @@ static void track_carrier(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, h
 			}
 			t->positive = t->negative = t->base = (hfi_vec_t){0};
 			t->count = 0;
-			t->volt_sum = 0;
 		}
 	} else {
 		t->samples++;
 	}
 	t->zero[1] = t->zero[0];
-	t->seven[1] = hfi_sat_low_side(c) ? t->voltage[0] : t->seven[0];
+	t->seven[1] = t->seven[0];
 	t->zero[0] = v0;
 	t->seven[0] = v7;
 }
@@ -1689,6 +1671,7 @@ static bool idle_group(hfi_sat_t *s, const hfi_settings_t *c) {
 			return false;
 		}
 		s->rest = (int)min_f(.004f / c->dt, 3.f * s->burst);
+		s->rest -= (s->rest * (int)(scramble(t) >> 29)) / 32;
 		if (s->rest < 1) {
 			s->rest = 1;
 		}
@@ -1838,14 +1821,18 @@ static void pulse_axis(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_ve
 			t->index = 0;
 		} else if (t->index || k == 0) {
 			t->index++;
-			if (t->index > active) {
+			if (t->index > active && k == 0) {
 				p->volts = 0;
-				if (t->index == active + 1) {
+				if (s->prev.volts) {
+					// Return to the center of the ripple before coasting.
+					float residual = (long_pulse(s, c) ? -.85f : .5f) * s->prev.volts;
+					*up = scale(s->prev.axis, clip(residual, -room, room));
 					for (int i = 0; i < 4; i++) {
 						s->pairs[i].volts = 0.f;
 					}
 				}
 				int quiet = (int)clip(.002f / c->dt, 1.f, 32.f);
+				quiet -= (quiet * (int)(t->rand >> 29)) / 32;
 				if (t->index >= active + quiet) {
 					t->index = 0;
 				}
@@ -1857,18 +1844,32 @@ static void pulse_axis(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_ve
 	s->stage = (k + 1) & 7;
 	p->axis = unit(s->angle + c->dt * s->speed);
 	if (long_pulse(s, c)) {
-		float skew = 1.f - clip((fabsf(s->speed) * c->dt - .035f) / .035f, 0.f, 1.f);
-		float u = 1.1f + .75f * skew;
-		float d = 2.f - u;
-		p->volts = (k & 1 ? -1.f : 1.f) * min_f(v, room / u);
-		*up = scale(p->axis, p->volts * u);
-		*down = scale(p->axis, -p->volts * d);
-		return;
+		// Flux at V0 is the commanded peak. The down half leaves
+		// 85% of it, even when two consecutive signs are equal.
+		if ((k & 1) || s->wind || (scramble(t) & 1u)) {
+			t->flip = !t->flip;
+		}
+		float a = min_f(s->wind ? v : .85f * v, room / 1.85f);
+		p->volts = t->flip ? a : -a;
+		float prev = clip(s->prev.volts, -a, a);
+		*up = sub(scale(p->axis, p->volts), scale(s->prev.axis, .85f * prev));
+		*down = scale(p->axis, -.15f * p->volts);
+	} else {
+		// Swap V0 and V7 on a zero step. Use a fixed four-cycle
+		// cadence during the synchronous calibration measurement.
+		if (!k) {
+			t->count = s->wind ? 4 : 3 + ((scramble(t) >> 16) & 3);
+			t->flip = !t->flip;
+		}
+		s->stage = k + 1 == t->count ? 0 : k + 1;
+		if (!s->wind) {
+			v *= .82f;
+		}
+		float signed_v = t->flip ? v : -v;
+		p->volts = k ? signed_v : 0.f;
+		*up = scale(p->axis, !k && !s->prev.volts && !s->wind ? .5f * signed_v : p->volts);
+		*down = scale(p->axis, -signed_v);
 	}
-	float signed_v = k < 4 ? v : -v;
-	p->volts = (k & 3) ? signed_v : 0.f;
-	*up = scale(p->axis, p->volts);
-	*down = scale(p->axis, -signed_v);
 }
 
 static void pulse_echo(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up) {
@@ -1886,10 +1887,10 @@ static void pulse_echo(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_ve
 			t->reduction = clip((q - .24f) / .39f, 0.f, 1.f);
 			t->reduction = t->reduction * t->reduction * (3.f - 2.f * t->reduction);
 		}
-		int index = (t->index - 1) / 4;
+		unsigned index = (t->index - 1) / 4;
 		float x = t->count - .5f * (h - 1);
 		float rotation = (1.f - t->reduction) * x * (float)M_PI / h;
-		if (index & 1) {
+		if ((s->probing ? index : scramble(t) >> 16) & 1u) {
 			rotation += (float)M_PI;
 		}
 		p->axis = unit(s->angle + 2.5f * c->dt * s->speed + rotation);
@@ -1975,7 +1976,7 @@ static void pulse_carrier(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi
 	int i = s->carrier.index;
 	int j = i == 6 ? 0 : i + 1;
 	int k = j == 6 ? 0 : j + 1;
-	if (coded(s) && ++s->carrier.chip >= (hfi_sat_low_side(c) ? 4 : 7)) {
+	if (!s->probing && ++s->carrier.chip == 2) {
 		s->carrier.chip = 0;
 		uint32_t x = scramble(&s->carrier) >> 16;
 		int step = (x & 1) ? 1 : -1;

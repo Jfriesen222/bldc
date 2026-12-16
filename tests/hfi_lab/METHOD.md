@@ -129,11 +129,11 @@ The high-saliency example uses an assumed low-voltage interior magnet machine wi
 
 ### What the stored numbers mean
 
-In the following table \(q=i_q/I_\mathrm{lim}\) in the estimated frame. `a` and `b` are the two slots in the result. Every choice is made by the free-shaft routine.
+In the following table \(q=i_q/I_\mathrm{ref}\) in the estimated frame. The reference is the current scale saved at calibration and can be below the motor limit. `a` and `b` are the two slots in the result. Every choice is made by the free-shaft routine.
 
 | Response | a | b | Tracking observation |
 | --- | --- | --- | --- |
-| `HFI_AXIS` | normalized mixed derivative or measured q coupling | zero, or signed spatial amplitude | Alternating d pulses. Remove q coupling from the measured transverse ratio, optionally correct a linked sixth and twelfth harmonic. |
+| `HFI_AXIS` | normalized mixed derivative or measured q coupling | zero, or signed spatial amplitude | Balanced groups of d pulses. Remove q coupling from the measured transverse ratio, optionally correct a linked sixth and twelfth harmonic. |
 | `HFI_AXIS_SIX` | measured q coupling | signed sixth amplitude | Use just the sixth harmonic and hold a small positive d bias to avoid vanishing slope. |
 | `HFI_ROTATING` | tilt slope | tilt curvature | Seven-point rotating carrier. De-rotate its negative sequence by twice \(q(a+bq^2/(1+2q^2))\) before tracking. |
 | `HFI_CURVATURE` | quadratic change of the q slope | mixed derivative | Opposite q excursions measure slope and its change. Useful even when the small-signal d and q inductances nearly coincide. |
@@ -148,9 +148,9 @@ The **echo** path is worth singling out. In a conductive outrunner bell the indu
 + − + −     asymmetry between opposite excursions
 ```
 
-Each contrast rejects a constant current slope. Apply the same projections to the actual voltage estimates, combine four probe directions and narrow the fan toward d as load rises. This fits the V0-only sample constraint. A sinusoidal resistance-based use of rotor eddy currents predates this work, see [Yang and Lorenz, 2012](https://doi.org/10.1109/TPEL.2011.2171507). The pulse sequence, joint contrasts and fixed mixing weights here are experimental. The mechanism depends on the conductor, its geometry and biased incremental permeability. The fitted dispersion is a hypothesis until measured on a motor.
+A pseudorandom sign reverses the whole group, preserving the contrasts. Each contrast rejects a constant current slope. Apply the same projections to the actual voltage estimates, combine four probe directions and narrow the fan toward d as load rises. This fits the V0-only sample constraint. A sinusoidal resistance-based use of rotor eddy currents predates this work, see [Yang and Lorenz, 2012](https://doi.org/10.1109/TPEL.2011.2171507). The pulse sequence, joint contrasts and fixed mixing weights here are experimental. The mechanism depends on the conductor, its geometry and biased incremental permeability. The fitted dispersion is a hypothesis until measured on a motor.
 
-A second-order angle and speed loop bounds single-update error. A slotted axis can schedule a d bias for torque and edge-current sign margin. A single-harmonic axis retains 5% bias at rest and ramps toward 20% while active. Several more expensive carriers pause between complete balanced groups at idle. These measures still have real copper, high-frequency and acoustic costs. The angle error alone is an incomplete ranking.
+A second-order angle and speed loop bounds single-update error. A slotted axis can schedule a d bias for torque and edge-current sign margin. A single-harmonic axis retains 5% bias at rest and ramps toward 20% while active. Several more expensive carriers pause between complete balanced groups at idle. The pause duration varies to avoid a regular burst tone. See [the spectra](SPECTRUM.md) for the schedules, costs and limitations. These measures still have real copper, high-frequency and acoustic costs. The angle error alone is an incomplete ranking.
 
 ## Timing and interface
 
