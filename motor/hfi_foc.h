@@ -7,7 +7,7 @@
 #include "hfi_saturation.h"
 
 // Only an immediate PWM restart can need extra undriven samples.
-#define HFI_COAST_TIME (2.f * HFI_SAT_SPEED_TAU)
+#define HFI_COAST_TIME .005f
 
 typedef struct {
 	hfi_sat_t sat;

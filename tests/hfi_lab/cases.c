@@ -162,7 +162,8 @@ static void settings(const job_t *j, setup_t *s) {
 	s->ld = cfg.ld;
 	s->lq = cfg.lq;
 	s->v_start = cfg.startup;
-	s->v_run = cfg.run * j->volts;
+	s->run_scale = j->volts;
+	s->v_run = cfg.run * s->run_scale;
 	s->v_max = s->v_run;
 	if (j->running > 0 && s->algo <= V5) {
 		s->v_start = j->startup;

@@ -398,6 +398,20 @@ static void check_interface(bool low) {
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.mode = 55}));
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.a = NAN}));
 
+	// A strong axis can run quieter. A manual cut already below the
+	// automatic target must not be attenuated a second time.
+	hfi_settings_t test = cfg;
+	test.lq = 2.f * test.ld;
+	hfi_sat_seed(&s, &test, cal, .3f, -600.f);
+	CHECK(s.status == HFI_TRACKING && s.speed == -600.f);
+	CHECK(s.level.trim <= 0.f && s.level.moving > .4f && s.level.extra > 0.f);
+	test.run_scale = .15f;
+	test.run *= test.run_scale;
+	hfi_sat_seed(&s, &test, cal, .3f, 600.f);
+	CHECK(s.status == HFI_TRACKING && !s.level.moving && !s.level.extra);
+	hfi_sat_seed(&s, &test, cal, .3f, HFI_SAT_MAX_SPEED + 1.f);
+	assert_stopped(&s, &test, HFI_BAD_CONFIG);
+
 	// A small probe on a high-current drive must not limit normal tracking.
 	hfi_settings_t high = cfg;
 	high.current = 31.f;

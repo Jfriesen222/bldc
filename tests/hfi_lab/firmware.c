@@ -128,6 +128,7 @@ void configure(controller_t *d, setup_t s, float angle) {
 			.deadtime = s.deadtime,
 			.startup = s.v_start,
 			.run = s.v_run,
+			.run_scale = s.run_scale,
 			.gain = s.gain};
 #ifdef HFI_LAB_LOW_SIDE
 	d->cfg.low_side = true;

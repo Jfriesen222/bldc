@@ -11,7 +11,7 @@ typedef struct {
 	algorithm_t algo;
 	float r, ld, lq, pm, max_current, bus, f_zv, v_start, v_run, v_max;
 	float reference; // Optional HFI calibration current, independent of the drive limit.
-	float gain, bandwidth;
+	float gain, bandwidth, run_scale;
 	int samples, start_count, ambiguity;
 	bool both_zero, three;
 	float deadtime;

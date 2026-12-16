@@ -29,7 +29,8 @@ static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool movin
 	cfg->low_side = HFI_SAT_LOW_SIDE;
 	hfi_sat_defaults(cfg, st->v_bus, cal);
 	cfg->sample_limit = c->l_abs_current_max;
-	cfg->run *= c->foc_hfi_sat_scale;
+	cfg->run_scale = c->foc_hfi_sat_scale;
+	cfg->run *= cfg->run_scale;
 	cfg->gain = c->foc_hfi_sat_gain;
 	if (c->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 || m->p_svm_top <= 1920 ||
 			(!moving && !hfi_sat_valid(cfg, cal)) || !hfi_sat_tuning_valid(cfg->gain, c->foc_hfi_sat_scale)) {
@@ -109,7 +110,7 @@ static bool catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	float x = st->v_alpha, y = st->v_beta;
 	float emf = sqrtf(x * x + y * y);
 	float speed = emf * m->p_flux_linkage_inv;
-	if (emf < .12f || speed < HFI_SAT_MAX_SPEED / 3.f) {
+	if (emf < .12f || speed < HFI_SAT_SCAN_SPEED / 3.f) {
 		return false;
 	}
 	if (h->lag.x * y < h->lag.y * x) {
@@ -167,11 +168,11 @@ bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], floa
 		m->m_hfi.observer_zero_time = 0.f;
 	} else if (h->locked) {
 		// The first angle correction after a braking handoff also
-		// appears in the differentiated speed. Let it decay for three
+		// appears in the differentiated speed. Let it decay for four
 		// filter time constants before switching back on that signal.
 		float tracker = fabsf(h->sat.speed);
 		bool braking = h->sat.speed * h->sat.target < 0.f;
-		if (m->m_hfi.observer_zero_time < 3.f * HFI_SAT_SPEED_TAU) {
+		if (m->m_hfi.observer_zero_time < 4.f * HFI_SAT_SPEED_TAU) {
 			m->m_hfi.observer_zero_time += h->cfg.dt;
 		}
 		// During braking a lagging observer can enter HFI just above the
@@ -180,8 +181,8 @@ bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], floa
 			threshold = fminf(1.15f * threshold, HANDOVER_LIMIT);
 		}
 		bool crossed = speed > threshold && tracker > threshold &&
-				(!braking || m->m_hfi.observer_zero_time >= 3.f * HFI_SAT_SPEED_TAU);
-		// Keep the stock injection ceiling and release a saturated
+				(!braking || m->m_hfi.observer_zero_time >= 4.f * HFI_SAT_SPEED_TAU);
+		// Limit injection speed and release a saturated
 		// tracker even if the speed estimates no longer agree.
 		if (crossed || (!braking && (tracker > HANDOVER_LIMIT || speed > 1.8f * threshold)) ||
 				h->sat.clipped_time >= 1.5f * HFI_SAT_SPEED_TAU) {

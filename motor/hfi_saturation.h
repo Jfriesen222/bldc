@@ -22,10 +22,11 @@ static inline bool hfi_sat_tuning_valid(float gain, float scale) {
 #define HFI_SAT_EXTENDED 1
 #endif
 
-// Electrical rad/s. Limit the delay of the speed filter to one
-// electrical radian at the top of the tracker's operating range.
-#define HFI_SAT_MAX_SPEED 400.f
-#define HFI_SAT_SPEED_TAU (1.f / HFI_SAT_MAX_SPEED)
+// Electrical rad/s. The acquisition limit comes from the back-EMF
+// sampling interval. A locked tracker can follow faster reversals.
+#define HFI_SAT_SCAN_SPEED 400.f
+#define HFI_SAT_MAX_SPEED 900.f
+#define HFI_SAT_SPEED_TAU .0015f
 
 // Rotate at this fraction of the configured phase-current limit when
 // identifying the axis under load. The single-harmonic tracker retains
@@ -59,6 +60,7 @@ typedef struct {
 	float sample_limit; // Absolute phase current bound, independent of the probe level.
 	// Computed levels and tracking gain. See hfi_sat_defaults.
 	float startup, run, gain;
+	float run_scale; // Manual multiplier already included in run.
 	bool low_side;
 } hfi_settings_t;
 
@@ -135,6 +137,12 @@ typedef struct {
 	float common_variance;
 } hfi_evidence_t;
 
+// The scan and the running controller never need this memory together.
+typedef struct {
+	float trim, moving, extra;
+	float noise, speed, target, age;
+} hfi_level_t;
+
 typedef struct {
 	hfi_vec_t zero[2], seven[2], positive, negative, base;
 	hfi_vec_t rho, operating, voltage[2], sum, dc;
@@ -183,7 +191,10 @@ typedef struct {
 		float delta, scale;
 		int stage, width;
 	} sweep;
-	hfi_evidence_t prior;
+	union {
+		hfi_evidence_t prior;
+		hfi_level_t level;
+	};
 	union {
 		hfi_sweep_t scan;
 		struct {

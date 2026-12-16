@@ -596,7 +596,8 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	// running carrier. Only the closed-loop moves use the saved tuning.
 	if (move) {
 		d->cfg.gain = c->foc_hfi_sat_gain;
-		d->cfg.run *= c->foc_hfi_sat_scale;
+		d->cfg.run_scale = c->foc_hfi_sat_scale;
+		d->cfg.run *= d->cfg.run_scale;
 	}
 	d->cfg.run = fminf(7.9f, d->cfg.run);
 	hfi_sat_init(&d->sat, cal);

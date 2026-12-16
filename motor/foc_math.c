@@ -432,9 +432,8 @@ void foc_precalc_values(motor_all_state_t *motor) {
 	motor->p_alpha_mod_q = ema_alpha(MOD_Q_CUTOFF_HZ, motor->p_dt);
 	motor->p_alpha_speed_fast = ema_alpha(SPEED_FAST_CUTOFF_HZ, motor->p_dt);
 #ifdef HFI_SAT_FOC
-	// Both the voltage filter and the HFI crossover use this speed.
-	// Keep their delay to one electrical radian at the 400 rad/s
-	// tracker limit so a fast reversal doesn't seed the old direction.
+	// Limit delay through a rapid braking reversal. The previous
+	// direction can persist in the speed estimate after zero speed.
 	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
 		motor->p_alpha_speed_fast = ema_alpha_tau(HFI_SAT_SPEED_TAU, motor->p_dt);
 	}

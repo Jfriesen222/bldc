@@ -623,7 +623,9 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (code == HFI_CAL_OK) {
 		if (magnitude(d->state->spatial) < .05f) {
 			code = classify(d, &found);
-		} else if (d->state->saliency <= .55f) {
+		} else if (d->state->saliency <= .55f || d->cfg->ld >= .4f * d->cfg->lq) {
+			// A large spatial harmonic can overstate the mean saliency.
+			// Require the measured inductances to confirm it before the tilt fit.
 			code = settle_sign(d, &found, false);
 		} else if (HFI_SAT_EXTENDED) {
 			code = motion_sign(d, &found);
