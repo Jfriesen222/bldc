@@ -13,10 +13,8 @@ HFI_FAST_OBJS = mcpwm_foc.o foc_math.o mc_interface.o foc_flux.o hfi_saturation.
 	eval_bc.o eval_cps.o utils_math.o
 $(addprefix $(BUILDDIR)/obj/,$(HFI_FAST_OBJS)): COPT += -falign-functions=16
 $(addprefix $(BUILDDIR)/obj/,foc_flux.o hfi_saturation.o hfi_calibration.o hfi_lab.o hfi_foc.o): COPT += -ffp-contract=off
-$(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_lab.o): COPT += -fno-inline-small-functions
-# The estimator keeps the small vector helpers inline and uses word
-# stores during reset. Preserve flash alignment for the trigger paths.
-$(BUILDDIR)/obj/hfi_saturation.o: COPT += -Os
+$(BUILDDIR)/obj/hfi_saturation.o: COPT += -Os -fno-align-functions
+$(BUILDDIR)/obj/hfi_lab.o: COPT += -fno-inline-small-functions
 $(BUILDDIR)/obj/commands.o: COPT += -fno-reorder-blocks
 
 # Keep FOC and the interpreter at -O2. Use -Os for

@@ -234,7 +234,7 @@ static inline float drop_speed_cold(const motor_all_state_t *m) {
 
 // Decide on V7 after writing PWM. Consume the decision at the next V0,
 // where the back-EMF integrator sees the corresponding current sample.
-FOC_ICODERAM static __attribute__((noinline)) bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
+static __attribute__((noinline)) bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
 	float speed = fabsf(m->m_speed_est_fast);
 	float drop = min_f(fabsf(m->m_motor_state.iq_target) * h->r_inv_pm, HANDOVER_LIMIT);
 	float threshold = max_f(drop, h->crossover);
@@ -426,6 +426,7 @@ FOC_ICODERAM bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, u
 		if (UTILS_LIKELY(!h->prime)) {
 			float room = (h->ceiling_s3 - mag) * st->v_bus * (2.f / 3.f);
 			s->target = st->iq_target;
+			hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
 			hfi_sat_pulse(s, &h->cfg, room, &up, &down);
 			if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
 				return false;
@@ -492,7 +493,7 @@ static inline void accelerate(hfi_foc_t *h, const motor_all_state_t *m) {
 #endif
 
 // Write the second half before reducing the directional scan on V7.
-FOC_ICODERAM bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
+bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
 	if (UTILS_UNLIKELY(h->prime)) {
 		h->prime--;
 	} else {

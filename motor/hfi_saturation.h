@@ -117,13 +117,23 @@ typedef struct {
 	hfi_block_t blocks[4];
 	hfi_vec_t linkage, original;
 	hfi_vec_t peak, end, positive, vector, sum;
-	hfi_vec_t dc, first, second, third;
+	// m_* and acc_* are only live while scanning; combine() overwrites dc..third.
+	union {
+		struct {
+			hfi_vec_t dc, first, second, third;
+		};
+		struct {
+			hfi_vec_t m_h0, m_h1, m_sum, acc_axis;
+		};
+	};
 	hfi_vec_t forward, backward;
 	float common, common_sum, xx, xy, yy, xc, yc, cc;
 	hfi_vec_t common_second;
 	float even_sum, even_power;
 	float mean, power, peak_squared;
-	int sent;
+	hfi_vec_t acc_neg;
+	float m_mag, m_low, m_high, neg_common;
+	int16_t sent, acc_sent;
 	bool primed, complete, rotating;
 } hfi_sweep_t;
 
@@ -146,7 +156,7 @@ typedef struct {
 typedef struct {
 	hfi_vec_t zero[2], seven[2], positive, negative, base;
 	hfi_vec_t rho, operating, voltage[2], sum, dc;
-	float volt_sum, g, tref, reduction, bias, mid;
+	float volt_sum, g, inv_g, tref, inv_tref, reduction, bias, mid;
 	// Axis, coded slot carrier and echo fields belong to different response
 	// types. Calibration clears the carrier whenever it changes probe.
 	union {
@@ -167,8 +177,7 @@ typedef struct {
 			float last_reduction;
 		};
 	};
-	int ng;
-	int samples, index, count;
+	int16_t ng, samples, index, count;
 	bool fresh;
 	bool flip;
 	uint8_t ready; // One-based index of the sample to finish at V7.
@@ -177,17 +186,28 @@ typedef struct {
 } hfi_carrier_t;
 
 typedef struct {
-	// Outputs for the controller. Only HFI_TRACKING permits a torque request.
+	// Hot fields accessed every V0/V7 kept at low offsets (<256 B) for compact Thumb-2 addressing.
 	float angle, speed, target, id_target;
 	float lag, axial, pace, clipped_time, wind_voltage;
 	hfi_status_t status;
 	hfi_vec_t current;
+	hfi_cal_t cal;
+	hfi_pulse_t prev, pending;
+	// Precomputed settings invariants (initialized once in configure_carrier).
+	float inv_l, inv_band, dv;
+	float inv_current, inv_dt, inv_run, base_v;
+	float dt_over_ld, ld_over_lq, lq_i_over_flux, steer_p;
+	float half_dt_inv_l, dead_inv_l, lq_inv_dt, half_dt_over_lq;
+	hfi_vec_t angle_unit;
+	uint16_t idle_ticks;
+	int16_t missing, stage, idle, burst, rest;
+	uint8_t next;
+	bool probing, wind, v0_only, configured, follow_axis, angle_unit_valid;
+
 	// Diagnostic and calibration outputs.
 	float pole, saliency, cross, saturation, confidence, snr;
 	hfi_vec_t spatial, correction;
 
-	hfi_cal_t cal;
-	hfi_pulse_t prev, pending;
 	hfi_sample_t sample[2];
 	hfi_vec_t artifact[2], last_delta[2], last_dv;
 	float last_i[3], down_duty[3], down_areas[3];
@@ -211,16 +231,9 @@ typedef struct {
 		hfi_sweep_t scan;
 		struct {
 			hfi_pair_t pairs[4];
-			union {
-				hfi_carrier_t carrier;
-				volatile uint32_t words[(sizeof(hfi_carrier_t) + 15) / 16][4];
-			};
+			hfi_carrier_t carrier;
 		};
 	};
-	int missing, stage, idle, burst, rest;
-	bool probing, wind, v0_only, configured, follow_axis;
-	uint8_t next;
-	float inv_l, inv_band, dv;
 } hfi_sat_t;
 
 // A terminal status latches until reset. The application must leave HFI
@@ -280,12 +293,20 @@ static inline uint32_t hfi_sat_margin(const hfi_sat_t *s, const hfi_settings_t *
 	return hfi_sat_near_sample(s) ? top / 32 : 0;
 }
 
+// Optional hint: supply already-computed (cos(s->angle), sin(s->angle)) from the
+// FOC loop so hfi_sat_pulse can rotate by a tiny speed advance without recomputing sincos.
+static inline __attribute__((always_inline)) void hfi_sat_set_unit(hfi_sat_t *s, float c, float sn) {
+	s->angle_unit.x = c;
+	s->angle_unit.y = sn;
+	s->angle_unit_valid = true;
+}
+
 // The rotating carrier uses several currents to suppress ripple. With a
 // slow PWM rate and Lq much larger than Ld, a PI tuned to their mean can
 // be unstable through that delay. Limit its proportional term on this path.
 static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
 	if (s->cal.mode == HFI_ROTATING && !s->probing && s->status == HFI_TRACKING) {
-		float limit = .38f * c->ld / c->dt;
+		float limit = .38f * c->ld * (s->inv_dt > 0.f ? s->inv_dt : (1.f / c->dt));
 		if (kp > limit) {
 			return limit;
 		}
