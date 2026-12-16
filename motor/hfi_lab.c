@@ -115,12 +115,32 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	reply(out, sizeof(out));
 }
 
-bool hfi_lab_busy(void) {
-	return operation != LAB_STATUS;
-}
-
-void hfi_lab_cancel(void) {
-	cancelled = true;
+// Read requests may proceed during a bench operation. A drive command
+// cancels the test and is consumed here. Always pass on an emergency stop.
+bool hfi_lab_allow(uint8_t id) {
+	if (operation == LAB_STATUS) {
+		return true;
+	}
+	static const uint8_t allowed[] = {
+		COMM_ALIVE, COMM_GET_VALUES, COMM_GET_VALUES_SELECTIVE, COMM_GET_VALUES_SETUP,
+		COMM_GET_VALUES_SETUP_SELECTIVE, COMM_GET_MCCONF, COMM_GET_APPCONF, COMM_FW_VERSION, COMM_FW_INFO
+	};
+	static const uint8_t stop[] = {
+		COMM_MOTOR_ESTOP, COMM_SET_CURRENT, COMM_SET_CURRENT_REL, COMM_SET_CURRENT_BRAKE,
+		COMM_SET_HANDBRAKE, COMM_SET_RPM, COMM_SET_DUTY, COMM_SET_POS
+	};
+	for (unsigned i = 0; i < sizeof(allowed); i++) {
+		if (id == allowed[i]) {
+			return true;
+		}
+	}
+	for (unsigned i = 0; i < sizeof(stop); i++) {
+		if (id == stop[i]) {
+			cancelled = true;
+			return id == COMM_MOTOR_ESTOP;
+		}
+	}
+	return false;
 }
 
 void hfi_lab_alive(hfi_reply_t reply) {
@@ -143,7 +163,7 @@ __attribute__((cold)) bool hfi_lab_request(const uint8_t *data, unsigned len, hf
 	unsigned op = data[4];
 	if (op == LAB_STATUS || op == LAB_STOP) {
 		if (op == LAB_STOP) {
-			hfi_lab_cancel();
+			cancelled = true;
 		}
 		reply_status(reply, op, operation ? LAB_BUSY : LAB_IDLE, 0, NULL);
 	} else if (reply != comm_usb_send_packet) {
@@ -158,7 +178,7 @@ __attribute__((cold)) bool hfi_lab_request(const uint8_t *data, unsigned len, hf
 }
 
 static void finish(unsigned code) {
-	mcpwm_foc_hfi_switch(drive.motor, false);
+	mcpwm_foc_hfi_switch(false);
 	drive.error = code;
 	__DMB();
 	hfi_lab_active = false;
@@ -174,7 +194,7 @@ static inline uint32_t ticks_left(bool v7) {
 
 // The compares written now are preloaded, not the duty that produced
 // the current sample. Keep the two banks separate, including at start.
-FOC_ICODERAM static bool output(bool v7, hfi_vec_t volts, float bus) {
+static bool output(bool v7, hfi_vec_t volts, float bus) {
 	if (!(volts.x * volts.x + volts.y * volts.y < 9.1f * 9.1f)) {
 		finish(LAB_LIMIT);
 		return false;
@@ -273,7 +293,7 @@ static void pulse_gain(drive_t *d, motor_state_t *st) {
 			(k - c->foc_current_kp - c->foc_current_ki * d->cfg.dt) * (st->iq_target - q);
 }
 
-FOC_ICODERAM void hfi_lab_adc(bool v7, const float *sample) {
+void hfi_lab_adc(bool v7, const float *sample) {
 	drive_t *d = &drive;
 	if (!d->ticks && v7) {
 		return;
@@ -330,7 +350,7 @@ FOC_ICODERAM void hfi_lab_adc(bool v7, const float *sample) {
 			finish(LAB_NOT_IDLE);
 			return;
 		}
-		mcpwm_foc_hfi_switch(m, true);
+		mcpwm_foc_hfi_switch(true);
 	}
 	// V7 must write its pending half before reducing the last scan.
 	compare_t applied = d->applied;
@@ -401,7 +421,7 @@ FOC_ICODERAM void hfi_lab_adc(bool v7, const float *sample) {
 			pulse_gain(d, st);
 		}
 		st->max_duty = fast ? .42f : .08f;
-		mcpwm_foc_hfi_pi(m);
+		mcpwm_foc_hfi_pi();
 		st->i_abs = sqrtf(norm2);
 		st->duty_now = SIGN(st->vq) * NORM2_f(st->mod_d, st->mod_q) * m->p_duty_norm;
 		float scale = st->v_bus * (2.f / 3.f);

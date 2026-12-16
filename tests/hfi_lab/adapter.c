@@ -77,7 +77,8 @@ motor_all_state_t *mcpwm_foc_hfi_idle(void) {
 	return board.motor.m_state == MC_STATE_OFF ? &board.motor : NULL;
 }
 
-void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool enabled) {
+void mcpwm_foc_hfi_switch(bool enabled) {
+	motor_all_state_t *m = &board.motor;
 	assert(locked);
 	if (enabled) {
 		assert(m->m_state == MC_STATE_OFF);
@@ -101,7 +102,8 @@ void mcpwm_foc_hfi_duty(uint32_t a, uint32_t b, uint32_t c) {
 	tim.CCR3 = c;
 }
 
-void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
+void mcpwm_foc_hfi_pi(void) {
+	motor_all_state_t *m = &board.motor;
 	assert(fabsf(m->m_motor_state.id_target) <= .40f * drive.cfg.current);
 	assert(fabsf(m->m_motor_state.iq_target) <= (operation == LAB_CALIBRATE ? .68f * drive.cfg.current : 5.f));
 	control_current(m, m->p_dt);
@@ -190,7 +192,7 @@ static void job(int op, int test, int result, int expected_starts) {
 	assert(!hfi_lab_request(request, sizeof(request), comm_usb_send_packet, true));
 	assert(response[7] == LAB_NOT_IDLE);
 	hfi_lab_execute(comm_usb_send_packet);
-	assert(!locked && !hfi_lab_active && !hfi_lab_busy() && mcpwm_foc_hfi_idle());
+	assert(!locked && !hfi_lab_active && operation == LAB_STATUS && mcpwm_foc_hfi_idle());
 	assert(response[0] == 160 && !memcmp(response + 1, request, sizeof(request)));
 	if (response[7] != result || (expected_starts >= 0 && starts != (unsigned)expected_starts)) {
 		fprintf(stderr, "op %d test %d result %u expected %d starts %u stops %u\n",
@@ -260,7 +262,27 @@ static void select_response(const char *name, int expected, float amps, double s
 	assert(starts && stops == starts && ms - start < 15000 && !plant.outside && !plant.inv.early);
 }
 
+static void packet_check(void) {
+	for (unsigned id = 0; id <= UINT8_MAX; id++) {
+		operation = LAB_STATUS;
+		cancelled = false;
+		assert(hfi_lab_allow(id) && !cancelled);
+		operation = LAB_SCAN;
+		bool read = id == COMM_ALIVE || id == COMM_GET_VALUES || id == COMM_GET_VALUES_SELECTIVE ||
+				id == COMM_GET_VALUES_SETUP || id == COMM_GET_VALUES_SETUP_SELECTIVE ||
+				id == COMM_GET_MCCONF || id == COMM_GET_APPCONF || id == COMM_FW_VERSION || id == COMM_FW_INFO;
+		bool stop = id == COMM_MOTOR_ESTOP || id == COMM_SET_CURRENT || id == COMM_SET_CURRENT_REL ||
+				id == COMM_SET_CURRENT_BRAKE || id == COMM_SET_HANDBRAKE || id == COMM_SET_RPM ||
+				id == COMM_SET_DUTY || id == COMM_SET_POS;
+		assert(hfi_lab_allow(id) == (read || id == COMM_MOTOR_ESTOP));
+		assert(cancelled == stop);
+	}
+	operation = LAB_STATUS;
+	cancelled = false;
+}
+
 int main(void) {
+	packet_check();
 	for (int i = 0; i < 3; i++) {
 		for (int k = 0; k < 194; k++) {
 			unsigned *r = capture[i][k];
@@ -278,7 +300,7 @@ int main(void) {
 	for (int n = 0; n <= 6; n++) {
 		assert(!hfi_lab_request(r, n, comm_usb_send_packet, false));
 	}
-	assert(!hfi_lab_busy() && !starts);
+	assert(operation == LAB_STATUS && !starts);
 	job(LAB_FORWARD, NORMAL, LAB_NO_PROFILE, 0);
 	job(LAB_SCAN, NORMAL, HFI_CAL_OK, 1);
 	job(LAB_SCAN, CANCEL, HFI_CAL_ABORTED, 1);

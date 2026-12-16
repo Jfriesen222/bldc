@@ -10,7 +10,7 @@ $(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_calibration.o hfi_lab.o hfi_fo
 $(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_lab.o): COPT += -fno-inline-small-functions
 
 # Keep FOC and the interpreter at -O2. Size-optimize the legacy BLDC
-# controller, image handling, serialization and free-shaft identification.
+# controller, image handling, serialization and calibration.
 HFI_SIZE_OBJS = lbm_flat_value.o lbm_image.o symrepr.o heap.o confgenerator.o \
-	string_extensions.o print.o terminal.o hfi_calibration.o mcpwm.o
+	string_extensions.o print.o terminal.o hfi_calibration.o hfi_lab.o mcpwm.o
 $(addprefix $(BUILDDIR)/obj/,$(HFI_SIZE_OBJS)): COPT += -Os -fno-align-functions

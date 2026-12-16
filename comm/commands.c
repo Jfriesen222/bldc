@@ -234,34 +234,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		if (!hfi_lab_request(data, len, reply_func, is_blocking)) {
 			return;
 		}
-	} else if (hfi_lab_busy()) {
-		// Keep the drive settings stable for the duration of a bounded test.
-		switch (packet_id) {
-		case COMM_ALIVE:
-		case COMM_GET_VALUES:
-		case COMM_GET_VALUES_SELECTIVE:
-		case COMM_GET_VALUES_SETUP:
-		case COMM_GET_VALUES_SETUP_SELECTIVE:
-		case COMM_GET_MCCONF:
-		case COMM_GET_APPCONF:
-		case COMM_FW_VERSION:
-		case COMM_FW_INFO:
-			break;
-		case COMM_MOTOR_ESTOP:
-			hfi_lab_cancel();
-			break;
-		case COMM_SET_CURRENT:
-		case COMM_SET_CURRENT_REL:
-		case COMM_SET_CURRENT_BRAKE:
-		case COMM_SET_HANDBRAKE:
-		case COMM_SET_RPM:
-		case COMM_SET_DUTY:
-		case COMM_SET_POS:
-			hfi_lab_cancel();
-			return;
-		default:
-			return;
-		}
+	} else if (!hfi_lab_allow(packet_id)) {
+		return;
 	}
 #endif
 

@@ -175,7 +175,8 @@ FOC_ICODERAM void mcpwm_foc_hfi_duty(uint32_t a, uint32_t b, uint32_t c) {
 	TIMER_UPDATE_DUTY_M1(a, b, c);
 }
 
-void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
+void mcpwm_foc_hfi_switch(bool run) {
+	motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
 	m->m_motor_released = !run;
 	m->m_phase_override = run;
 	m->m_phase_now_override = 0;
@@ -197,7 +198,8 @@ void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
 	}
 }
 
-FOC_ICODERAM void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
+FOC_ICODERAM void mcpwm_foc_hfi_pi(void) {
+	motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
 	control_current(m, m->p_dt);
 }
 #endif
