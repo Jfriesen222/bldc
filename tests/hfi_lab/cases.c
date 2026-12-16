@@ -23,7 +23,16 @@ static const stop_t skate_loops[STOPS] = {{25.125e-6, 1.e5, .01326977 / 25.125e-
 #define QS_MAP(key, kind, ld, lq, pm)                                                                           \
 	{{key, .0025, ld, lq, pm, 150., .0016, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, kind, NULL}, 72, .16117, 30000}
 
+#define HAIRPIN_CASE(key, kind, current, adc)                                                                  \
+	{{.name = key, .r = .0048, .ld = 37e-6, .lq = 109e-6, .pm = .0176, .rated = current,                     \
+			.inertia = .0035, .pairs = 4, .slot = .2, .damper = .125, .tau = 90e-6, .model = kind}, 72, adc, 30000}
+
 static const spec_t models[] = {
+		HAIRPIN_CASE("hairpin", HAIRPIN, 150., .16117),
+		HAIRPIN_CASE("hairpin_thin", HAIRPIN_THIN, 150., .16117),
+		HAIRPIN_CASE("hairpin_weak", HAIRPIN_WEAK, 150., .16117),
+		HAIRPIN_CASE("hairpin_dc", HAIRPIN_DC, 150., .16117),
+		HAIRPIN_CASE("hairpin_300", HAIRPIN, 300., .252),
 		QS_MAP("qs138_90", QS90, 32.75e-6, 39.88e-6, .01145),
 		QS_MAP("qs138_90_bias", QS90_BIAS, 24.64e-6, 30.00e-6, .01350),
 		QS_MAP("qs138_90_light", QS90_LIGHT, 35.24e-6, 45.06e-6, .00902),

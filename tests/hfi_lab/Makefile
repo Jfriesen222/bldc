@@ -207,3 +207,4 @@ distortion: both
 test: check field fit motion demo noise
 
 include qs138/model.mk
+include hairpin/model.mk

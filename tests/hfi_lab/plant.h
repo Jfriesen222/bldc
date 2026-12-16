@@ -16,6 +16,10 @@ typedef enum {
 	BIASED,
 	SIXTH,
 	QS138,
+	HAIRPIN,
+	HAIRPIN_THIN,
+	HAIRPIN_WEAK,
+	HAIRPIN_DC,
 	LRK,
 	TEN,
 	SKATE,
@@ -35,6 +39,10 @@ typedef enum {
 	BALDOR,
 	BRUSA
 } model_t;
+
+static inline bool hairpin_motor(model_t m) {
+	return m >= HAIRPIN && m <= HAIRPIN_DC;
+}
 
 static inline bool qs_motor(model_t m) {
 	return m == QS138 || (m >= QS90 && m <= QS90_LIGHT);
@@ -88,7 +96,7 @@ typedef struct {
 typedef struct {
 	// d,q are flux linkage states, including magnets.
 	double d, q, z, zd, zq, theta, speed;
-	vec_t lag[RELAXATION_POLES]; // rotor flux minus each slow internal state
+	vec_t lag[RELAXATION_POLES]; // rotor lag flux, or stationary winding currents for hairpin
 	double lag_z[RELAXATION_POLES];
 	vec_t memory[STOPS];
 } state_t;

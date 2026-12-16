@@ -44,9 +44,16 @@ static void gradient(plant_t p) {
 				}
 			}
 		}
+		if (hairpin_motor(m->model)) {
+			for (int j = 0; j < RELAXATION_POLES; j++) {
+				x.lag[j].x = .1 * m->rated * random_signed(&seed);
+				x.lag[j].y = .1 * m->rated * random_signed(&seed);
+			}
+		}
 		state_t d1 = x, d2 = x, q1 = x, q2 = x, t1 = x, t2 = x;
-		// Differentiate with z held constant, hence dr/dlambda = I.
-		for (int j = 0; j < RELAXATION_POLES; j++) {
+		// Hold stationary hairpin branch currents fixed. Other models
+		// store flux minus each slow state, hence dr/dlambda = I.
+		for (int j = 0; j < RELAXATION_POLES && !hairpin_motor(m->model); j++) {
 			d1.lag[j].x += eps;
 			d2.lag[j].x -= eps;
 			q1.lag[j].y += eps;
@@ -618,7 +625,8 @@ void check_physics(void) {
 			"steep", "roundpm", "lrk", "ten", "skate_dc", "skate", "magnet", "magnet_hot", "magnet_six",
 			"magnet_weak", "magnet_linear", "lrk_ac", "ten_ac", "wide_dc", "wide", "short_dc", "short",
 			"skate_delta", "faded", "faded_dc", "qs138_70", "qs138_90", "qs138_90_bias",
-			"qs138_90_light", "qs138_v3", "qs138_5k", "qs138_5k_ll"};
+			"qs138_90_light", "qs138_v3", "qs138_5k", "qs138_5k_ll", "hairpin", "hairpin_weak",
+			"hairpin_thin", "hairpin_dc", "hairpin_300"};
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		gradient(model(names[i]));
 	}
@@ -633,6 +641,8 @@ void check_physics(void) {
 	energy("baldor");
 	energy("brusa");
 	energy("interior");
+	energy("hairpin");
+	energy("hairpin_thin");
 	qs_impedance();
 	energy("qs138_70");
 	energy("qs138_90");

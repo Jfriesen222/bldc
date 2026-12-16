@@ -2,6 +2,7 @@
 // the float controller: no plant state (including the rotor angle) is an input
 // to the estimator.
 #include "plant.h"
+#include "hairpin/model.h"
 #include "relaxation.h"
 #include <math.h>
 #include <stdio.h>
@@ -301,8 +302,15 @@ static field_t evaluate(const machine_t *m, state_t s, const field_t *last, tens
 	return f;
 }
 
+static inline field_t step_field(const plant_t *p, state_t *x, double dt, const field_t *last, tensor_t *k) {
+	if (hairpin_motor(p->m.model)) {
+		return hairpin_field(&p->m, x, p, dt);
+	}
+	return evaluate(&p->m, *x, last, k);
+}
+
 field_t magnetic_field(const machine_t *m, state_t s) {
-	return evaluate(m, s, NULL, NULL);
+	return hairpin_motor(m->model) ? hairpin_field(m, &s, NULL, 0) : evaluate(m, s, NULL, NULL);
 }
 
 void initialize(plant_t *p, double theta, double speed) {
@@ -380,6 +388,10 @@ static state_t advance(const plant_t *p, vec_t v, state_t x, field_t f, double d
 	}
 	if (m->damper > 0) {
 		double d = f.pd - m->pm, q = f.pq;
+		if (hairpin_motor(m->model)) {
+			d = f.static_d - m->pm;
+			q = f.static_q;
+		}
 		if (m->pm_cos || m->pm_sin) {
 			d -= m->pm * m->pm_cos * cos(6 * x.theta);
 			q -= m->pm * m->pm_sin * sin(6 * x.theta);
@@ -446,7 +458,7 @@ vec_t predict_current(const plant_t *p, vec_t v, double dt) {
 	if (p->m.stops) {
 		stop_advance(&p->m, &p->x, &x, dt);
 	}
-	return evaluate(&p->m, x, &p->at, NULL).i;
+	return step_field(p, &x, dt, &p->at, NULL).i;
 }
 
 // Explicit midpoint. Split exactly on every PWM edge and every dead interval.
@@ -475,7 +487,7 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 		if (dt > 1.e-6) {
 			// Trapezoidal correction on the first half interval. Without
 			// this, O(h^2) flux error would look like sensor curvature.
-			field_t trial = evaluate(&p->m, mid, &start, NULL);
+			field_t trial = step_field(p, &mid, .5 * dt, &start, NULL);
 			state_t x = advance(p, v, mid, trial, .5 * dt);
 			mid.d = .5 * (mid.d + x.d);
 			mid.q = .5 * (mid.q + x.q);
@@ -492,7 +504,7 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 			}
 		}
 		tensor_t k[RELAXATION_POLES];
-		field_t f = evaluate(&p->m, mid, &start, k);
+		field_t f = step_field(p, &mid, .5 * dt, &start, k);
 		state_t end = advance(p, v, mid, f, dt);
 		quadrature_t quad = {.mid = &mid};
 		double ac_heat = branches ? relax(branches, &p->x, &end, dt, k, &quad, tau, decay, ramp) : 0;
@@ -503,7 +515,7 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 			if (p->m.stops) {
 				stop_advance(&p->m, &p->x, &end, dt);
 			}
-			field_t pred = evaluate(&p->m, end, &f, NULL);
+			field_t pred = step_field(p, &end, dt, &f, NULL);
 			double d = -dt * resistance * ((start.id - 2 * f.id + pred.id) / 6. + quad.mean.x);
 			double q = -dt * resistance * ((start.iq - 2 * f.iq + pred.iq) / 6. + quad.mean.y);
 			end.d += d;
@@ -526,8 +538,8 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 		if (p->wave.score) {
 			p->wave.loss += ac_heat;
 		}
+		p->at = step_field(p, &end, dt, &f, NULL);
 		p->x = end;
-		p->at = evaluate(&p->m, p->x, &f, NULL);
 		vec_t i = p->at.i;
 		vec_t previous = p->sensed;
 		p->sensed.x = i.x + (p->sensed.x - start.i.x) * decay - (i.x - start.i.x) * ramp;

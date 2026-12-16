@@ -5,7 +5,7 @@ QS_MOTORS := qs138_70 qs138_v3 qs138_5k qs138_5k_ll qs138_90 qs138_90_bias qs138
 .PHONY: qs138 qs138-30000 qs138-40000
 qs138: qs138-30000 qs138-40000
 qs138-30000 qs138-40000: both | $(FE)
-	$(AWK) -v hz=$(@:qs138-%=%) -v motors="$(QS_MOTORS)" -f qs138/plan.awk >$(FE)/$@.plan
+	$(AWK) -v hz=$(@:qs138-%=%) -v motors="$(QS_MOTORS)" -f study.awk >$(FE)/$@.plan
 	@set -e; for exe in lab lab_low; do \
 		out=$(FE)/$@-$$exe.csv; \
 		env -i PATH="$$PATH" MOTOR_ERR=0.5 DRAG=0.006 $(BUILD)/$$exe study <$(FE)/$@.plan >$$out; \

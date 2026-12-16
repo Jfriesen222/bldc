@@ -7,6 +7,7 @@ The host simulation and the opt-in MK3 test firmware share a C estimator and com
 * [Method and calibration](METHOD.md) explains the existing HFI modes, the derivation, pulse timing and the controller interface.
 * [Motor and inverter models](MODEL.md) describes the field solutions, materials, errors, mechanics and measured MK3 noise.
 * [QS138](QS138.md) records the 90H teardown, nonlinear field checks, winding variants and paired V4 comparison.
+* [Hairpin](hairpin/README.md) models the SIA155-48 winding, uncertain magnetics and sensitivity to cogging.
 * [Injection spectra](SPECTRUM.md) compares the startup burst and steady tones across shunt layouts.
 * [Results and limitations](RESULTS.md) covers blind starts, failures, independent checks, flash and interrupt deadlines.
 * [Estimator](../../motor/hfi_saturation.c) and [calibration](../../motor/hfi_calibration.c) have no dependency on the plant or test data.
@@ -24,6 +25,7 @@ The first target builds phase and three-low-side shunt variants. It checks physi
 
 | Additional target | Work |
 | --- | --- |
+| `hairpin` and `hairpin-verify` | Five SIA155 scenarios at two rates, plus independent winding and energy checks. |
 | `matrix` | 1,680 paired trials per layout at 40 kHz. Allow time for fresh free-shaft calibration on every assembly. |
 | `followup` | Two variants of a shorter 12-slot, 14-pole motor, 160 pairs per layout. |
 | `drift` | Reduce magnet remanence by 8%. Compare fresh commissioning with keeping the original settings. |
