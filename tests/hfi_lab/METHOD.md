@@ -175,7 +175,7 @@ Account for the timer preload. A write and the half-cycle whose current was just
 
 A current sign change leaves the rotor moving in its original direction. The voltage observer stays in control at speed. The commanded crossover is bounded to 30–340 electrical rad/s. Under load the effective threshold is at least |Iq requested| R / ψ, capped at 375 rad/s, so the EMF near handover is comparable to the resistive drop. On the way down, seed HFI at 85% of the threshold, or up to 95% of the load term under braking. Slots and curvature establish their reference before torque resumes.
 
-A correction to angle also appears as a transient speed. In this mode the fast speed filter has a 2.5 ms time constant. During braking, allow three time constants for that transient to decay before returning to the voltage observer on the two speed estimates. Sustained clipping has a separate exit.
+A correction to angle also appears as a transient speed. In this mode the fast speed filter has a 2.5 ms time constant. During braking, allow three time constants for that transient to decay and require both speeds to clear the crossover by 15% (capped at 375 rad/s) before returning to the voltage observer. This prevents a lagging estimate from switching back twice on the way down. Sustained clipping has a separate exit.
 
 With PWM off, keep a lagging copy of the measured terminal-voltage vector. The signed area between this vector and the current one gives direction. Above both 0.12 V and 400/3 electrical rad/s, use E = jωψ to initialize the flux, speed and current integrators. An off interval shorter than 5 ms is completed with the bridge off. An uninterrupted reversal needs no extra wait. This path is separate from the stand-alone two-window catch test.
 

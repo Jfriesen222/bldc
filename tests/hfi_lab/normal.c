@@ -139,8 +139,10 @@ static void run(int rate, int direction, bool ramp, int observer) {
 
 // No imposed motion. Torque must accelerate the inertia, carry the
 // observer across a reversal, and restart HFI on the way through zero.
-static void free_shaft(int rate, int direction) {
-	setup(1.71f * direction, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+static double free_shaft(int rate, int direction, int trial) {
+	float angle = trial ? trial * .40915f : 1.71f;
+	setup(angle * direction, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	plant.rng += trial * 10123;
 	int changes = 0;
 	double forward = 0., worst = 0.;
 	for (int n = 0; n < rate * 3 / 5; n++) {
@@ -152,11 +154,14 @@ static void free_shaft(int rate, int direction) {
 			worst = fmax(worst, fabs(error()));
 		}
 	}
-	printf("%dHz free %d switches %d speed %.1f to %.1f rad/s worst %.2f peak %.2f\n",
-			rate, direction, changes, forward, direction * plant.x.speed, worst, plant.max_current);
-	fflush(stdout);
+	if (!trial || changes != 3 || worst >= 35) {
+		printf("%dHz free %d trial %d switches %d speed %.1f to %.1f rad/s worst %.2f peak %.2f\n",
+				rate, direction, trial, changes, forward, direction * plant.x.speed, worst, plant.max_current);
+		fflush(stdout);
+	}
 	assert(!plant.outside && !plant.inv.early && plant.max_current < 35);
 	assert(changes == 3 && forward > 350 && direction * plant.x.speed < -350 && worst < 35);
+	return worst;
 }
 
 // A high-current command can accelerate the free rotor all the way
@@ -434,6 +439,13 @@ int main(int argc, char **argv) {
 		ok &= reversals(rate, false, full);
 		ok &= reversals(rate, true, full);
 		ok &= restarts(rate, full);
+		double worst = 0.;
+		for (int i = 0; i < (full ? 60 : 1); i++) {
+			for (int dir = -1; dir <= 1; dir += 2) {
+				worst = fmax(worst, free_shaft(rate, dir, i));
+			}
+		}
+		if (full) printf("%dHz 120 free reversals, worst %.2f deg\n", rate, worst);
 		if (full) continue;
 		pulses(rate, false);
 		pulses(rate, true);
@@ -441,7 +453,6 @@ int main(int argc, char **argv) {
 			for (int mode = HFI_AXIS; mode <= HFI_AXIS_SIX; mode++) {
 				reenter(rate, mode, dir);
 			}
-			free_shaft(rate, dir);
 			run(rate, dir, false, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
 			run(rate, dir, true, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
 			run(rate, dir, true, FOC_OBSERVER_MXV);

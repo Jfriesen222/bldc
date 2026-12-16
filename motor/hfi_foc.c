@@ -175,6 +175,11 @@ bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], floa
 		if (m->m_hfi.observer_zero_time < 3.f * HFI_SAT_SPEED_TAU) {
 			m->m_hfi.observer_zero_time += h->cfg.dt;
 		}
+		// During braking a lagging observer can enter HFI just above the
+		// nominal crossover. Keep the hysteresis on the return trip too.
+		if (braking) {
+			threshold = fminf(1.15f * threshold, HANDOVER_LIMIT);
+		}
 		bool crossed = speed > threshold && tracker > threshold &&
 				(!braking || m->m_hfi.observer_zero_time >= 3.f * HFI_SAT_SPEED_TAU);
 		// Keep the stock injection ceiling and release a saturated
