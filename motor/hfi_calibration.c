@@ -135,7 +135,7 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 	float dwell = .5f * fminf(.020f, 100.f * dt);
 	float level = .15f * d->cfg->current;
 	for (int trial = 0; trial < 4; trial++) {
-		float swing = 0;
+		float swing = 0, drift = 0;
 		int width = (int)ceilf(dwell / dt);
 		for (int side = 0; side < 2; side++) {
 			float start = s->angle;
@@ -150,12 +150,15 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 			if (fabsf(angle) > 1.25f) {
 				return HFI_CAL_MOTION;
 			}
-			if (side && fabsf(angle - 2.f * swing) > .48f) {
-				return HFI_CAL_MOTION;
-			}
 			swing += .5f * angle;
+			drift += .5f * sign * angle;
 		}
-		if (fabsf(swing) > .048f) {
+		if (fabsf(drift) > .24f) {
+			return HFI_CAL_MOTION;
+		}
+		// Cogging can pull the rotor the same way after both impulses.
+		// The smaller signed excursion must also clear the noise floor.
+		if (fabsf(swing) > fmaxf(.048f, fabsf(drift) + .015f)) {
 			result->invert = swing < 0;
 			return HFI_CAL_OK;
 		}

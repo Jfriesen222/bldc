@@ -204,7 +204,7 @@ distortion: both
 		done; \
 	done
 
-test: check field fit motion demo noise
+test: check field fit motion demo noise hairpin-polarity
 
 include qs138/model.mk
 include hairpin/model.mk

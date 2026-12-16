@@ -16,6 +16,17 @@ hairpin-fit: $(HAIRPIN_DIR)/fit
 hairpin-verify: $(HAIRPIN_DIR)/verify
 	$<
 
+# A cogging detent can move the shaft in the same direction after both
+# current commands. Exercise real commissioning, including the retries.
+.PHONY: hairpin-polarity
+hairpin-polarity: both | $(HAIRPIN_DIR)
+	@set -e; for exe in lab lab_low; do \
+		out=$(HAIRPIN_DIR)/$$exe-polarity.csv; \
+		env -i PATH="$$PATH" MOTOR_ERR=.5 DRAG=.006 $(BUILD)/$$exe cal <hairpin/repro/$$exe-cal.jobs >$$out; \
+		$(AWK) -F, 'NR>1 {if (NF!=15 || $$5 || $$7 || $$15) exit 1} END {if (NR<2) exit 1}' $$out; \
+	done
+	@echo 'Hairpin polarity checks passed'
+
 hairpin: hairpin-30000 hairpin-40000
 hairpin-30000 hairpin-40000: both | $(HAIRPIN_DIR)
 	$(AWK) -v hz=$(@:hairpin-%=%) -v motors="$(HAIRPIN_CASES)" -v base=58300000 \

@@ -79,3 +79,9 @@ Each of two rates (30 and 40 kHz zero-vector events) and two three-shunt layouts
 Each rate/layout cell is out of 64, each total out of 256. Pass requires no abort or refusal, RMS error ≤15° electrical, peak ≤1.2 pu. No commissioning refusal occurred in this plan. The 18 V4 nominal failures were all under stress with RMS above 90°. The new method's nominal worst RMS was 2.14°, peak 1.037 pu. For the 300 A case these were 3.21° and 1.027 pu. On the weak case **seven wrong poles and eleven aborts** demonstrate that successful commissioning alone is insufficient. Results share assemblies and are scenario tests, not failure probabilities.
 
 See [failure replays and one-factor tests](repro/README.md) for the affected board, inputs and diagnostics.
+
+## Checking the two displacements
+
+On board 58604000 the two sign-normalized moves measured −0.1216 and +0.0223 rad. Averaging them gave −0.0497 rad, just past the 0.048 rad decision threshold. Both moves went in the same physical direction. The calibration now also requires the smaller excursion to exceed 0.015 rad in the expected direction. Otherwise it repeats with a longer impulse within the original limit. Run `make hairpin-polarity` to re-commission all eleven assemblies associated with those failures.
+
+For a separate low-side test, use the first line of [the calibration inputs](repro/lab_low-cal.jobs). For i from 0 through 359, replace the noise seed with 61282000 + 7i, the board with that seed minus two, and the initial electrical degrees with (41.713 + 137.5077i) modulo 360 rounded to six significant figures. With identical measured inductances and DRAG=.006, MOTOR_ERR=.5, the original decision inverted 14 of 355 accepted profiles. The two-direction check inverted none. Both refused the other five before the impulse test. Mean time over all attempts increased from 232 to 264 ms. This tests a hypothetical cogging amplitude and phase.
