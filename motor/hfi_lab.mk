@@ -9,10 +9,10 @@ USE_OPT += -DHFI_LAB -DHFI_SAT_FOC -DHFI_SAT_LOW_SIDE=0 -fstack-usage
 # Word-align ordinary functions on this image. Keep the existing 16-byte
 # flash alignment on the current loop, HFI and interpreter hot paths.
 USE_OPT += -falign-functions=4
-HFI_FAST_OBJS = mcpwm_foc.o foc_math.o mc_interface.o hfi_saturation.o hfi_foc.o \
+HFI_FAST_OBJS = mcpwm_foc.o foc_math.o mc_interface.o foc_flux.o hfi_saturation.o hfi_foc.o \
 	eval_bc.o eval_cps.o utils_math.o
 $(addprefix $(BUILDDIR)/obj/,$(HFI_FAST_OBJS)): COPT += -falign-functions=16
-$(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_calibration.o hfi_lab.o hfi_foc.o): COPT += -ffp-contract=off
+$(addprefix $(BUILDDIR)/obj/,foc_flux.o hfi_saturation.o hfi_calibration.o hfi_lab.o hfi_foc.o): COPT += -ffp-contract=off
 $(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_lab.o): COPT += -fno-inline-small-functions
 # The estimator keeps the small vector helpers inline and uses word
 # stores during reset. Preserve flash alignment for the trigger paths.

@@ -426,19 +426,21 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
-// The extended image shares one RAM copy between running and coasting.
-// Other builds retain the original inline path.
+// The extended image shares one RAM copy of the legacy observers between
+// running and coasting, while dispatching the saturated flux observer inline
+// to avoid wrapper overhead on the hot path.
 #if defined(FOC_FLUX_OBSERVER) && defined(FOC_ICODERAM)
 FOC_ICODERAM static __attribute__((unused, noinline, optimize("Os")))
-#else
-static inline __attribute__((always_inline))
-#endif
-void foc_observer_update(float v_alpha, float v_beta,
+void foc_observer_update_legacy(float v_alpha, float v_beta,
 		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+#else
+static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
+		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+#endif
 
 	mc_configuration *conf_now = motor->m_conf;
 
-#ifdef FOC_FLUX_OBSERVER
+#if defined(FOC_FLUX_OBSERVER) && !defined(FOC_ICODERAM)
 	if (conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
 		bool forced = motor->m_phase_observer_override || motor->m_cc_was_hfi;
 #ifdef HFI_SAT_FOC
@@ -653,6 +655,27 @@ void foc_observer_update(float v_alpha, float v_beta,
 	// Then the state->x1 and state->x2 (which are the alpha and beta fluxes) are set as lambda*sin and lambda*cos
 	// The d flux each time would have a residual after transform from ab to dq. This can be used as an input to the flux estimator
 }
+
+#if defined(FOC_FLUX_OBSERVER) && defined(FOC_ICODERAM)
+static inline __attribute__((always_inline)) void foc_observer_update(float v_alpha, float v_beta,
+		float i_alpha, float i_beta, float dt, observer_state *state, float *phase, motor_all_state_t *motor) {
+	const mc_configuration *conf_now = motor->m_conf;
+	if (conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
+		bool forced = motor->m_phase_observer_override || motor->m_cc_was_hfi;
+#ifdef HFI_SAT_FOC
+		forced = forced && conf_now->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT;
+#endif
+		if (phase && motor->m_flux.lq > 0.0f && motor->m_control_mode < CONTROL_MODE_HANDBRAKE && !forced) {
+			foc_flux_update(motor, state, phase, i_alpha, i_beta, dt);
+			return;
+		}
+		if (motor->m_flux.tracking) {
+			foc_flux_stop(motor);
+		}
+	}
+	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+}
+#endif
 
 static inline void foc_pll_run(float phase, float dt, float *phase_var,
 					float *speed_var, mc_configuration *conf) {
