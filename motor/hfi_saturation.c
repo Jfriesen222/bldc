@@ -355,14 +355,16 @@ HFI_COLD void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration) {
 	s->cal = calibration;
 }
 
-HFI_COLD static void prepare_window(hfi_sat_t *s, const hfi_settings_t *c) {
-	bool low = hfi_sat_low_side(c);
+HFI_COLD static uint32_t ax6_win_mult_slow(const hfi_sat_t *s, bool low) {
 	if (s->cal.mode == HFI_AXIS_SIX && !HFI_WIND(s) && s->cal.a >= 0.f &&
 			(s->cal.a < .03f || (low && s->saliency > .20f && s->cal.a < .10f))) {
-		s->carrier.ax6_win_mult = low && s->cal.a >= .03f ? 1717986919u : 3006477108u;
-	} else {
-		s->carrier.ax6_win_mult = 1u;
+		return low && s->cal.a >= .03f ? 1717986919u : 3006477108u;
 	}
+	return 1u;
+}
+
+HFI_COLD static void prepare_window(hfi_sat_t *s, const hfi_settings_t *c) {
+	s->carrier.ax6_win_mult = ax6_win_mult_slow(s, hfi_sat_low_side(c));
 }
 
 HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain) {
@@ -491,14 +493,6 @@ HFI_ICODE static HFI_NOINLINE void distortion(
 			bus * ((d1 - d2) * (float)ONE_BY_SQRT3)
 		};
 	}
-}
-
-HFI_COLD static uint32_t ax6_win_mult_slow(const hfi_sat_t *s, bool low) {
-	if (!HFI_WIND(s) && s->cal.a >= 0.f &&
-			(s->cal.a < .03f || (low && s->saliency > .20f && s->cal.a < .10f))) {
-		return low && s->cal.a >= .03f ? 1717986919u : 3006477108u;
-	}
-	return 1u;
 }
 
 HFI_ICODE HFI_HOT bool hfi_sat_window3(

@@ -56,6 +56,11 @@ typedef struct {
 	bool odd;
 } hfi_subrate_t;
 static hfi_subrate_t m_sat_sub[2];
+
+static inline void hfi_subrate_clear(hfi_subrate_t *sub) {
+	sub->odd = false;
+	sub->staged = false;
+}
 #else
 FOC_CCMRAM static hfi_foc_t m_sat;
 #define M_SAT(m) (&m_sat)
@@ -3123,9 +3128,7 @@ static __attribute__((noinline)) void hfi_sat_subrate_reenter(
 		if (!hfi_foc_reenter(sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
 			mcpwm_foc_stop_pwm(is_second_motor);
 		} else if (sat->injecting) {
-			hfi_subrate_t *sub = &m_sat_sub[is_second_motor ? 1 : 0];
-			sub->odd = false;
-			sub->staged = false;
+			hfi_subrate_clear(&m_sat_sub[is_second_motor ? 1 : 0]);
 		}
 	}
 }
@@ -3522,6 +3525,15 @@ static __attribute__((noinline)) void shunt_pick_high_current(
 static float m_lo_cur_max_cache[2];
 static float m_lo_cur_max_inv[2];
 
+static inline __attribute__((always_inline)) float duty_i_term_calc(
+		int mi, float iq, float lo_cur_max) {
+	if (UTILS_UNLIKELY(lo_cur_max != m_lo_cur_max_cache[mi])) {
+		m_lo_cur_max_cache[mi] = lo_cur_max;
+		m_lo_cur_max_inv[mi] = 1.0f / lo_cur_max;
+	}
+	return iq * m_lo_cur_max_inv[mi];
+}
+
 FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		bool is_second_motor, bool is_v7) {
 	mc_configuration *conf_now = motor_now->m_conf;
@@ -3907,12 +3919,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				control_was_duty_reset(motor_now, state_now, conf_now);
 			}
 
-			const int mi = is_second_motor ? 1 : 0;
-			if (UTILS_UNLIKELY(conf_now->lo_current_max != m_lo_cur_max_cache[mi])) {
-				m_lo_cur_max_cache[mi] = conf_now->lo_current_max;
-				m_lo_cur_max_inv[mi] = 1.0f / conf_now->lo_current_max;
-			}
-			motor_now->m_duty_i_term = state_now->iq * m_lo_cur_max_inv[mi];
+			motor_now->m_duty_i_term = duty_i_term_calc(
+					is_second_motor ? 1 : 0, state_now->iq, conf_now->lo_current_max);
 			motor_now->duty_was_pi = false;
 		} else if (control_mode == CONTROL_MODE_DUTY &&
 				!(fabsf(motor_now->m_duty_cycle_set) < (duty_abs - 0.01))) {
@@ -3924,12 +3932,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			motor_now->m_br_vq_before = vq_now;
 			motor_now->m_was_control_duty = true;
 
-			const int mi = is_second_motor ? 1 : 0;
-			if (UTILS_UNLIKELY(conf_now->lo_current_max != m_lo_cur_max_cache[mi])) {
-				m_lo_cur_max_cache[mi] = conf_now->lo_current_max;
-				m_lo_cur_max_inv[mi] = 1.0f / conf_now->lo_current_max;
-			}
-			motor_now->m_duty_i_term = state_now->iq * m_lo_cur_max_inv[mi];
+			motor_now->m_duty_i_term = duty_i_term_calc(
+					is_second_motor ? 1 : 0, state_now->iq, conf_now->lo_current_max);
 			state_now->max_duty = motor_now->m_duty_cycle_set;
 			iq_set_tmp = motor_now->m_duty_cycle_set > 0.0 ?
 					conf_now->lo_current_max : -conf_now->lo_current_max;
@@ -3957,9 +3961,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				dt = 2.0f * motor_now->p_dt;
 				fs = 0.5f * motor_now->p_fs;
 			} else if (!sat_now->injecting) {
-				hfi_subrate_t *sub_now = &m_sat_sub[is_second_motor ? 1 : 0];
-				sub_now->odd = false;
-				sub_now->staged = false;
+				hfi_subrate_clear(&m_sat_sub[is_second_motor ? 1 : 0]);
 			}
 #endif
 			bool use_observer = !sat_now->injecting && !motor_now->m_phase_override;
@@ -6193,8 +6195,7 @@ static void stop_pwm_hw(motor_all_state_t *motor) {
 #ifdef HFI_SAT_FOC
 	hfi_foc_stop(M_SAT(motor), motor);
 #ifdef HW_HAS_DUAL_MOTORS
-	m_sat_sub[motor != &m_motor_1].odd = false;
-	m_sat_sub[motor != &m_motor_1].staged = false;
+	hfi_subrate_clear(&m_sat_sub[motor != &m_motor_1]);
 #endif
 #endif
 	motor->m_id_set = 0.0;
