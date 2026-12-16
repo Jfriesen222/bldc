@@ -508,6 +508,15 @@ typedef struct {
 	int n, ramp;
 } wind_t;
 
+// The multi-turn q excitation can reach thousands of radians. Reduce
+// it in constant time before using the same trig as the FOC loop.
+static hfi_vec_t wave(float a) {
+	a -= (int)(a * (1.f / (2.f * (float)M_PI))) * (2.f * (float)M_PI);
+	hfi_vec_t v;
+	utils_fast_sincos_better(a, &v.y, &v.x);
+	return v;
+}
+
 static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	wind_t *w = pattern;
 	hfi_sat_t *s = d->state;
@@ -520,10 +529,11 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 		float p = 6.f * (w->angle - (hfi_sat_low_side(c) ? 1.5f : 3.f) * speed * c->dt);
 		float x[] = {1.f, w->q, s->carrier.operating.y};
 		observe(&w->fit, x, 3, (hfi_vec_t){y, 0}, 1.f);
-		w->si -= y * sinf(p);
-		w->co += y * cosf(p);
-		w->s2 -= y * sinf(p * 2.f);
-		w->c2 += y * cosf(p * 2.f);
+		hfi_vec_t v = wave(p);
+		w->si -= y * v.y;
+		w->co += y * v.x;
+		w->s2 -= y * (2.f * v.x * v.y);
+		w->c2 += y * (v.x * v.x - v.y * v.y);
 	}
 	if (i >= 3 * n + w->ramp || s->status != HFI_TRACKING) {
 		return (hfi_drive_t){.mode = HFI_END};
@@ -534,7 +544,7 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	float u = (i - 3 * n) * c->dt;
 	float scale = smooth((z - .06f) / (.57f * time0)) * smooth(1.f - (u - .06f) / (.57f * time0));
 	float id = HFI_SAT_D_BIAS * smooth(z / .04f) * smooth((time0 - u) / .04f);
-	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * .55f * sinf(27.f * speed * t) : 0;
+	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * .55f * wave(27.f * speed * t).y : 0;
 	s->angle = w->angle = w->next;
 	s->speed = speed * scale;
 	w->next += c->dt * speed * scale;

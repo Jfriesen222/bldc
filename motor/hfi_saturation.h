@@ -8,6 +8,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// Controller settings. Standalone callers may instead supply their own
+// absolute injection voltage in hfi_settings_t.
+static inline bool hfi_sat_tuning_valid(float gain, float scale) {
+	return gain >= .15f && gain <= .60f && scale >= .01f && scale <= 1.20f;
+}
+
 // The compact build keeps the two axis responses and relaxation.
 // A motor requiring a different probe must fail commissioning explicitly.
 #ifdef HFI_SAT_COMPACT

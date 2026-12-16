@@ -4,6 +4,9 @@
 #include "buffer.h"
 #include "conf_general.h"
 #include "confgenerator.h"
+#ifdef HFI_LAB
+#include "motor/hfi_saturation.h"
+#endif
 
 int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *conf) {
 	int32_t ind = 0;
@@ -586,8 +589,7 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->foc_hfi_sat_gain = buffer_get_float16(buffer, 1000, &ind);
 	conf->foc_hfi_sat_scale = buffer_get_float16(buffer, 1000, &ind);
 	if (ind != HFI_MCCONF_LEN || conf->foc_sensor_mode > FOC_SENSOR_MODE_HFI_SAT ||
-			conf->foc_hfi_sat_mode > 6 || !(conf->foc_hfi_sat_gain >= .15f && conf->foc_hfi_sat_gain <= .60f) ||
-			!(conf->foc_hfi_sat_scale >= .70f && conf->foc_hfi_sat_scale <= 1.20f)) {
+			conf->foc_hfi_sat_mode > 6 || !hfi_sat_tuning_valid(conf->foc_hfi_sat_gain, conf->foc_hfi_sat_scale)) {
 		return false;
 	}
 #endif

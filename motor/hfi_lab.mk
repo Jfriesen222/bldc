@@ -9,8 +9,9 @@ $(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_calibration.o hfi_lab.o hfi_fo
 # the byte-wise memset in newlib-nano on every observer handover.
 $(addprefix $(BUILDDIR)/obj/,hfi_saturation.o hfi_lab.o): COPT += -fno-inline-small-functions
 
-# Keep FOC and the interpreter at -O2. Size-optimize the legacy BLDC
-# controller, image handling, serialization and calibration.
+# Keep FOC, the HFI tracker and the interpreter at -O2. Use -Os for
+# calibration, the legacy BLDC drive and data handling on the test image.
 HFI_SIZE_OBJS = lbm_flat_value.o lbm_image.o symrepr.o heap.o confgenerator.o \
-	string_extensions.o print.o terminal.o hfi_calibration.o hfi_lab.o mcpwm.o
+	string_extensions.o print.o terminal.o hfi_calibration.o hfi_lab.o mcpwm.o \
+	array_extensions.o minilzo.o lbm_dyn_lib.o tokpar.o lbm_channel.o
 $(addprefix $(BUILDDIR)/obj/,$(HFI_SIZE_OBJS)): COPT += -Os -fno-align-functions

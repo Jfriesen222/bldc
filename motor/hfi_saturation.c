@@ -404,7 +404,9 @@ void hfi_sat_adc(
 	// Its input is complete at V0. No pulse is pending in this interval.
 	if (v7 && s->status == HFI_ACQUIRING && s->scan.complete) {
 		resolve(s, c);
-		if (s->status != HFI_TRACKING && s->status != HFI_SETTLING) {
+		// A commissioning sweep ends on this trigger. There is no
+		// carrier sample to correct until the next experiment.
+		if (s->probing || (s->status != HFI_TRACKING && s->status != HFI_SETTLING)) {
 			return;
 		}
 	}
@@ -591,7 +593,7 @@ static float motion(hfi_sat_t *s, const hfi_settings_t *c) {
 // Transport each harmonic from the middle of its observation window to
 // the same time, the final V0. Four stored Fourier coefficients per block
 // suffice. No buffering or replay of the ADC stream is needed.
-static bool combine(hfi_sat_t *s, const hfi_settings_t *c) {
+HFI_COLD static bool combine(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_sweep_t *w = &s->scan;
 	float delta = s->sweep.delta;
 	if (!finite_f(delta) || fabsf(delta) > 1.50f) {
@@ -660,7 +662,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 		s->status = HFI_NO_RESPONSE;
 		return;
 	}
-	if (!combine(s, c)) {
+	if ((!s->probing || s->follow_axis) && !combine(s, c)) {
 		s->status = HFI_INCONCLUSIVE;
 		return;
 	}
@@ -1083,21 +1085,21 @@ static void echo_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0) {
 	}
 	s->missing = 0;
 	float ratio = c->ld / c->lq * .97f;
-	float U = a.y / a.x - ratio * x.y / x.x;
-	float V = b.y / a.x - ratio * y.y / x.x;
-	float W = e.y / a.x - ratio * z.y / x.x;
-	float P = a.x / c->current;
-	float G = a.x / x.x;
-	float F = e.x / a.x - z.x / x.x;
-	float H = b.x / a.x - y.x / x.x;
+	float inv_i = 1.f / a.x;
+	float inv_v = 1.f / x.x;
+	float transverse = ratio * inv_v;
+	float U = a.y * inv_i - transverse * x.y;
+	float V = b.y * inv_i - transverse * y.y;
+	float W = e.y * inv_i - transverse * z.y;
+	float G = a.x * inv_v;
+	float F = e.x * inv_i - z.x * inv_v;
+	float H = b.x * inv_i - y.x * inv_v;
 	hfi_vec_t d2 = mul(direction, direction);
-	hfi_vec_t v1 = {1.f, U};
+	hfi_vec_t v1 = {G, G * U};
 	hfi_vec_t v2 = {H, V};
-	hfi_vec_t v3 = scale((hfi_vec_t){F, W}, 1.f / P);
+	hfi_vec_t v3 = scale((hfi_vec_t){F, W}, c->current * inv_i);
 	// Normalize by the applied flux in each direction, not peak
 	// current, to retain the longitudinal term of the tensor.
-	v1.x = G;
-	v1.y = G * U;
 	t->positive = add(t->positive, mul(v1, d2));
 	t->negative = add(t->negative, mul(scale(v2, G), d2));
 	t->sum = add(t->sum, mul(v3, direction));
@@ -1107,8 +1109,9 @@ static void echo_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0) {
 	t->mid += H;
 	if (++t->count >= 4) {
 		float r = 1.f / t->count;
-		hfi_vec_t aa = scale(t->positive, 1.f / t->volt_sum);
-		hfi_vec_t bb = scale(t->negative, 1.f / t->volt_sum);
+		float inv = 1.f / t->volt_sum;
+		hfi_vec_t aa = scale(t->positive, inv);
+		hfi_vec_t bb = scale(t->negative, inv);
 		hfi_vec_t cc = scale(t->sum, r);
 		hfi_vec_t dd = scale(t->dc, r);
 		float q = t->base.y * r / c->current;
@@ -1588,8 +1591,12 @@ void hfi_sat_sample(hfi_sat_t *s, const hfi_settings_t *c) {
 			visit(s, s->sample[0], h + 1);
 		}
 		if (w->complete) {
-			// Motion only needs the last V0. Leave pole resolution to V7.
+			// A stationary probe skips the motion fit. Combine its four
+			// blocks here to leave time for bridge shutdown at V7.
 			s->sweep.delta = motion(s, c);
+			if (s->probing && !s->follow_axis && !combine(s, c)) {
+				s->status = HFI_INCONCLUSIVE;
+			}
 		}
 		return;
 	}

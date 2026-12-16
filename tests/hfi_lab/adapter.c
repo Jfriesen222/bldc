@@ -30,6 +30,7 @@ static int event;
 #define CoreDebug_DEMCR_TRCENA_Msk 1
 #define DWT_CTRL_CYCCNTENA_Msk 1
 #define HW60_IS_MK3
+#define SYSTEM_CORE_CLOCK 168000000
 #define HW_DEAD_TIME_NSEC 360
 #define FOC_CCMRAM
 #define __DMB() ((void)0)
@@ -125,8 +126,8 @@ static void chThdSleepMilliseconds(unsigned delay) {
 		if (event != UNPLUG && ms % 100 == 0) {
 			hfi_lab_alive(comm_usb_send_packet);
 		}
-		for (int k = 0; k < 30; k++) {
-			tim.CYCCNT += 5600;
+		for (unsigned k = 0; k < (unsigned)board.conf.foc_f_zv / 1000; k++) {
+			tim.CYCCNT += tim.ARR;
 			if (!hfi_lab_active || event == NO_ISR) {
 				continue;
 			}
@@ -134,7 +135,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 			bool inject = n == 44;
 			bool v7 = n & 1;
 			tim.CR1 = v7 ? 0 : TIM_CR1_DIR;
-			tim.CNT = v7 ? 800 : 4800;
+			tim.CNT = v7 ? 800 : tim.ARR - 800;
 			float amps[3] = {0};
 			for (int j = 0; j < 3; j++) {
 				adc[j] = board.conf.foc_offsets_current[j];
@@ -175,7 +176,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 			pwm_t preload = {tim.CCR1, tim.CCR2, tim.CCR3};
 			hfi_lab_adc(v7, v7 ? NULL : amps);
 			if (event == MODEL && hfi_lab_active) {
-				switch_half(&plant, preload, 5600, v7, 1. / 30000.);
+				switch_half(&plant, preload, tim.ARR, v7, 1. / board.conf.foc_f_zv);
 			}
 		}
 	}
@@ -205,7 +206,7 @@ static void job(int op, int test, int result, int expected_starts) {
 
 static void setup_board(setup_t s) {
 	configure(&board, s, 0);
-	tim.ARR = 5600;
+	tim.ARR = SYSTEM_CORE_CLOCK / (unsigned)s.f_zv;
 	board.motor.m_state = MC_STATE_OFF;
 	mc_configuration *c = &board.conf;
 	c->motor_type = MOTOR_TYPE_FOC;
@@ -224,7 +225,7 @@ static void setup_board(setup_t s) {
 
 // Exercise the actual USB selection and its board limits. Supply only
 // nameplate and electrical parameters. The expected result stays here.
-static void select_response(const char *name, int expected, float amps, double scale) {
+static void select_response(int rate, const char *name, int expected, float amps, double scale) {
 	job_t j = {.method = "new", .env = "adc10", .profile = "hold", .freq = 1, .volts = 1, .gain = .3, .seed = 68};
 	snprintf(j.motor, sizeof(j.motor), "%s", name);
 	setup_t s;
@@ -246,7 +247,7 @@ static void select_response(const char *name, int expected, float amps, double s
 	init_poles(&plant.inv, 1.);
 	initialize(&plant, .61, 0);
 	setup_board((setup_t){.algo = RESEARCH, .r = m->r, .ld = m->ld, .lq = m->lq, .pm = m->pm,
-			.max_current = amps, .bus = 24.4f, .f_zv = 30000, .bandwidth = 1000});
+			.max_current = amps, .bus = 24.4f, .f_zv = rate, .bandwidth = 1000});
 	board.conf.l_abs_current_max = fminf(160.f, 1.5f * amps);
 	unsigned start = ms;
 	job(LAB_CALIBRATE, MODEL, HFI_CAL_OK, -1);
@@ -254,7 +255,7 @@ static void select_response(const char *name, int expected, float amps, double s
 	float a = buffer_get_float32_auto(response, &i);
 	float b = buffer_get_float32_auto(response, &i);
 	float ref = buffer_get_float32_auto(response, &i);
-	printf("MK3 calibration %s %.1f A -> %u, a %.5f b %.5f (%u ms)\n", name, (double)ref,
+	printf("MK3 %d Hz calibration %s %.1f A -> %u, a %.5f b %.5f (%u ms)\n", rate, name, (double)ref,
 			response[8], a, b, ms - start);
 	assert(fabsf(ref - amps) < .01f && plant.max_current < amps);
 	fflush(stdout);
@@ -330,7 +331,12 @@ int main(void) {
 	job(LAB_SCAN, NO_ISR, LAB_TIMEOUT, 0);
 	job(LAB_CALIBRATE, UNPLUG, LAB_TIMEOUT, 2);
 	job(LAB_CALIBRATE, STUCK, HFI_CAL_MOTION, 4);
+	c->foc_hfi_sat_scale = .01f;
 	job(LAB_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	float run = drive.cfg.run;
+	c->foc_hfi_sat_scale = 1.f;
+	job(LAB_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	assert(drive.cfg.run == run && run > 0.f);
 	int32_t i = 12;
 	float a = buffer_get_float32_auto(response, &i);
 	assert(response[8] == 1 && !response[9] && fabsf(a - .055321831f) < 1e-6f);
@@ -340,6 +346,13 @@ int main(void) {
 	c->foc_hfi_sat_a = a;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	assert(hfi_lab_config_ok(c));
+	c->foc_f_zv = 36000;
+	assert(!hfi_lab_config_ok(c));
+	job(LAB_SCAN, MODEL, LAB_CONFIG, 0);
+	c->foc_f_zv = 40000;
+	assert(hfi_lab_config_ok(c));
+	job(LAB_SCAN, MODEL, LAB_CONFIG, 0); // Stale sample period
+	c->foc_f_zv = 30000;
 	// The same stored profile remains usable if the motor current
 	// increases, but a later reduction cannot silently rescale it.
 	c->l_current_max = c->lo_current_max = 120.f;
@@ -355,26 +368,40 @@ int main(void) {
 	assert(!hfi_lab_config_ok(c));
 	c->l_current_max_scale = 1.f;
 	assert(hfi_lab_config_ok(c));
-	for (int dir = -1; dir <= 1; dir += 2) {
-		setup_skate();
-		job(dir == 1 ? LAB_FORWARD : LAB_REVERSE, MODEL, HFI_CAL_OK, 1);
-		double motion = plant.x.theta - .6;
-		printf("Paired closed loop %+d, shaft %.2f, estimated %.2f electrical degrees, peak %.2f A\n",
-				dir, motion * 180 / M_PI, (double)drive.travel * 180 / M_PI, plant.max_current);
-		assert(fabs(motion - 2 * M_PI * dir) < .25 && fabs(motion - drive.travel) < .15);
-		assert(plant.max_current < 28.04 && !plant.outside && !plant.inv.early);
-	}
-	if (HFI_SAT_EXTENDED) {
-		load_map("data/lrk.bin");
-		const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};
-		for (unsigned k = 0; k < sizeof(current) / sizeof(current[0]); k++) {
-			select_response("interior", HFI_AXIS, current[k], current[k] / 31.);
+	if (HFI_SAT_EXTENDED) load_map("data/lrk.bin");
+	for (int rate = 30000; rate <= 40000; rate += 10000) {
+		if (rate == 40000) {
+			setup_board((setup_t){.algo = RESEARCH, .r = .023315f, .ld = 9.07e-6f, .lq = 14.77e-6f,
+					.pm = .00245f, .max_current = 31.f, .f_zv = rate, .bus = 24.4f, .bandwidth = 2500.f});
+			c->foc_hfi_sat_current = 31.f;
+			c->foc_hfi_sat_mode = 1;
+			c->foc_hfi_sat_a = a;
+			c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+			assert(hfi_lab_config_ok(c));
+			job(LAB_SCAN, LATE, LAB_TIMING, 1);
+			job(LAB_SCAN, ORDER, LAB_TIMING, 1);
+			job(LAB_SCAN, NO_ISR, LAB_TIMEOUT, 0);
 		}
-		select_response("salient", HFI_ROTATING, 31.f, 1.);
-		select_response("roundpm", HFI_CURVATURE, 31.f, 1.);
-		select_response("lrk", HFI_SLOTS, 14.f, 1.);
-		select_response("lrk_ac", HFI_ECHO, 14.f, 1.);
-		select_response("wide", HFI_AXIS_SIX, 31.f, 1.);
+		for (int dir = -1; dir <= 1; dir += 2) {
+			setup_skate();
+			job(dir == 1 ? LAB_FORWARD : LAB_REVERSE, MODEL, HFI_CAL_OK, 1);
+			double motion = plant.x.theta - .6;
+			printf("Paired closed loop %+d, shaft %.2f, estimated %.2f electrical degrees, peak %.2f A\n",
+					dir, motion * 180 / M_PI, (double)drive.travel * 180 / M_PI, plant.max_current);
+			assert(fabs(motion - 2 * M_PI * dir) < .25 && fabs(motion - drive.travel) < .15);
+			assert(plant.max_current < 28.04 && !plant.outside && !plant.inv.early);
+		}
+		if (HFI_SAT_EXTENDED) {
+			const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};
+			for (unsigned k = 0; k < sizeof(current) / sizeof(current[0]); k++) {
+				select_response(rate, "interior", HFI_AXIS, current[k], current[k] / 31.);
+			}
+			select_response(rate, "salient", HFI_ROTATING, 31.f, 1.);
+			select_response(rate, "roundpm", HFI_CURVATURE, 31.f, 1.);
+			select_response(rate, "lrk", HFI_SLOTS, 14.f, 1.);
+			select_response(rate, "lrk_ac", HFI_ECHO, 14.f, 1.);
+			select_response(rate, "wide", HFI_AXIS_SIX, 31.f, 1.);
+		}
 	}
 	return 0;
 }

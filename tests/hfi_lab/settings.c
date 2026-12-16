@@ -49,6 +49,16 @@ int main(int argc, char **argv) {
 	wire[0] ^= 1;
 	wire[493] = 2;
 	assert(!confgenerator_deserialize_mcconf(wire, &copy));
+	// Check actual quantized wire values on both sides of the limits.
+	const int scales[] = {-1, 0, 9, 10, 250, 699, 1200, 1201};
+	for (unsigned n = 0; n < sizeof(scales) / sizeof(scales[0]); n++) {
+		c.foc_hfi_sat_scale = scales[n] * .001f;
+		assert(confgenerator_serialize_mcconf(wire, &c) == HFI_MCCONF_LEN);
+		bool valid = scales[n] >= 10 && scales[n] <= 1200;
+		assert(confgenerator_deserialize_mcconf(wire, &copy) == valid);
+		assert(!valid || fabsf(copy.foc_hfi_sat_scale - c.foc_hfi_sat_scale) < 1e-6f);
+	}
+	c.foc_hfi_sat_scale = 1.125f;
 	hfi_lab_pack(&c);
 	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS);
 	f = fopen(argv[1], "wb");

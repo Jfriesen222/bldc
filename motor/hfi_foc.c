@@ -32,8 +32,7 @@ static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool movin
 	cfg->run *= c->foc_hfi_sat_scale;
 	cfg->gain = c->foc_hfi_sat_gain;
 	if (c->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 || m->p_svm_top <= 1920 ||
-			(!moving && !hfi_sat_valid(cfg, cal)) || cfg->gain < .15f || cfg->gain > .6f ||
-			c->foc_hfi_sat_scale < .7f || c->foc_hfi_sat_scale > 1.2f) {
+			(!moving && !hfi_sat_valid(cfg, cal)) || !hfi_sat_tuning_valid(cfg->gain, c->foc_hfi_sat_scale)) {
 		return false;
 	}
 	h->inv_top = 1.f / m->p_svm_top;
