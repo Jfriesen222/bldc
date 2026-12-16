@@ -70,7 +70,9 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 	hfi_settings_t *cfg = &h->cfg;
 	hfi_cal_t cal = {.mode = c->foc_hfi_sat_mode - 1, .invert = c->foc_hfi_sat_invert,
 			.a = c->foc_hfi_sat_a, .b = c->foc_hfi_sat_b};
-	cfg->dt = m->p_dt;
+	const bool sub = hfi_foc_is_subrate(m);
+	const float hfi_dt = sub ? (2.f * m->p_dt) : m->p_dt;
+	cfg->dt = hfi_dt;
 	cfg->current = c->foc_hfi_sat_current;
 	cfg->ld = m->p_ld;
 	cfg->lq = m->p_lq;
@@ -98,7 +100,7 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 		h->duty[0][i] = h->duty[1][i] = .5f;
 	}
 	if (moving) {
-		float phase = m->m_phase_now_observer + m->m_speed_est_fast * cfg->dt;
+		float phase = m->m_phase_now_observer + m->m_speed_est_fast * m->p_dt;
 		hfi_sat_seed(&h->sat, cfg, cal, phase, m->m_speed_est_fast, h->scanned);
 	} else {
 		h->scanned = false;
@@ -108,8 +110,8 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 		m->m_pll_speed = m->m_speed_est_fast = m->m_speed_est_faster = 0.f;
 	}
 #ifdef FOC_FLUX_OBSERVER
-	h->emf_k = min_f(.38f, 1800.f * m->p_dt);
-	h->emf_k2 = min_f(.48f, 2700.f * m->p_dt);
+	h->emf_k = min_f(.38f, 1800.f * hfi_dt);
+	h->emf_k2 = min_f(.48f, 2700.f * hfi_dt);
 	float gain = h->sat.cal.mode == HFI_AXIS_SIX ? 1.30f :
 			h->sat.cal.mode == HFI_CURVATURE ? .86f : 1.15f;
 	h->emf_gain_k = gain * h->emf_k;
@@ -481,8 +483,9 @@ HFI_FOC_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 	// Remove its repeatable part with a soft transition through zero.
 	float dead = h->emf_dead_scale * st->v_bus;
 	float sign = clamp_abs_f(st->iq * h->inv_cur4, 1.f);
+	float fs = hfi_foc_is_subrate(m) ? (.5f * m->p_fs) : m->p_fs;
 	float emf = .5f * (h->vq_last + h->vq) - m->m_conf->foc_motor_r * st->iq
-			- m->p_ld * st->id * h->sat.speed - m->p_lq * (st->iq - h->iq_last) * m->p_fs - dead * sign;
+			- m->p_ld * st->id * h->sat.speed - m->p_lq * (st->iq - h->iq_last) * fs - dead * sign;
 	h->vq_last = h->vq;
 	h->vq = v;
 	h->iq_last = st->iq;

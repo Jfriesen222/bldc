@@ -9,6 +9,21 @@
 // Only an immediate PWM restart can need extra undriven samples.
 #define HFI_COAST_TIME .005f
 
+#ifdef HW_HAS_DUAL_MOTORS
+// Above 30 kHz f_zv (tim_top < 5500 at 168 MHz), interleave dual-motor HFI
+// halves onto alternating V0 ISRs (2x sub-rate = 10 kHz carrier at 40 kHz)
+// while keeping full-rate 40 kHz flux observer above handover.
+#define HFI_SUBRATE_TOP_LIM 5500u
+static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
+	return m->p_svm_top < HFI_SUBRATE_TOP_LIM;
+}
+#else
+static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
+	(void)m;
+	return false;
+}
+#endif
+
 typedef struct {
 	hfi_sat_t sat;
 	hfi_settings_t cfg;

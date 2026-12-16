@@ -50,6 +50,12 @@
 #ifdef HW_HAS_DUAL_MOTORS
 FOC_CCMRAM static hfi_foc_t m_sat[2];
 #define M_SAT(m) ((m) == &m_motor_1 ? &m_sat[0] : &m_sat[1])
+typedef struct {
+	uint16_t pwm[3];
+	bool staged;
+	bool odd;
+} hfi_subrate_t;
+static hfi_subrate_t m_sat_sub[2];
 #else
 FOC_CCMRAM static hfi_foc_t m_sat;
 #define M_SAT(m) (&m_sat)
@@ -512,6 +518,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	memset((void*)&m_motor_2, 0, sizeof(motor_all_state_t));
 #ifdef HFI_SAT_FOC
 	hfi_foc_reset(M_SAT(&m_motor_2));
+	memset(m_sat_sub, 0, sizeof(m_sat_sub));
 #endif
 	m_motor_2.m_conf = conf_m2;
 	m_motor_2.m_state = MC_STATE_OFF;
@@ -3070,7 +3077,60 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 
 #ifdef HFI_SAT_FOC
 #ifdef HW_HAS_DUAL_MOTORS
-FOC_ICODERAM static __attribute__((noinline)) bool hfi_sat_dual_v7_pwm(
+static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
+		hfi_foc_t *sat, motor_all_state_t *m, bool is_second_motor, hfi_subrate_t *sub) {
+	const mc_configuration *c = m->m_conf;
+	if (UTILS_UNLIKELY(m->m_state != MC_STATE_RUNNING || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
+			m->m_phase_override || m->m_control_mode >= CONTROL_MODE_HANDBRAKE)) {
+		hfi_foc_reset(sat);
+		sub->staged = false;
+		return;
+	}
+	uint32_t pwm[3];
+	if (UTILS_UNLIKELY(!hfi_foc_voltage_v7(sat, m, pwm))) {
+		mcpwm_foc_stop_pwm(is_second_motor);
+		sub->staged = false;
+		return;
+	}
+	sub->pwm[0] = (uint16_t)pwm[0];
+	sub->pwm[1] = (uint16_t)pwm[1];
+	sub->pwm[2] = (uint16_t)pwm[2];
+	sub->staged = true;
+#ifdef HW_HAS_PHASE_SHUNTS
+	float curr[3];
+	if (is_second_motor) {
+		curr[0] = (GET_CURRENT1_M2() - c->foc_offsets_current[0]) * FAC_CURRENT1_M2;
+		curr[1] = (GET_CURRENT2_M2() - c->foc_offsets_current[1]) * FAC_CURRENT2_M2;
+		curr[2] = (GET_CURRENT3_M2() - c->foc_offsets_current[2]) * FAC_CURRENT3_M2;
+	} else {
+		curr[0] = (GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1;
+		curr[1] = (GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2;
+		curr[2] = (GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3;
+	}
+	const float *curr_ptr = curr;
+#else
+	const float *curr_ptr = NULL;
+#endif
+	if (UTILS_UNLIKELY(!hfi_foc_seven(sat, m, curr_ptr, GET_INPUT_VOLTAGE(), pwm))) {
+		mcpwm_foc_stop_pwm(is_second_motor);
+		sub->staged = false;
+	}
+}
+
+static __attribute__((noinline)) void hfi_sat_subrate_reenter(
+		hfi_foc_t *sat, motor_all_state_t *m, bool is_second_motor) {
+	if (UTILS_UNLIKELY(fabsf(m->m_speed_est_fast) < (HFI_SAT_MAX_SPEED - 25.0f))) {
+		if (!hfi_foc_reenter(sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
+			mcpwm_foc_stop_pwm(is_second_motor);
+		} else if (sat->injecting) {
+			hfi_subrate_t *sub = &m_sat_sub[is_second_motor ? 1 : 0];
+			sub->odd = false;
+			sub->staged = false;
+		}
+	}
+}
+
+static __attribute__((noinline)) bool hfi_sat_dual_v7_pwm(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_other_m1, uint32_t pwm[3]) {
 	const mc_configuration *c = m->m_conf;
 	if (UTILS_UNLIKELY(m->m_state != MC_STATE_RUNNING || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
@@ -3090,7 +3150,7 @@ FOC_ICODERAM static __attribute__((noinline)) bool hfi_sat_dual_v7_pwm(
 	return true;
 }
 
-FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_dual_v7_finish(
+static __attribute__((noinline)) void hfi_sat_dual_v7_finish(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_other_m1, const float *current, const uint32_t pwm[3]) {
 	if (UTILS_UNLIKELY(sat->observer)) {
 		const mc_configuration *c = m->m_conf;
@@ -3197,6 +3257,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 #if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
 	hfi_foc_t *sat_other = M_SAT(motor_other);
+	hfi_subrate_t *sub_other = &m_sat_sub[is_second_motor ? 0 : 1];
 	bool run_other_seven = false;
 	uint32_t pwm_other[3] = {0, 0, 0};
 #ifdef HW_HAS_PHASE_SHUNTS
@@ -3207,7 +3268,18 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 #endif
 	if (sat_other->injecting) {
 		skip_interpolation = true;
-		if (hfi_sat_dual_v7_pwm(sat_other, motor_other, is_second_motor, pwm_other)) {
+		if (hfi_foc_is_subrate(motor_other)) {
+			// 2x sub-rate interleaved HFI: V7 only latches the 3 precomputed
+			// CCRs (~12 cycles) so both motors never run heavy HFI in one ISR.
+			if (sub_other->staged) {
+				sub_other->staged = false;
+				if (is_second_motor) {
+					TIMER_UPDATE_DUTY_M1(sub_other->pwm[0], sub_other->pwm[1], sub_other->pwm[2]);
+				} else {
+					TIMER_UPDATE_DUTY_M2(sub_other->pwm[0], sub_other->pwm[1], sub_other->pwm[2]);
+				}
+			}
+		} else if (hfi_sat_dual_v7_pwm(sat_other, motor_other, is_second_motor, pwm_other)) {
 			run_other_seven = true;
 #ifdef HW_HAS_PHASE_SHUNTS
 			if (is_second_motor) {
@@ -3222,7 +3294,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 			current_other_ptr = current_other;
 #endif
 		}
-	} else if (UTILS_UNLIKELY(sat_other->observer)) {
+	} else if (UTILS_UNLIKELY(sat_other->observer && !hfi_foc_is_subrate(motor_other))) {
 		run_other_seven = true;
 	}
 #endif
@@ -3332,6 +3404,19 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 #ifdef HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 1;
+#endif
+
+#if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
+	{
+		hfi_foc_t *sat_now = M_SAT(motor_now);
+		hfi_subrate_t *sub_now = &m_sat_sub[is_second_motor ? 1 : 0];
+		if (sat_now->injecting && hfi_foc_is_subrate(motor_now) && sub_now->odd) {
+			sub_now->odd = false;
+			hfi_sat_dual_subrate_odd(sat_now, motor_now, is_second_motor, sub_now);
+			m_isr_motor = 0;
+			return;
+		}
+	}
 #endif
 
 	// The control loop is a function of its own, so that the interrupts that return
@@ -3867,6 +3952,16 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			} else if (sat_now->injecting || sat_now->observer) {
 				hfi_foc_reset(sat_now);
 			}
+#ifdef HW_HAS_DUAL_MOTORS
+			if (sat_now->injecting && hfi_foc_is_subrate(motor_now)) {
+				dt = 2.0f * motor_now->p_dt;
+				fs = 0.5f * motor_now->p_fs;
+			} else if (!sat_now->injecting) {
+				hfi_subrate_t *sub_now = &m_sat_sub[is_second_motor ? 1 : 0];
+				sub_now->odd = false;
+				sub_now->staged = false;
+			}
+#endif
 			bool use_observer = !sat_now->injecting && !motor_now->m_phase_override;
 #else
 			bool use_observer = !motor_now->m_phase_override;
@@ -4135,6 +4230,14 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	FOC_PROFILE_LINE();
 
 	mc_interface_mc_timer_isr(is_second_motor, dt);
+
+#if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
+	// In 2x sub-rate dual-motor mode (> 30 kHz), handle observer->HFI reentry
+	// on this motor's own V0 ISR so peer V7 stays free of heavy work.
+	if (UTILS_UNLIKELY(running && sat_now->observer && hfi_foc_is_subrate(motor_now))) {
+		hfi_sat_subrate_reenter(sat_now, motor_now, is_second_motor);
+	}
+#endif
 
 	FOC_PROFILE_LINE();
 
@@ -5016,7 +5119,19 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 			return;
 		}
 #ifdef HW_HAS_DUAL_MOTORS
-		if (motor == &m_motor_1) {
+		if (hfi_foc_is_subrate(motor)) {
+			hfi_subrate_t *sub = &m_sat_sub[motor != &m_motor_1];
+			sub->pwm[0] = (uint16_t)pwm[0];
+			sub->pwm[1] = (uint16_t)pwm[1];
+			sub->pwm[2] = (uint16_t)pwm[2];
+			sub->staged = true;
+			sub->odd = true;
+			if (motor == &m_motor_1) {
+				CURRENT_FILTER_OFF();
+			} else {
+				CURRENT_FILTER_OFF_M2();
+			}
+		} else if (motor == &m_motor_1) {
 			CURRENT_FILTER_OFF();
 			TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
 		} else {
@@ -6077,6 +6192,10 @@ static float sensor_mode_other(motor_all_state_t *motor_now, const mc_configurat
 static void stop_pwm_hw(motor_all_state_t *motor) {
 #ifdef HFI_SAT_FOC
 	hfi_foc_stop(M_SAT(motor), motor);
+#ifdef HW_HAS_DUAL_MOTORS
+	m_sat_sub[motor != &m_motor_1].odd = false;
+	m_sat_sub[motor != &m_motor_1].staged = false;
+#endif
 #endif
 	motor->m_id_set = 0.0;
 	motor->m_iq_set = 0.0;
