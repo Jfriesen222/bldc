@@ -18,6 +18,9 @@ typedef struct {
 	double bus, adc, zv;
 } spec_t;
 
+double tones_begin(plant_t *p, double dt);
+void tones_report(const job_t *j, double rms, bool failed, double ready, double peak);
+void tones_check(void);
 bool stress_supply(const job_t *job);
 void prepare(const job_t *job, plant_t *p, setup_t *s);
 void convergence(void);

@@ -22,7 +22,7 @@ SINGLE := -fsingle-precision-constant
 endif
 $(BUILD)/firmware.o $(BUILD)/utils_math.o $(BUILD)/hfi_saturation.o $(BUILD)/hfi_calibration.o: CFLAGS += $(SINGLE)
 LDLIBS := -lm
-SOURCES := plant.c delta.c hysteresis.c inverter.c relaxation.c firmware.c coast.c cases.c commission.c detect.c checks.c convergence.c bench.c campaign.c
+SOURCES := plant.c delta.c hysteresis.c inverter.c relaxation.c firmware.c coast.c cases.c commission.c detect.c checks.c convergence.c bench.c campaign.c tones.c
 OBJECTS := $(SOURCES:%.c=$(BUILD)/%.o) $(BUILD)/utils_math.o $(BUILD)/hfi_saturation.o $(BUILD)/hfi_calibration.o
 
 .PHONY: all clean low both check compact settings adapter

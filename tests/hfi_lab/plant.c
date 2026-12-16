@@ -567,6 +567,9 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 		p->max_current = fmax(p->max_current, peak);
 		if (p->wave.running) {
 			integrate(&p->wave, &start, &f, &p->at, dt, peak);
+			if (p->wave.score && p->wave.capture) {
+				p->wave.capture(dt, &start, &f, &p->at);
+			}
 		}
 		if (f.invalid || p->at.invalid || !isfinite(p->max_current) || !isfinite(i.x) || !isfinite(i.y)) {
 			p->outside = true;

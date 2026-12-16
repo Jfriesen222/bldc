@@ -103,6 +103,7 @@ typedef struct {
 // Simulator-only waveform integrals over the scoring window.
 typedef struct {
 	bool running, score;
+	void (*capture)(double dt, const field_t *a, const field_t *b, const field_t *c);
 	double target;
 	double d_mean, q_mean, t_mean, turn_on, diode;
 	double id, iq, id2, iq2, iz2, iq_err, torque, torque2;

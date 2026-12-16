@@ -208,11 +208,19 @@ typedef struct {
 	int n;
 } score_t;
 
-static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *trial) {
+typedef enum { SUMMARY, TRACE, RIDE, SPECTRUM, TONES } output_t;
+
+static void run(const job_t *j, output_t output, trial_t *trial) {
 	plant_t p;
 	setup_t s;
 	prepare(j, &p, &s);
 	motion_t move = motion(j->profile);
+	if (output == TONES) {
+		double length = tones_begin(&p, 1. / s.f_zv);
+		if (move.profile != IDENTIFY) {
+			move = (motion_t){CRAWL, .135 + length, .135, .010, 0};
+		}
+	}
 	double theta = j->angle * M_PI / 180.;
 	initialize(&p, theta, (move.profile == ROLL || move.profile == IDENTIFY) ? j->erpm * M_PI / 30. : 0.);
 	controller_t d;
@@ -256,7 +264,7 @@ static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *t
 	double vbase_a = 0, vbase_b = 0;
 	int bad = launch == HFI_WAIT;
 	double request_max = 0;
-	if (trace) {
+	if (output == TRACE) {
 		puts("time,v7,angle,estimate,error,erpm,id,iq,target,torque,ia,ib,ic,"
 			 "hfi,ready,va,vb,est_id,est_iq,phase_speed,rx,ry,dx,dy,fresh,status,snr,confidence,g,"
 			 "tref,gx,gy,"
@@ -303,7 +311,7 @@ static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *t
 			start_torque = fmax(start_torque, fabs(p.at.torque));
 			start_drift = fmax(start_drift, fabs(angle_error(theta, p.x.theta)));
 		}
-		if (trace) {
+		if (output == TRACE) {
 			const hfi_settings_t *cfg = &d.cfg;
 			const hfi_carrier_t idle = {0};
 			const hfi_carrier_t *h =
@@ -328,7 +336,7 @@ static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *t
 		// Compact mechanical traces for the hill viewer. The ordinary result
 		// still follows, so the viewer can verify each replay against the
 		// scored batch. Include the last point even on a speed abort.
-		if (ride && vehicle.active && (k % 80 == 0 || fabs(p.x.speed) > 400.)) {
+		if (output == RIDE && vehicle.active && (k % 80 == 0 || fabs(p.x.speed) > 400.)) {
 			printf("#%.8g,%.8g,%.8g,%.8g,%.8g,%.12g\n", t - move.offset - .04, vehicle.reference * 30 / M_PI,
 					p.x.speed * 30 / M_PI, vehicle.distance * 1e3, err, w->torque);
 		}
@@ -341,7 +349,7 @@ static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *t
 		w->target = iq_request;
 		w->score = (t >= move.evaluate && (move.profile != IMMEDIATE || d.resolved));
 		if (move.profile == IDENTIFY) {
-			w->score = d.resolved;
+			w->score = output == TONES || d.resolved;
 		}
 		if (w->score) {
 			r.n++;
@@ -359,7 +367,7 @@ static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *t
 		// runs, the previously written duty is already active.
 		double t0 = w->torque, d0 = w->id, q0 = w->iq;
 		switch_half(&p, command, top, v7, dt);
-		if (spectrum && w->score) {
+		if (output == SPECTRUM && w->score) {
 			printf("%.9g,%.9g,%.9g,%.9g,%.9g,%.9g\n", t + .5 * dt, (w->torque - t0) / dt, (w->id - d0) / dt,
 					(w->iq - q0) / dt, err, dt);
 		}
@@ -368,7 +376,12 @@ static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *t
 			break;
 		}
 	}
-	if (trace || spectrum) {
+	if (output == TONES) {
+		double e = move.profile == IDENTIFY ? fabs(start_err) : sqrt(r.square / fmax(1., r.n));
+		tones_report(j, e, bad || !d.resolved, start_time, p.max_current / p.m.rated);
+		return;
+	}
+	if (output == TRACE || output == SPECTRUM) {
 		return;
 	}
 	if (!d.resolved || r.n == 0) {
@@ -413,7 +426,7 @@ static void run(const job_t *j, bool trace, bool spectrum, bool ride, trial_t *t
 
 trial_t evaluate(const job_t *j) {
 	trial_t result = {0};
-	run(j, false, false, false, &result);
+	run(j, SUMMARY, &result);
 	return result;
 }
 
@@ -474,6 +487,7 @@ int main(int argc, char **argv) {
 	}
 	if (argc == 2 && !strcmp(argv[1], "check")) {
 		check_physics();
+		tones_check();
 		return 0;
 	}
 	if (argc == 2 && !strcmp(argv[1], "convergence")) {
@@ -493,17 +507,25 @@ int main(int argc, char **argv) {
 	bool field = shadow || (argc == 2 && !strcmp(argv[1], "field"));
 	bool detection = argc == 2 && !strcmp(argv[1], "detect");
 	bool calibration = argc == 2 && !strncmp(argv[1], "cal", 3);
-	bool trace = argc == 2 && !strcmp(argv[1], "trace");
-	bool ride = argc == 2 && !strcmp(argv[1], "ride");
-	bool spectrum = argc == 2 && !strcmp(argv[1], "spectrum");
+	output_t output = SUMMARY;
+	if (argc == 2) {
+		if (!strcmp(argv[1], "trace")) output = TRACE;
+		if (!strcmp(argv[1], "ride")) output = RIDE;
+		if (!strcmp(argv[1], "tones")) output = TONES;
+		if (!strcmp(argv[1], "spectrum")) output = SPECTRUM;
+	}
 	if (argc > 2 ||
 			(argc == 2 &&
-					!(field || detection || trace || spectrum || ride || !strcmp(argv[1], "cal") ||
+					!(field || detection || output != SUMMARY || !strcmp(argv[1], "cal") ||
 							!strcmp(argv[1], "caltrace")))) {
 		fprintf(stderr, "Unknown simulation command\n");
 		return 2;
 	}
-	if (spectrum) {
+	if (output == TONES) {
+		puts("motor,method,env,seed,mode,load,erpm,rate,rms,failed,i_band,i_line,i_freq,i_upper,i_carrier,"
+			 "t_band,t_line,t_freq,t_upper,t_carrier,p_band,p_line,p_freq,p_upper,p_carrier,"
+			 "i_bass,i_width,t_bass,t_width,p_bass,p_width,ready_ms,peak_pu,scan");
+	} else if (output == SPECTRUM) {
 		puts("time,torque,id,iq,error,dt");
 	} else if (detection) {
 		puts("motor,env,seed,angle,duty,mean,peak,ld,lq,rd,rq,bus,rated,zv");
@@ -512,7 +534,7 @@ int main(int argc, char **argv) {
 			 "estimate,snr,gx,gy,cross,gap,lag,g,reference,bias,reduction,axial");
 	} else if (calibration) {
 		puts("motor,env,seed,angle,code,mode,invert,a,b,elapsed,adc_peak,true_peak,travel,peak_erpm,outside");
-	} else if (!trace && !field) {
+	} else if (output != TRACE && !field) {
 		puts("motor,method,profile,env,seed,angle,load,erpm,volts,gain,freq,bad,"
 			 "ready_ms,start_error,rms,bias,peak,over45,wrong,iq,id_rms,iq_err,"
 			 "torque,i_hp,t_hp,v_rms,heat_w,speed_err,peak_erpm,imax,"
@@ -549,7 +571,7 @@ int main(int argc, char **argv) {
 		} else if (calibration) {
 			commission(&j, true, !strcmp(argv[1], "caltrace"));
 		} else {
-			run(&j, trace, spectrum, ride, NULL);
+			run(&j, output, NULL);
 		}
 	}
 	return 0;
