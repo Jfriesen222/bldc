@@ -12,6 +12,7 @@ typedef struct {
 	float r, ld, lq, pm, max_current, bus, f_zv, v_start, v_run, v_max;
 	float reference; // Optional HFI calibration current, independent of the drive limit.
 	float gain, bandwidth, run_scale;
+	float detect_current; // Last R probe, also the target for the inductance sweep.
 	int samples, start_count, ambiguity;
 	bool both_zero, three;
 	float deadtime;

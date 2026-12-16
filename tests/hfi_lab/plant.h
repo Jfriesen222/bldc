@@ -29,6 +29,23 @@ typedef enum {
 	QS90,
 	QS90_BIAS,
 	QS90_LIGHT,
+	SUPERFLUX_DC,
+	QS205_4T_DC,
+	QS205_WIDE_DC,
+	QS205_THIN_DC,
+	BBSHD_DC,
+	BBSHD_7T_DC,
+	FOIL_DC,
+	FOIL_THIN_DC,
+	FOIL_HIGH_DC,
+	G310_DC,
+	G310_8T_DC,
+	RC_DC,
+	RC_THIN_DC,
+	G30_DC,
+	G30_WIDE_DC,
+	G30_FAST_DC,
+	// AC variants refer to their underlying field map in relaxation.c.
 	LRK_AC,
 	TEN_AC,
 	SKATE_AC,
@@ -36,6 +53,24 @@ typedef enum {
 	SHORT_STACK_AC,
 	FADED_AC,
 	SKATE_DELTA,
+	SUPERFLUX_AC,
+	QS205_4T,
+	QS205_WIDE,
+	QS205_THIN,
+	QS205_3T,
+	QS205_5T,
+	BBSHD_MAP,
+	BBSHD_7T,
+	FOIL,
+	FOIL_THIN,
+	FOIL_HIGH,
+	G310_MAP,
+	G310_8T,
+	RC_INRUNNER,
+	RC_THIN,
+	G30,
+	G30_WIDE,
+	G30_FAST,
 	BALDOR,
 	BRUSA
 } model_t;
@@ -46,6 +81,14 @@ static inline bool hairpin_motor(model_t m) {
 
 static inline bool qs_motor(model_t m) {
 	return m == QS138 || (m >= QS90 && m <= QS90_LIGHT);
+}
+
+static inline bool rc_motor(model_t m) {
+	return m == RC_INRUNNER || m == RC_THIN;
+}
+
+static inline bool geared_hub(model_t m) {
+	return m == G310_MAP || m == G310_8T;
 }
 
 #define STOPS 3
@@ -119,12 +162,20 @@ typedef struct {
 } waveform_t;
 
 typedef struct {
+	double inertia, drag, stiffness, slack, twist, speed;
+} gearbox_t;
+
+typedef struct {
 	waveform_t wave;
+	gearbox_t gear;
 	machine_t m;
 	inverter_t inv;
 	state_t x;
 	field_t at;
 	vec_t sensed;
+	// Optional RC voltage divider on each phase terminal, in Clarke coordinates.
+	double voltage_tau;
+	vec_t terminal;
 	double load, friction, coulomb, stiction, acceleration;
 	bool driven, outside;
 	uint32_t rng;

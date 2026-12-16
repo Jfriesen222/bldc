@@ -31,8 +31,8 @@ static void gradient(plant_t p) {
 		initialize(&p, 3.14 * random_signed(&seed), 0.);
 		CHECK(hypot(p.at.id, p.at.iq) < 1e-7);
 		state_t x = p.x;
-		x.d += .90 * m->rated * m->ld * random_signed(&seed);
-		x.q += .90 * m->rated * m->lq * random_signed(&seed);
+		x.d += (p.gear.inertia ? .40 : .90) * m->rated * m->ld * random_signed(&seed);
+		x.q += (p.gear.inertia ? .60 : .90) * m->rated * m->lq * random_signed(&seed);
 		double eps = 5e-6 * m->ld * m->rated, a = 1e-6;
 		if (spectrum(m->model)) {
 			for (int j = 0; j < RELAXATION_POLES; j++) {
@@ -109,9 +109,17 @@ static void gradient(plant_t p) {
 
 static void energy(const char *name) {
 	plant_t p = model(name);
+	if (p.gear.inertia) {
+		// Test magnetic energy separately from the overrunning clutch.
+		p.gear = (gearbox_t){0};
+		p.stiction = 0.;
+	}
 	p.driven = false;
 	p.load = .02;
 	p.friction = .0003;
+	// At 1 V the 2.7 uH inrunner exceeds the field map before the
+	// first voltage reversal. Limit the flux swing of this test.
+	double amplitude = rc_motor(p.m.model) ? fmin(1., .5 * 1150. * p.m.ld * p.m.rated) : 1.;
 	p.inv.substeps = 3;
 	initialize(&p, .37, 41.);
 	double start = p.at.energy;
@@ -119,7 +127,7 @@ static void energy(const char *name) {
 	double external = 0;
 	for (int j = 0; j < 4000; j++) {
 		double t = p.time, w0 = p.x.speed / p.m.pairs;
-		apply_voltage(&p, (vec_t){.75 * sin(1600 * t), 1.0 * cos(1150 * t)}, 2e-6);
+		apply_voltage(&p, (vec_t){.75 * amplitude * sin(1600 * t), amplitude * cos(1150 * t)}, 2e-6);
 		double wm = .5 * (p.x.speed / p.m.pairs + w0);
 		external += (p.load + p.friction * wm) * wm * 2e-6;
 	}
@@ -309,6 +317,22 @@ static void stop_checks(const char *name) {
 
 // Charge reversal, rail clamping and the area implied by a symmetric
 // pair of MOSFETs. Check the integral independently by subdivision.
+static void voltage_filter(void) {
+	plant_t p = model("round");
+	p.inv.ron = 0;
+	p.voltage_tau = 208.25e-6;
+	const vec_t voltage = {2., -1.};
+	for (int n = 1; n <= 3; n += 2) {
+		p.inv.substeps = n;
+		initialize(&p, 0, 0);
+		apply_voltage(&p, voltage, 35.e-6);
+		apply_voltage(&p, (vec_t){0}, 8.e-6);
+		double response = -expm1(-35.e-6 / p.voltage_tau) * exp(-8.e-6 / p.voltage_tau);
+		CHECK(fabs(p.terminal.x - response * voltage.x) < 1.e-12);
+		CHECK(fabs(p.terminal.y - response * voltage.y) < 1.e-12);
+	}
+}
+
 static void charge_checks(void) {
 	inverter_t inv = {.bus = 48};
 	init_poles(&inv, 1.);
@@ -665,8 +689,23 @@ void check_physics(void) {
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		gradient(model(names[i]));
 	}
+	const char *mapped[] = {"superflux", "superflux_dc", "qs205_4t", "qs205_wide", "qs205_thin",
+			"qs205_3t", "qs205_5t", "qs205_4t_dc", "qs205_wide_dc", "bbshd", "bbshd_7t",
+			"foil", "foil_thin", "foil_high", "g310", "g310_8t", "rc", "rc_thin",
+			"g30", "g30_wide", "g30_fast", "g30_dc", "g30_wide_dc", "g30_fast_dc"};
+	for (size_t i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++) {
+		gradient(model(mapped[i]));
+		energy(mapped[i]);
+	}
+	ac_response("g30", "g30_dc");
+	ac_response("g30_wide", "g30_wide_dc");
+	ac_response("g30_fast", "g30_fast_dc");
+	ac_response("superflux", "superflux_dc");
+	ac_response("qs205_4t", "qs205_4t_dc");
+	ac_response("qs205_wide", "qs205_wide_dc");
 	closed_form();
 	charge_checks();
+	voltage_filter();
 	stop_checks("lrk_hy");
 	stop_checks("skate_hy");
 	energy("skate_hy");

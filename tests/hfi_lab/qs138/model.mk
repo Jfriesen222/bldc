@@ -13,6 +13,7 @@ qs138-30000 qs138-40000: both | $(FE)
 	done
 
 # Offline macOS tools. The C simulator uses the checked-in maps on any host.
+FE_SOLVER := fem/base.h fem/solver.h
 FE_FLAGS := -std=c++17 -O3 -Wall -Wextra -Werror -ffp-contract=off
 FE_NAMES := qs90 qs90_bias qs90_light
 FE_GRID := 0 1 2 3 4 5 6 7 8 9 10 11 12
@@ -20,7 +21,7 @@ FE_GRID := 0 1 2 3 4 5 6 7 8 9 10 11 12
 $(FE):
 	mkdir -p $@
 
-$(FE)/ipm: qs138/ipm.cpp | $(FE)
+$(FE)/ipm: qs138/ipm.cpp $(FE_SOLVER) | $(FE)
 	$(CXX) $(FE_FLAGS) $< -framework Accelerate -o $@
 
 $(FE)/pack: qs138/pack.cpp | $(FE)
@@ -36,12 +37,12 @@ $(FE)/%-grid.csv: $(FE)/ipm
 	mv $@.tmp $@
 
 $(FE)/%.bin: $(FE)/pack $(foreach i,$(FE_GRID),$(FE)/%-$(i)-grid.csv)
-	$< $(FE)/$* $(PARAMS) $@.tmp
+	$< $(FE)/$* $(PARAMS) $@.tmp 61
 	mv $@.tmp $@
 
-$(FE)/qs90.bin: PARAMS := .01145 38e-6
-$(FE)/qs90_bias.bin: PARAMS := .01350 28e-6
-$(FE)/qs90_light.bin: PARAMS := .00902 42e-6
+$(FE)/qs90.bin: PARAMS := .01145 28e-6
+$(FE)/qs90_bias.bin: PARAMS := .01350 24e-6
+$(FE)/qs90_light.bin: PARAMS := .00902 31e-6
 
 # Independently drive the mesh with current and compare the spline at
 # the resulting flux. The phase-shunt/low-side logic is downstream.

@@ -5,13 +5,34 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const struct {
-	const char *file;
-	double scale;
-} setups[] = {{"data/lrk_ac.txt", .00035}, {"data/ten_ac.txt", .00030}, {"data/skate_ac.txt", .00061},
-		{"data/wide_ac.txt", .00082}, {"data/short_ac.txt", .00078}, {"data/faded_ac.txt", .00061},
-		{"data/skate_delta_ac.txt", .00061}};
-static branch_t spectra[SKATE_DELTA - LRK_AC + 1][RELAXATION_POLES];
+const ac_map_t ac_maps[BALDOR - LRK_AC] = {
+	[LRK_AC - LRK_AC] = {LRK, "data/lrk_ac.txt", .00035, 1.},
+	[TEN_AC - LRK_AC] = {TEN, "data/ten_ac.txt", .00030, 1.},
+	[SKATE_AC - LRK_AC] = {SKATE, "data/skate_ac.txt", .00061, 1.},
+	[WIDE_AC - LRK_AC] = {WIDE, "data/wide_ac.txt", .00082, 1.},
+	[SHORT_STACK_AC - LRK_AC] = {SHORT_STACK, "data/short_ac.txt", .00078, 1.},
+	[FADED_AC - LRK_AC] = {FADED, "data/faded_ac.txt", .00061, 1.},
+	[SKATE_DELTA - LRK_AC] = {SKATE, "data/skate_delta_ac.txt", .00061, 1.},
+	[SUPERFLUX_AC - LRK_AC] = {SUPERFLUX_DC, "superflux/superflux_ac.txt", .012, 1.},
+	[QS205_4T - LRK_AC] = {QS205_4T_DC, "qs205/qs205_4t_ac.txt", .01425, 1.},
+	[QS205_WIDE - LRK_AC] = {QS205_WIDE_DC, "qs205/qs205_wide_ac.txt", .01875, 1.},
+	[QS205_THIN - LRK_AC] = {QS205_THIN_DC, "qs205/qs205_thin_ac.txt", .012, 1.},
+	[QS205_3T - LRK_AC] = {QS205_4T_DC, "qs205/qs205_4t_ac.txt", .01425 * .75, .75},
+	[QS205_5T - LRK_AC] = {QS205_4T_DC, "qs205/qs205_4t_ac.txt", .01425 * 1.25, 1.25},
+	[BBSHD_MAP - LRK_AC] = {BBSHD_DC, "bbshd/bbshd_ac.txt", .012, 1.},
+	[BBSHD_7T - LRK_AC] = {BBSHD_7T_DC, "bbshd/bbshd_7t_ac.txt", .0105, 1.},
+	[FOIL - LRK_AC] = {FOIL_DC, "foil/foil_ac.txt", .00765, 1.},
+	[FOIL_THIN - LRK_AC] = {FOIL_THIN_DC, "foil/foil_thin_ac.txt", .00825, 1.},
+	[FOIL_HIGH - LRK_AC] = {FOIL_HIGH_DC, "foil/foil_high_ac.txt", .01275, 1.},
+	[G310_MAP - LRK_AC] = {G310_DC, "g310/g310_ac.txt", .0036, 1.},
+	[G310_8T - LRK_AC] = {G310_8T_DC, "g310/g310_8t_ac.txt", .00288, 1.},
+	[RC_INRUNNER - LRK_AC] = {RC_DC, "rc/rc_ac.txt", .0003, 1.},
+	[RC_THIN - LRK_AC] = {RC_THIN_DC, "rc/rc_thin_ac.txt", .0003, 1.},
+	[G30 - LRK_AC] = {G30_DC, "g30/g30_ac.txt", .009, 1.},
+	[G30_WIDE - LRK_AC] = {G30_WIDE_DC, "g30/g30_wide_ac.txt", .0135, 1.},
+	[G30_FAST - LRK_AC] = {G30_FAST_DC, "g30/g30_fast_ac.txt", .006, 1.},
+};
+static branch_t spectra[BALDOR - LRK_AC][RELAXATION_POLES];
 
 // Dimensionless increases in d/q reluctance, relative to DC. These
 // two modes fit the QS138 LCR sweep. Unlike the FE factors they are
@@ -24,7 +45,7 @@ const branch_t *spectrum(model_t model) {
 	if (qs_motor(model)) {
 		return qs138;
 	}
-	return model >= LRK_AC && model <= SKATE_DELTA ? spectra[model - LRK_AC] : NULL;
+	return model >= LRK_AC && model < BALDOR ? spectra[model - LRK_AC] : NULL;
 }
 
 static bool read_values(FILE *f, double *x, int n) {
@@ -37,8 +58,8 @@ static bool read_values(FILE *f, double *x, int n) {
 }
 
 void load_spectra(void) {
-	for (int i = 0; i <= SKATE_DELTA - LRK_AC; i++) {
-		FILE *f = fopen(setups[i].file, "r");
+	for (int i = 0; i < BALDOR - LRK_AC; i++) {
+		FILE *f = fopen(ac_maps[i].file, "r");
 		for (int j = 0; j < RELAXATION_POLES; j++) {
 			branch_t *k = &spectra[i][j];
 			if (!f || !read_values(f, &k->tau, 1) || k->tau <= 0 || !read_values(f, k->d, 15) ||
@@ -46,8 +67,17 @@ void load_spectra(void) {
 					(i == SKATE_DELTA - LRK_AC &&
 							(!read_values(f, k->loop, 15) || !read_values(f, k->dz, 18) ||
 									!read_values(f, k->qz, 18)))) {
-				fprintf(stderr, "Cannot read AC spectrum %s\n", setups[i].file);
+				fprintf(stderr, "Cannot read AC spectrum %s\n", ac_maps[i].file);
 				exit(2);
+			}
+			// F^T F is inverse inductance, so each factor scales as 1/N.
+			double turns = ac_maps[i].turns;
+			for (int h = 0; h < 15; h++) {
+				k->d[h] /= turns;
+				k->q[h] /= turns;
+				if (h < 13) {
+					k->cross[h] /= turns;
+				}
 			}
 		}
 		fclose(f);
@@ -127,7 +157,7 @@ double ac_energy(const machine_t *m, const state_t *s, field_t *f, tensor_t *k) 
 		}
 		return 0;
 	}
-	double scale = 1. / setups[m->model - LRK_AC].scale;
+	double scale = 1. / ac_maps[m->model - LRK_AC].scale;
 	double x = (s->d - m->pm) * scale, y = s->q * scale;
 	double ax = 1. / sqrt(1. + .65 * x * x), ay = 1. / sqrt(1. + .30 * y * y);
 	double c = cos(6 * s->theta), v = sin(6 * s->theta);

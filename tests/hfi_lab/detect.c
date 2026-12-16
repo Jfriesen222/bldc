@@ -31,10 +31,14 @@ static estimate_t measure(plant_t p, setup_t s, double duty, int n) {
 	s.both_zero = false;
 	s.ambiguity = FOC_AMB_MODE_SIX_VECTOR;
 	s.start_count = MCCONF_FOC_HFI_START_SAMPLES;
-	s.f_zv = fmin(30000., s.f_zv);
+	s.f_zv = s.detect_current > 0 ? 10000. : fmin(30000., s.f_zv);
 	s.v_max = s.v_start = s.v_run = duty * s.bus / sqrt(3.);
 	controller_t drive;
 	configure(&drive, s, 0);
+	if (s.detect_current > 0) {
+		drive.motor.m_conf->foc_current_kp = .0005f;
+		drive.motor.m_conf->foc_current_ki = 1.f;
+	}
 	unsigned top = drive.motor.p_svm_top;
 	pwm_t command = {top / 2, top / 2, top / 2};
 	estimate_t est = {0};
@@ -77,12 +81,13 @@ measurement_t detect(const job_t *j, bool report) {
 	prepare(j, &p, &s);
 	initialize(&p, j->angle * M_PI / 180., 0.);
 	p.driven = false;
-	p.friction = .00015;
+	p.friction = rc_motor(p.m.model) ? 4.7e-6 : .00015;
+	double target = s.detect_current > 0 ? s.detect_current : .512578125 * s.max_current;
 	double use = 0;
 	for (double duty = .02; duty < .5; duty *= 1.5) {
 		estimate_t e = measure(p, s, duty, 1);
 		use = duty;
-		if (e.current >= .512578125 * s.max_current) {
+		if (e.current >= target) {
 			break;
 		}
 	}
@@ -92,5 +97,5 @@ measurement_t detect(const job_t *j, bool report) {
 				j->angle, use, e.current / s.max_current, e.peak / s.max_current, e.ld, e.lq, e.ld / p.m.ld,
 				e.lq / p.m.lq, s.bus, s.max_current, s.f_zv);
 	}
-	return (measurement_t){e.ld, e.lq, s.bus, s.max_current, s.f_zv};
+	return (measurement_t){e.ld, e.lq, s.bus, s.max_current, s.f_zv, p.m.model};
 }

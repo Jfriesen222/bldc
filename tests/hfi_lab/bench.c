@@ -2,6 +2,7 @@
 // initial electrical angle (deg), load current (fraction), speed (ERPM),
 // injection voltage multiplier, gain and sampling frequency multiplier.
 #include "cases.h"
+#include "gearbox.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@ typedef enum {
 	CREEP,
 	CHIRP,
 	HILL,
+	PROP,
 	WAKE
 } profile_t;
 
@@ -38,6 +40,8 @@ static motion_t motion(const char *name) {
 		return (motion_t){HOLD, .480, .08, .01, 0};
 	} else if (!strcmp(name, "hold")) {
 		return (motion_t){HOLD, .085, .040, .01, 0};
+	} else if (!strcmp(name, "prop")) {
+		return (motion_t){PROP, .150, .025, .025, 0};
 	} else if (!strcmp(name, "wake")) {
 		return (motion_t){WAKE, .400, .164, .250, 0};
 	} else if (!strcmp(name, "hill")) {
@@ -77,9 +81,9 @@ static double ramp(double t, double len) {
 	return fmin(1., fmax(0., t / len));
 }
 
-static double input(plant_t *p, const job_t *j, motion_t motion) {
+static double input(plant_t *p, const job_t *j, motion_t motion, double limit) {
 	double t = p->time - motion.offset;
-	double amp = p->m.rated * j->amps;
+	double amp = limit * j->amps;
 	double u = motion.profile == IMMEDIATE ? 1. : ramp(p->time - motion.start, .012);
 	double velocity = j->erpm * M_PI / 30.;
 	double period = .055;
@@ -127,12 +131,30 @@ static double input(plant_t *p, const job_t *j, motion_t motion) {
 		u *= 1. - 2. * ramp(t - .47, .035);
 	} else if (motion.profile == STEP) {
 		u = (p->time >= motion.start) - 2 * (t > .072) + (t > .117) + .6 * (t > .146);
+	} else if (motion.profile == PROP) {
+		// Accelerate the rotor and propeller against quadratic drag.
+		if (p->driven) {
+			p->m.inertia += .00038;
+		}
+		p->driven = false;
+		p->friction = .00015 + .000021 * fabs(p->x.speed / p->m.pairs);
+		u -= 2 * ramp(t - .068, .012);
 	} else if (motion.profile == SHAFT || motion.profile == LAUNCH) {
 		// A viscous dynamometer. Speed is an outcome of rotor torque,
 		// external load, cogging, inertia and losses. No kinematic override.
 		double nominal = 1.5 * p->m.pairs * p->m.pm * amp;
 		p->driven = false;
 		p->friction = fabs(nominal) * p->m.pairs / fmax(fabs(velocity), 5.);
+		if (p->gear.inertia && motion.profile == LAUNCH) {
+			p->friction = .00015;
+			if (p->time == 0.) {
+				if (geared_hub(p->m.model)) {
+					g310_launch(p);
+				} else {
+					bbshd_launch(p);
+				}
+			}
+		}
 		if (motion.profile == SHAFT) {
 			p->load = nominal * .48 * (ramp(t - .065, .008) - ramp(t - .135, .008));
 			u -= 2 * ramp(t - .12, .024);
@@ -277,7 +299,7 @@ static void run(const job_t *j, output_t output, trial_t *trial) {
 		p.inv.bus = bus * (stress ? 1 + .04 * sin(2 * M_PI * 120 * t) + .009 * sin(2 * M_PI * 370 * t) : 1);
 		double abc[3];
 		sample_adc(&p, v7, abc);
-		iq_request = move.profile == HILL ? hill(&p, j, move, &vehicle, &d, dt) : input(&p, j, move);
+		iq_request = move.profile == HILL ? hill(&p, j, move, &vehicle, &d, dt) : input(&p, j, move, s.max_current);
 		if (launch == HFI_USE_EMF) {
 			iq_request = fmax(-d.available, fmin(iq_request, d.available));
 		}
@@ -333,6 +355,9 @@ static void run(const job_t *j, output_t output, trial_t *trial) {
 			}
 			putchar('\n');
 		}
+		if (output == RIDE && move.profile == PROP && k == lrint((move.offset + .068) * s.f_zv)) {
+			printf("#prop,%.8g\n", p.x.speed * 30 / M_PI);
+		}
 		// Compact mechanical traces for the hill viewer. The ordinary result
 		// still follows, so the viewer can verify each replay against the
 		// scored batch. Include the last point even on a speed abort.
@@ -341,7 +366,7 @@ static void run(const job_t *j, output_t output, trial_t *trial) {
 					p.x.speed * 30 / M_PI, vehicle.distance * 1e3, err, w->torque);
 		}
 		if ((d.algo == RESEARCH && !hfi_sat_active(&d.sat)) || !isfinite(err) || !isfinite(va) ||
-				!isfinite(vb) || p.outside || p.max_current > 3 * p.m.rated ||
+				!isfinite(vb) || p.outside || p.max_current > 3 * s.max_current ||
 				(move.profile == HILL && fabs(p.x.speed) > 400.)) {
 			bad = 1;
 			break;
@@ -378,7 +403,7 @@ static void run(const job_t *j, output_t output, trial_t *trial) {
 	}
 	if (output == TONES) {
 		double e = move.profile == IDENTIFY ? fabs(start_err) : sqrt(r.square / fmax(1., r.n));
-		tones_report(j, e, bad || !d.resolved, start_time, p.max_current / p.m.rated);
+		tones_report(j, e, bad || !d.resolved, start_time, p.max_current / s.max_current);
 		return;
 	}
 	if (output == TRACE || output == SPECTRUM) {
@@ -394,10 +419,21 @@ static void run(const job_t *j, output_t output, trial_t *trial) {
 	double fet = 1.5 * (w->id2 + w->iq2) * p.inv.ron * weight;
 	if (trial) {
 		*trial = (trial_t){.rms = bad ? 180. : sqrt(r.square / count),
-				.peak = p.max_current / p.m.rated,
+				.peak = p.max_current / s.max_current,
 				.watts = copper + fet + w->loss * weight,
-				.ripple = sqrt(w->i_hp2 * weight) / p.m.rated,
+				.ripple = sqrt(w->i_hp2 * weight) / s.max_current,
 				.ready_ms = start_time * 1e3,
+				.max_error = r.peak,
+				.wrong = r.reverse > 0,
+				.copper = copper,
+				.iq = w->iq * weight,
+				.iq_error = sqrt(w->iq_err * weight),
+				.torque = w->torque * weight,
+				.request = request_max,
+				.reference = s.reference,
+				.outside = p.outside,
+				.early = p.inv.early,
+				.clipped = p.inv.clipped,
 				.aborted = bad};
 		return;
 	}
@@ -413,7 +449,7 @@ static void run(const job_t *j, output_t output, trial_t *trial) {
 			sqrt(w->torque2 * weight), w->max_torque, w->max_current, copper, fet, w->loss * weight,
 			angle_error(d.sat.pole, theta), d.sat.spatial.x, d.sat.spatial.y, pole_dc_snr, pole_ac_snr,
 			scan_erpm, w->turn_on * weight, w->diode * weight, p.inv.early, p.inv.clipped, s.v_max,
-			s.start_count, p.m.rated, w->duration, d.sat.sweep.delta, d.sat.sweep.emf.x, d.sat.sweep.emf.y,
+			s.start_count, s.max_current, w->duration, d.sat.sweep.delta, d.sat.sweep.emf.x, d.sat.sweep.emf.y,
 			sqrt(w->iz2 * weight / 6.), j->board, j->ambiguity, s.samples, launch, request_max,
 			vehicle.rollback * 1e3, vehicle.distance * 1e3,
 			sqrt(vehicle.error / fmax(vehicle.n, 1)) * 30 / M_PI,
@@ -447,7 +483,7 @@ static int external_field(const job_t *j, bool shadow) {
 	if (shadow) {
 		initialize(&p, j->angle * M_PI / 180., 0.);
 	}
-	printf("%u %.9g %.9g %.9g %.9g\n", top, s.bus, s.f_zv, p.m.r, p.m.rated);
+	printf("%u %.9g %.9g %.9g %.9g\n", top, s.bus, s.f_zv, p.m.r, s.max_current);
 	fflush(stdout);
 	char line[256];
 	bool v7 = false;
@@ -479,11 +515,18 @@ static int external_field(const job_t *j, bool shadow) {
 }
 
 int main(int argc, char **argv) {
+	if (argc == 2 && !strcmp(argv[1], "limits")) {
+		limits();
+		return 0;
+	}
 	const char *map = getenv("HFI_LRK_MAP");
 	load_noise();
 	load_map(map ? map : "data/lrk.bin");
 	if (argc == 2 && !strcmp(argv[1], "study")) {
-		return campaign();
+		return campaign(false);
+	}
+	if (argc == 2 && !strcmp(argv[1], "margin") && getenv("WIZARD")) {
+		return campaign(true);
 	}
 	if (argc == 2 && !strcmp(argv[1], "check")) {
 		check_physics();

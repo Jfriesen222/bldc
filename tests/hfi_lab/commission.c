@@ -76,7 +76,7 @@ int commission(job_t *j, bool report, bool detail) {
 	r.p.driven = false;
 	r.p.friction = (r.p.m.model == LRK || r.p.m.model == TEN || r.p.m.model == LRK_AC || r.p.m.model == TEN_AC)
 			? .000012
-			: .00015;
+			: rc_motor(r.p.m.model) ? 4.7e-6 : .00015;
 	r.bus = r.p.inv.bus;
 	r.dt = 1. / r.s.f_zv;
 	r.stress = stress_supply(j);

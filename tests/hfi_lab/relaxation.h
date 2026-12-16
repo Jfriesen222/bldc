@@ -5,6 +5,13 @@
 #include "plant.h"
 
 typedef struct {
+	model_t base;
+	const char *file;
+	double scale, turns;
+} ac_map_t;
+extern const ac_map_t ac_maps[BALDOR - LRK_AC];
+
+typedef struct {
 	double dd, qq, dq, dz, qz, zz;
 } tensor_t;
 

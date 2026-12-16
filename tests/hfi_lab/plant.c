@@ -2,6 +2,7 @@
 // the float controller: no plant state (including the rotor angle) is an input
 // to the estimator.
 #include "plant.h"
+#include "gearbox.h"
 #include "hairpin/model.h"
 #include "relaxation.h"
 #include <math.h>
@@ -10,22 +11,52 @@
 
 #define SQRT3 1.7320508075688772935
 #define NT 24
-#define NX 24
-#define NY 25
+#define NX_MAX 40
+#define NY_MAX 61
 
 typedef struct {
 	const char *path;
 	double pm, reference_current, reference_l, limit;
 } fe_scale_t;
 
-static const fe_scale_t fe_scale[] = {{"data/lrk.bin", .00113, 20, 25e-6, 26},
-		{"data/ten.bin", .00137, 20, 25e-6, 26}, {"data/skate.bin", .00416, 75, 12.5e-6, 100},
-		{"data/wide.bin", .00406, 100, 12.5e-6, 100}, {"data/short.bin", .00354, 100, 12.5e-6, 100},
-		{"data/faded.bin", .00402, 75, 12.5e-6, 100},
-		{"data/qs90.bin", .01145, 150, 38e-6, 225},
-		{"data/qs90_bias.bin", .01350, 150, 28e-6, 225},
-		{"data/qs90_light.bin", .00902, 150, 42e-6, 225}};
-static float fe[sizeof(fe_scale) / sizeof(fe_scale[0])][NT][NX][NY];
+static const fe_scale_t fe_scale[LRK_AC - LRK] = {
+	[LRK - LRK] = {"data/lrk.bin", .00113, 20, 25e-6, 26},
+	[TEN - LRK] = {"data/ten.bin", .00137, 20, 25e-6, 26},
+	[SKATE - LRK] = {"data/skate.bin", .00416, 75, 12.5e-6, 120},
+	[WIDE - LRK] = {"data/wide.bin", .00406, 100, 12.5e-6, 120},
+	[SHORT_STACK - LRK] = {"data/short.bin", .00354, 100, 12.5e-6, 120},
+	[FADED - LRK] = {"data/faded.bin", .00402, 75, 12.5e-6, 120},
+	[QS90 - LRK] = {"data/qs90.bin", .01145, 150, 28e-6, 550},
+	[QS90_BIAS - LRK] = {"data/qs90_bias.bin", .01350, 150, 24e-6, 550},
+	[QS90_LIGHT - LRK] = {"data/qs90_light.bin", .00902, 150, 31e-6, 550},
+	[SUPERFLUX_DC - LRK] = {"superflux/superflux.bin", .02409, 150, 100e-6, 160},
+	[QS205_4T_DC - LRK] = {"qs205/qs205_4t.bin", .03225, 150, 95e-6, 225},
+	[QS205_WIDE_DC - LRK] = {"qs205/qs205_wide.bin", .0305, 150, 125e-6, 225},
+	[QS205_THIN_DC - LRK] = {"qs205/qs205_thin.bin", .0335, 150, 80e-6, 225},
+	[BBSHD_DC - LRK] = {"bbshd/bbshd.bin", .01935, 150, 80e-6, 145},
+	[BBSHD_7T_DC - LRK] = {"bbshd/bbshd_7t.bin", .0195, 150, 70e-6, 145},
+	[FOIL_DC - LRK] = {"foil/foil.bin", .0153, 150, 51e-6, 225},
+	[FOIL_THIN_DC - LRK] = {"foil/foil_thin.bin", .015, 150, 55e-6, 225},
+	[FOIL_HIGH_DC - LRK] = {"foil/foil_high.bin", .0153, 150, 85e-6, 225},
+	[G310_DC - LRK] = {"g310/g310.bin", .00735, 150, 24e-6, 60},
+	[G310_8T_DC - LRK] = {"g310/g310.bin", .00588, 187.5, 15.36e-6, 65},
+	[RC_DC - LRK] = {"rc/rc.bin", .00125, 150, 2e-6, 165},
+	[RC_THIN_DC - LRK] = {"rc/rc_thin.bin", .00125, 150, 2e-6, 165},
+	[G30_DC - LRK] = {"g30/g30.bin", .0207, 150, 60e-6, 60},
+	[G30_WIDE_DC - LRK] = {"g30/g30_wide.bin", .021, 150, 90e-6, 60},
+	[G30_FAST_DC - LRK] = {"g30/g30_fast.bin", .0157, 150, 40e-6, 60},
+};
+// Strongly saturated IPMs need a finer mesh in both flux coordinates.
+static int q_points(model_t base) {
+	if (base >= QS90 && base <= QS90_LIGHT) {
+		return 61;
+	}
+	return base == BBSHD_DC || base == BBSHD_7T_DC ? 37 : 25;
+}
+static int d_points(int ny) {
+	return ny == 61 ? 40 : 24;
+}
+static float fe[LRK_AC - LRK][NT * NX_MAX * NY_MAX];
 static bool loaded;
 static float baldor[23 * 29], brusa[33 * 33];
 static void read_surface(const char *path, float *values, size_t size) {
@@ -43,7 +74,8 @@ void load_map(const char *path) {
 	read_surface("data/baldor.bin", baldor, sizeof(baldor));
 	read_surface("data/brusa.bin", brusa, sizeof(brusa));
 	for (int i = 0; i < (int)(sizeof(fe_scale) / sizeof(fe_scale[0])); i++) {
-		read_surface(i == 0 ? path : fe_scale[i].path, (float *)fe[i], sizeof(fe[i]));
+		int ny = q_points(i + LRK);
+		read_surface(i == 0 ? path : fe_scale[i].path, fe[i], NT * d_points(ny) * ny * sizeof(float));
 	}
 	loaded = true;
 }
@@ -73,24 +105,32 @@ static int basis(double v, double *b, double *d) {
 // Cubic tensor spline of the residual after subtracting a linear machine.
 // Differentiate the same potential with respect to flux and angle.
 static void fe_energy(const machine_t *m, state_t s, field_t *f, double *dtheta) {
-	int index = m->model - LRK;
-	if (m->model >= LRK_AC) {
-		index = m->model == SKATE_DELTA ? SKATE - LRK : m->model - LRK_AC;
+	// At equal ampere-turns an ideal rewind has the same field
+	// energy. Flux scales with turns, terminal current inversely.
+	model_t map = m->model;
+	double turns = 1.;
+	if (map >= LRK_AC) {
+		const ac_map_t *ac = &ac_maps[map - LRK_AC];
+		map = ac->base;
+		turns = ac->turns;
 	}
+	int index = map - LRK;
 	const fe_scale_t *cfg = &fe_scale[index];
 	const double scale = cfg->reference_l * cfg->reference_current;
-	double x = (s.d - cfg->pm) / scale;
-	double y = s.q / scale;
+	double x = (s.d / turns - cfg->pm) / scale;
+	double y = (s.q / turns) / scale;
 	double a = remainder(s.theta, M_PI / 3.) * (3.0 * NT / M_PI);
 	double bx[4], by[4], bt[4], dx[4], dy[4], dt[4];
-	int i = basis(clamp(x / 0.15 + 14, 1, NX - 2.001), bx, dx);
-	int j = basis(clamp(y / 0.15 + 12, 1, NY - 2.001), by, dy);
+	int ny = q_points(map), nx = d_points(ny);
+	int center = nx / 2 + 2;
+	int i = basis(clamp(x / 0.15 + center, 1, nx - 2.001), bx, dx);
+	int j = basis(clamp(y / 0.15 + ny / 2, 1, ny - 2.001), by, dy);
 	int k = basis(a, bt, dt);
 	double h = 0, hx = 0, hy = 0, ht = 0;
 	for (int t = 0; t < 4; t++) {
 		int plane = ((k + t) % NT + NT) % NT;
 		for (int r = 0; r < 4; r++) {
-			const float *row = &fe[index][plane][i + r][j];
+			const float *row = &fe[index][(plane * nx + i + r) * ny + j];
 			double v = 0, w = 0;
 			for (int c = 0; c < 4; c++) {
 				v += by[c] * row[c];
@@ -102,12 +142,12 @@ static void fe_energy(const machine_t *m, state_t s, field_t *f, double *dtheta)
 			ht += v * dt[t] * bx[r];
 		}
 	}
-	f->id = cfg->reference_current * (x + hx / 0.15);
-	f->iq = cfg->reference_current * (y + hy / 0.15);
+	f->id = cfg->reference_current * (x + hx / 0.15) / turns;
+	f->iq = cfg->reference_current * (y + hy / 0.15) / turns;
 	f->energy = scale * cfg->reference_current * (0.5 * (x * x + y * y) + h);
 	*dtheta = scale * cfg->reference_current * ht * (3.0 * NT / M_PI);
-	f->invalid =
-			fabs(f->id) > cfg->limit || fabs(f->iq) > cfg->limit || x < -1.95 || x >= 1.2 || fabs(y) >= 1.65;
+	f->invalid = fabs(f->id) * turns > cfg->limit || fabs(f->iq) * turns > cfg->limit ||
+			x < .15 * (1 - center) || x >= .15 * (nx - center - 2) || fabs(y) >= .15 * (ny / 2 - 1);
 }
 
 // Evaluate a scalar coenergy W(i). The gradient gives flux linkage and
@@ -319,6 +359,8 @@ void initialize(plant_t *p, double theta, double speed) {
 		fprintf(stderr, "Missing magnetic map\n");
 		exit(2);
 	}
+	p->gear.twist = -p->gear.slack;
+	p->gear.speed = 0.;
 	p->x = (state_t){.d = m->pm * (1 + m->pm_cos * cos(6 * theta)),
 			.q = m->pm * m->pm_sin * sin(6 * theta),
 			.theta = theta,
@@ -336,7 +378,7 @@ void initialize(plant_t *p, double theta, double speed) {
 			p->x.theta += M_PI / 6.;
 		}
 		// Find the no-load PM flux, including harmonics, at this angle.
-		for (int i = 0; i < 12; i++) {
+		for (int i = 0; i < (p->gear.inertia ? 20 : 12); i++) {
 			field_t f;
 			double ht;
 			fe_energy(m, p->x, &f, &ht);
@@ -352,6 +394,7 @@ void initialize(plant_t *p, double theta, double speed) {
 	}
 	p->at = magnetic_field(m, p->x);
 	p->sensed = p->at.i;
+	p->terminal = (vec_t){0};
 }
 
 static state_t advance(const plant_t *p, vec_t v, state_t x, field_t f, double dt) {
@@ -472,6 +515,7 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 	int parts = dt < 1.e-6 && p->inv.substeps == 2 ? 1 : p->inv.substeps;
 	dt /= parts;
 	const double tau = p->inv.filter;
+	double rc = p->voltage_tau > 0 ? -expm1(-dt / p->voltage_tau) : 0;
 	const branch_t *branches = spectrum(p->m.model);
 	double decay = tau > 0 ? exp(-dt / tau) : 0;
 	double ramp = (1.0 - decay) * tau / dt;
@@ -538,9 +582,17 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 		if (p->wave.score) {
 			p->wave.loss += ac_heat;
 		}
+		if (!p->driven && p->gear.inertia) {
+			gearbox_step(p, &end, dt);
+		}
 		p->at = step_field(p, &end, dt, &f, NULL);
 		p->x = end;
 		vec_t i = p->at.i;
+		if (rc > 0) {
+			// The winding sees the pole voltage less the bridge drop.
+			p->terminal.x += rc * (v.x - p->inv.ron * f.i.x - p->terminal.x);
+			p->terminal.y += rc * (v.y - p->inv.ron * f.i.y - p->terminal.y);
+		}
 		vec_t previous = p->sensed;
 		p->sensed.x = i.x + (p->sensed.x - start.i.x) * decay - (i.x - start.i.x) * ramp;
 		p->sensed.y = i.y + (p->sensed.y - start.i.y) * decay - (i.y - start.i.y) * ramp;

@@ -132,6 +132,26 @@ report:
 	done
 	mv $(BUILD)/native.tmp $(BUILD)/native.csv
 
+# A 25% increase in current corresponds to 56.25% more copper loss.
+# All measured families and the negative controls use the same load fractions.
+.PHONY: margin margin-phase margin-low
+margin: margin-phase margin-low
+
+$(BUILD)/margin.plan: $(BUILD)/lab study.awk Makefile
+	$(BUILD)/lab limits >$(BUILD)/limits.csv
+	@set -e; motors=$$($(AWK) -F, 'NR > 1 {print $$1}' $(BUILD)/limits.csv | paste -sd ' ' -); \
+	for rate in 30000 40000; do \
+		$(AWK) -v motors="$$motors lrk_hy skate_hy drift" -v hz=$$rate -v shared=1 -f study.awk; \
+	done >$@.tmp
+	mv $@.tmp $@
+
+margin-phase margin-low: both $(BUILD)/margin.plan
+	env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=.5 DRAG=.006 SUB=1 SLICES=3 \
+		$(BUILD)/lab$(if $(filter margin-low,$@),_low) margin <$(BUILD)/margin.plan >$(BUILD)/$@.csv.tmp
+	mv $(BUILD)/$@.csv.tmp $(BUILD)/$@.csv
+	$(AWK) -F, 'NR>1 {n++; ok+=$$32; refused+=$$9!=0; outside+=$$29!=0} \
+		END {print "$@", ok "/" n, "passed,", refused, "blocked by calibration,", outside, "outside map"}' $(BUILD)/$@.csv
+
 field: low
 	gzip -dc data/field.csv.gz >$(BUILD)/field.csv
 	( echo 'skate new hold ideal 136010002 37.125 0.6 0 1 0.3 1.3333333333333333 0 0 0.041008234 0.0089925015 8.0207778e-6 9.0265906e-6 0 0 0 0 136010000 0 16'; \
@@ -208,3 +228,10 @@ test: check field fit motion demo noise hairpin-polarity
 
 include qs138/model.mk
 include hairpin/model.mk
+include qs205/model.mk
+include superflux/model.mk
+include bbshd/model.mk
+include foil/model.mk
+include g310/model.mk
+include rc/model.mk
+include g30/model.mk

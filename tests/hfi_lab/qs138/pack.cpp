@@ -14,14 +14,15 @@ static void check(bool ok) {
 		exit(2);
 	}
 }
-constexpr int nt = 24, nx = 24, ny = 25;
-static double field[nt][nx][ny];
-static float packed[nt][nx][ny];
+constexpr int nt = 24, max_nx = 40, max_ny = 61;
+static int nx, ny;
+static double field[nt][max_nx][max_ny];
+static float packed[nt * max_nx * max_ny];
 
 // At an integer knot the cardinal cubic weights are (1,4,1)/6.
 // Make angle periodic and continue the boundary polynomials in flux.
 template <class Line> void prefilter(int n, bool periodic, Line y) {
-	double a[ny][ny + 1]{};
+	double a[max_ny][max_ny + 1]{};
 	for (int i = 0; i < n; i++) {
 		a[i][i] = 4;
 		a[i][(i + n - 1) % n] = 1;
@@ -51,10 +52,14 @@ template <class Line> void prefilter(int n, bool periodic, Line y) {
 }
 
 int main(int argc, char **argv) {
-	if (argc != 5) {
-		fprintf(stderr, "usage: pack prefix psi0 Lref output.bin\n");
+	if (argc != 5 && argc != 6) {
+		fprintf(stderr, "usage: pack prefix psi0 Lref output.bin [q_points]\n");
 		return 1;
 	}
+	ny = argc == 6 ? atoi(argv[5]) : 25;
+	check(ny == 25 || ny == 37 || ny == 61);
+	nx = ny == 61 ? 40 : 24;
+	const int center = nx / 2 + 2;
 	const double pm = atof(argv[2]), l = atof(argv[3]), ir = 150, scale = ir * l;
 	if (!(l > 0 && pm > 0)) return 1;
 	double zero = 0, maxResidual = 0, maxRecip = 0;
@@ -75,7 +80,7 @@ int main(int argc, char **argv) {
 				int r = sscanf(line, "%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%d", &a, &d, &q, &pd, &pq,
 				               &ld, &lq, &xq, &h, &recip, &err, &it);
 				int t = i % 2 ? ny - 1 - j : j;
-				double x = .15 * (i - 14), y = .15 * (t - 12);
+				double x = .15 * (i - center), y = .15 * (t - ny / 2);
 				check(r == 12 && fabs(a - k * 2.5) < 1e-5 && fabs(pd - pm - scale * x) < 1e-11 &&
 				      fabs(pq - scale * y) < 1e-11);
 				check(isfinite(h) && ld > 0 && ld * lq > xq * xq && fabs(recip) < 1e-12 && err >= 0 &&
@@ -100,10 +105,10 @@ int main(int argc, char **argv) {
 			}
 	// A constant energy offset is immaterial. Center it at zero current
 	// so float storage does not lose small angular or saturation terms.
-	double mid = field[0][14][12];
+	double mid = field[0][center][ny / 2];
 	for (auto &plane : field)
 		for (auto &row : plane)
-			for (double &h : row) h -= mid;
+			for (int j = 0; j < ny; j++) row[j] -= mid;
 	for (auto &plane : field) {
 		for (auto &row : plane) prefilter(ny, false, [&](int j) -> double & { return row[j]; });
 		for (int j = 0; j < ny; j++) prefilter(nx, false, [&](int i) -> double & { return plane[i][j]; });
@@ -112,11 +117,11 @@ int main(int argc, char **argv) {
 		for (int j = 0; j < ny; j++) prefilter(nt, true, [&](int k) -> double & { return field[k][i][j]; });
 	for (int k = 0; k < nt; k++)
 		for (int i = 0; i < nx; i++)
-			for (int j = 0; j < ny; j++) packed[k][i][j] = field[k][i][j];
+			for (int j = 0; j < ny; j++) packed[(k * nx + i) * ny + j] = field[k][i][j];
 	fprintf(stderr, "%s: %d solves, max Newton decrement^2 %.3g, reciprocity %.3g H\n", argv[1],
 	        (nt / 2 + 1) * nx * ny, maxResidual, maxRecip);
 	FILE *out = fopen(argv[4], "wb");
-	if (!out || fwrite(packed, sizeof(packed), 1, out) != 1 || fclose(out)) {
+	if (!out || fwrite(packed, nt * nx * ny * sizeof(float), 1, out) != 1 || fclose(out)) {
 		perror(argv[4]);
 		return 2;
 	}

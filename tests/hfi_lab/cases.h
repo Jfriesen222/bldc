@@ -15,7 +15,7 @@ typedef struct {
 
 typedef struct {
 	machine_t motor;
-	double bus, adc, zv;
+	double bus, adc, zv, loss;
 } spec_t;
 
 double tones_begin(plant_t *p, double dt);
@@ -24,21 +24,25 @@ void tones_check(void);
 bool stress_supply(const job_t *job);
 void prepare(const job_t *job, plant_t *p, setup_t *s);
 void convergence(void);
+void limits(void);
 int admittance(void);
 int delta_replay(void);
 int material_replay(void);
 void check_physics(void);
 typedef struct {
 	double ld, lq, bus, rated, zv;
+	model_t model;
 } measurement_t;
 
 typedef struct {
 	double rms, peak, watts, ripple, ready_ms;
-	bool aborted;
+	double max_error, copper, iq, iq_error, torque, request, reference;
+	int early, clipped;
+	bool wrong, outside, aborted;
 } trial_t;
 
 measurement_t detect(const job_t *j, bool report);
 int commission(job_t *j, bool report, bool detail);
 trial_t evaluate(const job_t *j);
-int campaign(void);
+int campaign(bool margin);
 #endif

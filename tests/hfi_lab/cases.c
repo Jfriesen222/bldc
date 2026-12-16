@@ -1,4 +1,5 @@
 #include "cases.h"
+#include "gearbox.h"
 #include "mcconf_default.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,18 +17,58 @@ static const stop_t skate_loops[STOPS] = {{25.125e-6, 1.e5, .01326977 / 25.125e-
 
 // The three 90H maps use nonlinear field solutions. The other
 // windings use the normalized IPM curve and separate electrical
-// estimates. 150 A is the upper trial command, in peak phase amps.
+// estimates. 150 A fixes the magnetic normalization even in overload trials.
 #define QS_IPM(key, r, ld, lq, pm, inertia)                                                                    \
 	{{key, r, ld, lq, pm, 150., inertia, 5, .039, .053, .0051, .0171, .0060, 0, 0, 0, 0, 0, QS138, NULL},    \
-			72, .16117, 30000}
+			72, .16117, 30000, 400}
 #define QS_MAP(key, kind, ld, lq, pm)                                                                           \
-	{{key, .0025, ld, lq, pm, 150., .0016, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, kind, NULL}, 72, .16117, 30000}
+	{{key, .0025, ld, lq, pm, 150., .0016, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, kind, NULL}, 72, .16117, 30000, 400}
 
 #define HAIRPIN_CASE(key, kind, current, adc)                                                                  \
 	{{.name = key, .r = .0048, .ld = 37e-6, .lq = 109e-6, .pm = .0176, .rated = current,                     \
-			.inertia = .0035, .pairs = 4, .slot = .2, .damper = .125, .tau = 90e-6, .model = kind}, 72, adc, 30000}
+			.inertia = .0035, .pairs = 4, .slot = .2, .damper = .125, .tau = 90e-6, .model = kind}, 72, adc, 30000, 400}
 
+#define MAPPED(key, kind, resistance, d, q, magnet, amps, j, pp, voltage, quantum, watts)                            \
+	{{.name = key, .r = resistance, .ld = d, .lq = q, .pm = magnet, .rated = amps, .inertia = j,             \
+			.pairs = pp, .model = kind}, voltage, quantum, 30000, watts}
+
+// The last column is the selected VESC Tool motor wizard loss preset (W).
+// The wizard asks the user for the motor class. It cannot infer it from R.
 static const spec_t models[] = {
+		// Measured terminal parameters, with the nonlinear fit from normal.c.
+		{{"mk3_6374", .023315, 9.07e-6, 14.77e-6, .00245, 31, .00026, 7, .027, .0276, .007, .012,
+				 .006, 0, 0, 0, .035, 90e-6, ANALYTIC, NULL},
+				24.4, .08058, 30000, 120},
+		MAPPED("superflux", SUPERFLUX_AC, .02975, 100.6e-6, 134.3e-6, .02409, 100., .035, 15, 74, .16117, 150),
+		MAPPED("superflux_dc", SUPERFLUX_DC, .02975, 100.6e-6, 134.3e-6, .02409, 100., .035, 15, 74, .16117, 150),
+		MAPPED("qs205_4t", QS205_4T, .02425, 78e-6, 92e-6, .03225, 150., .25, 16, 72, .16117, 150),
+		MAPPED("qs205_wide", QS205_WIDE, .02425, 120e-6, 120e-6, .0305, 150., .25, 16, 72, .16117, 150),
+		MAPPED("qs205_thin", QS205_THIN, .02425, 58e-6, 77e-6, .0335, 150., .25, 16, 72, .16117, 150),
+		MAPPED("qs205_3t", QS205_3T, .0115, 78e-6 * .5625, 92e-6 * .5625, .03225 * .75, 150., .25, 16, 72, .16117, 150),
+		MAPPED("qs205_5t", QS205_5T, .03245, 78e-6 * 1.5625, 92e-6 * 1.5625, .03225 * 1.25, 150., .25, 16, 72, .16117, 150),
+		MAPPED("qs205_4t_dc", QS205_4T_DC, .02425, 78e-6, 92e-6, .03225, 150., .25, 16, 72, .16117, 150),
+		MAPPED("qs205_wide_dc", QS205_WIDE_DC, .02425, 120e-6, 120e-6, .0305, 150., .25, 16, 72, .16117, 150),
+		MAPPED("bbshd", BBSHD_MAP, .043, 222e-6, 441e-6, .01935, 60., .00036, 4, 52, .08058, 400),
+		MAPPED("bbshd_drag", BBSHD_MAP, .043, 222e-6, 441e-6, .01935, 60., .00036, 4, 52, .08058, 400),
+		MAPPED("bbshd_wheel", BBSHD_MAP, .043, 222e-6, 441e-6, .01935, 60., .00036, 4, 52, .08058, 400),
+		MAPPED("bbshd_7t", BBSHD_7T, .0326, 158e-6, 277e-6, .0195, 60., .00039, 4, 52, .08058, 400),
+		MAPPED("foil", FOIL, .020, 47e-6, 55.4e-6, .01511, 120., .000056, 3, 48, .16117, 400),
+		MAPPED("foil_thin", FOIL_THIN, .020, 40.1e-6, 54.7e-6, .01505, 120., .000056, 3, 48, .16117, 400),
+		MAPPED("foil_high", FOIL_HIGH, .029, 76e-6, 83e-6, .01526, 120., .000049, 3, 48, .16117, 400),
+		MAPPED("g310", G310_MAP, .062, 96.7e-6, 112.66e-6, .00735, 32., .00014, 8, 44.4, .08058, 120),
+		MAPPED("g310_drag", G310_MAP, .062, 96.7e-6, 112.66e-6, .00735, 32., .00014, 8, 44.4, .08058, 120),
+		MAPPED("g310_bare", G310_MAP, .062, 96.7e-6, 112.66e-6, .00735, 32., .00014, 8, 44.4, .08058, 120),
+		MAPPED("g310_8t", G310_8T, .049, 61.89e-6, 72.10e-6, .00588, 40., .00014, 8, 44.4, .08058, 120),
+		MAPPED("rc", RC_INRUNNER, .003, 2.76e-6, 2.79e-6, .00125, 60., 1.8e-6, 2, 11.1, .08058, 50),
+		MAPPED("rc_6s", RC_INRUNNER, .003, 2.76e-6, 2.79e-6, .00125, 60., 1.8e-6, 2, 22.2, .08058, 50),
+		MAPPED("rc_r", RC_INRUNNER, .006, 2.76e-6, 2.79e-6, .00125, 60., 1.8e-6, 2, 11.1, .08058, 50),
+		MAPPED("rc_thin", RC_THIN, .003, 2.5e-6, 2.82e-6, .00125, 60., 1.8e-6, 2, 11.1, .08058, 50),
+		MAPPED("g30", G30, .090, 176e-6, 229e-6, .0207, 40., .016, 15, 36, .08058, 150),
+		MAPPED("g30_wide", G30_WIDE, .090, 310e-6, 310e-6, .021, 40., .016, 15, 36, .08058, 150),
+		MAPPED("g30_fast", G30_FAST, .075, 130e-6, 160e-6, .0157, 40., .016, 15, 36, .08058, 150),
+		MAPPED("g30_dc", G30_DC, .090, 176e-6, 229e-6, .0207, 40., .016, 15, 36, .08058, 150),
+		MAPPED("g30_wide_dc", G30_WIDE_DC, .090, 310e-6, 310e-6, .021, 40., .016, 15, 36, .08058, 150),
+		MAPPED("g30_fast_dc", G30_FAST_DC, .075, 130e-6, 160e-6, .0157, 40., .016, 15, 36, .08058, 150),
 		HAIRPIN_CASE("hairpin", HAIRPIN, 150., .16117),
 		HAIRPIN_CASE("hairpin_thin", HAIRPIN_THIN, 150., .16117),
 		HAIRPIN_CASE("hairpin_weak", HAIRPIN_WEAK, 150., .16117),
@@ -42,91 +83,106 @@ static const spec_t models[] = {
 		QS_IPM("qs138_5k_ll", .0015, 10.5e-6, 15.5e-6, .015105, .0035),
 		{{"ipm750", 1.52, 9.15e-3, 13.58e-3, .196, 4.51, .006, 3, .039, .053, .0051,
 										 .0171, .0060, 0, 0, 0, 0, 0, ANALYTIC, NULL},
-										400, .005, 8000},
+										400, .005, 8000, 400},
 		{{"spm1500", 2.10, 7.86e-3, 8.18e-3, .155, 5.19, .009, 5, .056, .055, .0164, .027, .0067, 0, 0, 0, 0, 0,
 				 ANALYTIC, NULL},
-				400, .005, 8000},
+				400, .005, 8000, 400},
 		// High-saliency low-voltage IPM for the MK3 tilt-fit test.
 		{{"salient", .023, 9e-6, 33e-6, .005, 31, .0015, 7, .032, .030, .007, .016, .007, 0, 0, 0,
 				 .035, 95e-6, ANALYTIC, NULL},
-				24.4, .08058, 30000},
+				24.4, .08058, 30000, 140},
 		{{"interior", .025, 25e-6, 35e-6, .005, 50, .0015, 7, .039, .045, .007, .016, .007, .002, -.002, .004,
 				 .035, 95e-6, ANALYTIC, NULL},
-				48, .16117, 30000},
+				48, .16117, 30000, 140},
 		{{"outrunner", .018, 14e-6, 16.2e-6, .0038, 60, .00095, 7, .043, .032, .008, .013, .005, .0025, -.001,
 				 .006, .025, 90e-6, ANALYTIC, NULL},
-				48, .16117, 30000},
+				48, .16117, 30000, 120},
 		{{"hub", .067, 77e-6, 99e-6, .014, 40, .04, 15, .026, .022, .006, .009, .006, .003, .002, .005, .04,
 				 125e-6, ANALYTIC, NULL},
-				60, .08058, 25000},
+				60, .08058, 25000, 150},
 		{{"lrk", .075, 24.8e-6, 26.3e-6, .00113, 14, .000004, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, LRK, NULL}, 24,
-				.04029, 30000},
+				.04029, 30000, 20},
 		{{"lrk_ac", .075, 24.8e-6, 26.3e-6, .00113, 14, .000004, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, LRK_AC, NULL},
-				24, .04029, 30000},
+				24, .04029, 30000, 20},
 		{{"ten", .075, 15.2e-6, 22.0e-6, .00137, 14, .000004, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEN, NULL}, 24,
-				.04029, 30000},
+				.04029, 30000, 20},
 		{{"ten_ac", .075, 15.2e-6, 22.0e-6, .00137, 14, .000004, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEN_AC, NULL},
-				24, .04029, 30000},
+				24, .04029, 30000, 20},
 		{{"skate", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SKATE_AC,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"faded", .01335, 9.59e-6, 11.57e-6, .00402, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, FADED_AC,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"faded_dc", .01335, 9.59e-6, 11.57e-6, .00402, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, FADED,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"skate_delta", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 				 SKATE_DELTA, NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"skate_dc", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SKATE,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"wide", .01335, 12.1e-6, 12.7e-6, .00406, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, WIDE_AC,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"wide_dc", .01335, 12.1e-6, 12.7e-6, .00406, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, WIDE,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"short", .0125, 11.4e-6, 12.1e-6, .00354, 67., .00023, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 				 SHORT_STACK_AC, NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"short_dc", .0125, 11.4e-6, 12.1e-6, .00354, 67., .00023, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 				 SHORT_STACK, NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"baldor", .63, .024465, .13843, .44521143, 12.45, .034, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BALDOR,
 				 NULL},
-				660, .014, 8000},
+				660, .014, 8000, 400},
 		{{"brusa", .047, .00009, .001156, .04171608, 110.31, .04, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BRUSA, NULL},
-				400, .16117, 16000},
+				400, .16117, 16000, 400},
 		{{"smooth", .02, 22e-6, 22e-6, .0041, 45, .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, .03, 80e-6, SMOOTH, NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"steep", .02, 22e-6, 22e-6, .0041, 45, .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, .03, 80e-6, STEEP, NULL}, 48,
-				.08058, 30000},
+				.08058, 30000, 120},
 		{{"roundpm", .02, 22e-6, 22e-6, .0041, 45, .0011, 7, .056, .055, .0164, .027, .0067, 0, 0, 0, .03,
 				 80e-6, ANALYTIC, NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		// Rotor geometry is isotropic. The entire differential gap is
 		// produced by magnet bias, with the same parameters in the two
 		// high-armature-reaction examples but a different B-H curve.
 		{{"magnet", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BIASED,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"magnet_hot", .02, 19.64e-6, 22.e-6, .0012, 45., .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BIASED,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"magnet_six", .02, 19.64e-6, 22.e-6, .0012, 45., .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SIXTH, NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"magnet_weak", .02, 21.1e-6, 22.e-6, .0021, 45., .0011, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, BIASED,
 				 NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"magnet_linear", .01335, 8.6e-6, 10.2e-6, .00416, 67., .00026, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 				 ANALYTIC, NULL},
-				48, .08058, 30000},
+				48, .08058, 30000, 120},
 		{{"linear", .025, 25e-6, 35e-6, .005, 50, .002, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ANALYTIC, NULL}, 48,
-				.16117, 30000},
+				.16117, 30000, 140},
 		{{"round", .025, 30e-6, 30e-6, .005, 50, .002, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ANALYTIC, NULL}, 48,
-				.16117, 30000}};
+				.16117, 30000, 140}};
+
+// Same phase-peak convention as measure_r_l_imax() in conf_general.c. Model
+// controllers with sufficient headroom. WIZARD=1.25 adds 25% to amps.
+static float wizard_current(const spec_t *cfg) {
+	return sqrtf(cfg->loss / (float)cfg->motor.r / 1.5);
+}
+
+void limits(void) {
+	puts("motor,r_ohm,loss_W,base_A,wizard_A,margin_A");
+	for (size_t k = 0; k < sizeof(models) / sizeof(models[0]); k++) {
+		const spec_t *c = &models[k];
+		printf("%s,%.9g,%g,%g,%.9g,%.9g\n", c->motor.name, c->motor.r, c->loss,
+				c->motor.rated, wizard_current(c), 1.25 * wizard_current(c));
+	}
+}
 
 static void unknown(const char *s) {
 	fprintf(stderr, "Unknown experiment parameter '%s'\n", s);
@@ -147,7 +203,9 @@ static void settings(const job_t *j, setup_t *s) {
 		s->ld *= l * (1.f + scale * .01f * random_signed(&r));
 		s->lq *= l * (1.f + scale * .01f * random_signed(&r));
 	}
-	s->bandwidth = fminf(2500.f, .1f * s->f_zv) * fminf(1.f, 2.3f * fminf(s->ld, s->lq) / (s->ld + s->lq));
+	// The wizard calculates PI gains for a 1 ms time constant.
+	s->bandwidth = getenv("WIZARD") ? 1000.f :
+			fminf(2500.f, .1f * s->f_zv) * fminf(1.f, 2.3f * fminf(s->ld, s->lq) / (s->ld + s->lq));
 	hfi_settings_t cfg = {.dt = 2.f / s->f_zv, .ld = s->ld, .lq = s->lq, .flux = s->pm, .resistance = s->r};
 	float span = .40f;
 #ifdef HFI_LAB_LOW_SIDE
@@ -197,6 +255,11 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	memset(p, 0, sizeof(*p));
 	p->m = cfg->motor;
 	machine_t *m = &p->m;
+	if (m->model == BBSHD_MAP || m->model == BBSHD_7T) {
+		bbshd_setup(p);
+	} else if (geared_hub(m->model)) {
+		g310_setup(p);
+	}
 	if (small || large) {
 		m->stops = small ? lrk_loops : skate_loops;
 	}
@@ -238,6 +301,23 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 			.samples = 16,
 			.start_count = 0,
 			.ambiguity = FOC_AMB_MODE_SIX_VECTOR};
+	if (getenv("WIZARD")) {
+		double factor = atof(getenv("WIZARD"));
+		if (!(factor > 0. && factor <= 2. && cfg->loss > 0.)) {
+			unknown("WIZARD");
+		}
+		s->max_current = factor * wizard_current(cfg);
+		// Model the resistance as measured at the start of detection.
+		// The wizard probes L at the last resistance step, before the
+		// user increases the drive limit. Use the firmware defaults.
+		float start = fmaxf(MCCONF_L_CURRENT_MAX / 50.f, 1.1f * MCCONF_CC_MIN_CURRENT);
+		for (float i = start; i < MCCONF_L_CURRENT_MAX; i *= 1.5f) {
+			s->detect_current = i;
+			if (1.5 * i * i * m->r >= cfg->loss / 5.) {
+				break;
+			}
+		}
+	}
 	s->cal = j->cal;
 	if (qs_motor(m->model)) {
 		if (getenv("QS_REF")) {
@@ -255,7 +335,9 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	if (getenv("J")) {
 		m->inertia *= atof(getenv("J"));
 	}
-	if (getenv("DRAG")) {
+	bool built_in_load = m->model == BBSHD_MAP || m->model == BBSHD_7T || geared_hub(m->model) ||
+			rc_motor(m->model);
+	if (getenv("DRAG") && !(getenv("WIZARD") && built_in_load)) {
 		p->coulomb = atof(getenv("DRAG")) * 1.5 * m->pairs * m->pm * m->rated;
 	}
 	if (getenv("STICK")) {
@@ -266,6 +348,11 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	// comparison. Use the same scale during detection and commissioning.
 	const char *board = getenv("HFI_BOARD");
 	double lsb = cfg->adc;
+	// A 12 bit ADC needs a wider range for the high-current controllers.
+	// Never improve the original resolution when the wizard lowers Imax.
+	if (getenv("WIZARD")) {
+		lsb = fmax(lsb, 1.5 * s->max_current / 2000.);
+	}
 	if (board) {
 		if (cfg->bus > 60) {
 			unknown(j->motor);

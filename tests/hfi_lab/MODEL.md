@@ -35,6 +35,7 @@ The explicit partial derivative is important for cogging and winding harmonics. 
 * The sign of the curvature on those maps matters. On Baldor the raw d-flux sum at ±4 A minus twice its center was +65.09 mWb, versus +61.25 mWb after fitting. On Brusa raw d-flux near zero is locally non-monotone. The curvature inferred from the regularized fit at small current is uncertain. Treat polarity comparisons on Brusa as a sensitivity test.
 * `lrk` uses the [FEMM WholeMotor benchmark](https://www.femm.info/doku/doku.php?id=SlidingBandBenchmark). `ten` changes the rotor and winding to 12 slots and 10 poles. The original 12-slot, 14-pole reference is much smaller than the skateboard machines below. `_ac` here adds conductive diffusion. `_hy` adds the reduced hysteresis model as well.
 * `skate`, `wide` and `short` are 12-slot, 14-pole external rotors. Their default plants include diffusion. Suffix `_dc` selects the reversible static solution, `skate_hy` adds hysteresis, and `skate_delta` includes the circulating mode of a closed delta. Variants of one geometry are correlated experiments.
+* [Current limits and motor families](RANGE.md) lists the hub motors, mid-drives, marine drive and RC inrunner.
 * [QS138](QS138.md) adds three 12-slot, 10-pole interior-magnet field solutions and four scalar winding cases with a measured impedance sweep.
 
 ### Representative skateboard motors

@@ -25,9 +25,11 @@ static double measured(double value) {
 // Stock was tuned per motor on separate assemblies. Apply a frozen
 // setting from the nearest training motor for each new geometry.
 static bool stock_setting(job_t *j, measurement_t d) {
-	// There is no independent stock tuning set for the QS138 or SIA155. Run
+	// There is no independent stock tuning set for the added families. Run
 	// stock V4 with the measured L and the same nominal carrier.
-	if (!strncmp(j->motor, "qs138_", 6) || !strncmp(j->motor, "hairpin", 7)) {
+	model_t m = d.model;
+	if (qs_motor(m) || hairpin_motor(m) || (m > QS90_LIGHT && m < LRK_AC) ||
+			(m > SKATE_DELTA && m < BALDOR)) {
 		strcpy(j->method, "v4");
 		return true;
 	}
@@ -84,9 +86,32 @@ static void trial(job_t job, int index, double angle, double amps, double erpm, 
 			t.peak, t.ripple, t.watts, t.aborted, pass);
 }
 
-int campaign(void) {
-	puts("shunts,motor,env,method,profile,seed,cal_error,mode,a,b,ready_ms,rms_deg,peak_pu,ripple_pu,loss_w,"
+static void margin_trial(job_t j, unsigned i, int code) {
+	static const double loads[] = {.25, .5, .8, .9, 1., 1., 1., 1.};
+	static const char *tasks[] = {"hold", "hold", "hold", "hold", "hold", "step", "reverse", "immediate"};
+	j.amps = copysign(loads[i], j.amps);
+	j.erpm = i == 6 ? copysign(445., j.amps) : 0.;
+	j.seed = j.board + 10 + i;
+	strcpy(j.profile, tasks[i]);
+	trial_t t = code ? (trial_t){.ready_ms = -1.} : evaluate(&j);
+	bool ok = !code && !t.aborted && t.rms <= 15. && t.peak <= 1.2 && !t.wrong && !t.early && !t.clipped;
+	printf("%s,%s,%s,%s,%d,%.9g,%.6g,%.6g,%d,%d,%d,%.8g,%.8g,%.9g,%.9g,"
+		   "%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%d,%d,%d,%d,%d\n",
+			SHUNTS, j.motor, j.env, j.profile, j.seed, j.freq, j.angle, j.amps, code, j.cal.mode,
+			j.cal.invert, j.cal.a, j.cal.b, j.ld, j.lq, t.ready_ms, t.rms, t.max_error, t.peak,
+			t.ripple, t.watts, t.copper, t.iq, t.iq_error, t.torque, t.request, t.reference,
+			t.aborted, t.outside, t.early, t.clipped, ok);
+}
+
+int campaign(bool margin) {
+	if (margin) {
+		puts("shunts,motor,env,profile,seed,rate_factor,angle,load,cal_error,mode,invert,a,b,ld,lq,"
+			 "ready_ms,rms_deg,peak_deg,peak_pu,ripple_pu,loss_w,copper_w,iq,iq_error,torque,request,reference,"
+			 "aborted,outside,early,clipped,pass");
+	} else {
+		puts("shunts,motor,env,method,profile,seed,cal_error,mode,a,b,ready_ms,rms_deg,peak_pu,ripple_pu,loss_w,"
 		 "aborted,pass");
+	}
 	int count = 0;
 	for (;;) {
 		job_t j = {.method = "new", .profile = "hold", .volts = 1., .gain = .3, .samples = 16};
@@ -113,7 +138,7 @@ int campaign(void) {
 			return 2;
 		}
 		job_t stock = j;
-		if (!stock_setting(&stock, d)) {
+		if (!margin && !stock_setting(&stock, d)) {
 			fprintf(stderr, "No stock setting for %s\n", j.motor);
 			return 2;
 		}
@@ -132,8 +157,16 @@ int campaign(void) {
 					!isfinite(erpm)) {
 				return 2;
 			}
-			trial(j, i, angle, amps, erpm, code);
-			trial(stock, i, angle, amps, erpm, 0);
+			if (margin) {
+				if (!i) {
+					j.amps = amps;
+				}
+				j.angle = angle;
+				margin_trial(j, i, code);
+			} else {
+				trial(j, i, angle, amps, erpm, code);
+				trial(stock, i, angle, amps, erpm, 0);
+			}
 		}
 		fflush(stdout);
 		count++;
