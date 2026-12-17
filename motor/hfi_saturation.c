@@ -2229,17 +2229,13 @@ static HFI_NOINLINE void reduce_curvature(hfi_sat_t *s, const hfi_settings_t *c)
 	}
 }
 
-// Positive d current increases the incremental saliency. A fixed value
-// can place a phase right on a zero crossing, so also consider the PWM
-// ripple seen by each leg. Search four feasible currents on the same iq
-// line. Penalize lost sign margin in proportion to how much that phase
-// contributes to transverse current, and penalize motion of the bias.
+// Positive d current increases incremental saliency. Apply it where the
+// slot harmonic opposes the pole and taper it to zero at rest.
 static HFI_NOINLINE float steer(const hfi_sat_t *s, const hfi_settings_t *c, uint8_t ticks) {
 	float inv_cur = s->inv_current;
 	float id = s->id_target * inv_cur;
 	float iq = clip_f(s->target * inv_cur, -1.f, 1.f);
 	float p = s->steer_p;
-	float peak = (hfi_sat_low_side(c) ? 1.65f : 1.f) * p;
 	float room = sqrtf(max_f(0.f, .90f * .90f - iq * iq));
 	float limit = clip_f(room - (hfi_sat_low_side(c) ? 2.15f : 1.28f) * p - .035f, 0.f, .38f);
 	const float high = .24f;
@@ -2259,43 +2255,7 @@ static HFI_NOINLINE float steer(const hfi_sat_t *s, const hfi_settings_t *c, uin
 	float desired = low + (high - low) * max_f(urgency, clip_f((stress + .25f) * 1.5f, 0.f, 1.f));
 	desired = min_f(desired, limit);
 
-	float s3_x = (float)SQRT3_BY_2 * e.x;
-	float s3_y = (float)SQRT3_BY_2 * e.y;
-	float d0 = e.x, d1 = -.5f * e.x + s3_y, d2 = -.5f * e.x - s3_y;
-	float q0 = -e.y, q1 = .5f * e.y + s3_x, q2 = .5f * e.y - s3_x;
-	// Batch 3 phase reciprocals into a single VDIV and pre-scale d and iq*q.
-	float n0 = peak * fabsf(d0) + .022f;
-	float n1 = peak * fabsf(d1) + .022f;
-	float n2 = peak * fabsf(d2) + .022f;
-	float n01 = n0 * n1;
-	float inv012 = 1.f / (n01 * n2);
-	float inv2 = inv012 * n01;
-	float inv01 = inv012 * n2;
-	float inv0 = inv01 * n1;
-	float inv1 = inv01 * n0;
-
-	float id0 = d0 * inv0, id1 = d1 * inv1, id2 = d2 * inv2;
-	float iq0 = (iq * q0) * inv0, iq1 = (iq * q1) * inv1, iq2 = (iq * q2) * inv2;
-	float dweight = hfi_sat_low_side(c) ? clip_f((fabsf(iq) - .105f) * 7.f, 0.f, 1.f) : 1.f;
-	float weight = .016f + (.19f - .016f) * dweight;
-	float wq0 = weight * q0 * q0, wq1 = weight * q1 * q1, wq2 = weight * q2 * q2;
-
-	float best = 1.e6f, pick = 0.f;
-	float cands[4] = {0.f, .5f * limit, limit, desired};
-	int count = desired == limit ? 3 : 4;
-	for (int j = 0; j < count; j++) {
-		float cand = cands[j];
-		float a = desired - cand, b = id - cand;
-		float v0 = clip_f(1.25f - fabsf(cand * id0 + iq0), 0.f, 1.f);
-		float v1 = clip_f(1.25f - fabsf(cand * id1 + iq1), 0.f, 1.f);
-		float v2 = clip_f(1.25f - fabsf(cand * id2 + iq2), 0.f, 1.f);
-		float cost = a * a + .25f * b * b + wq0 * (v0 * v0) + wq1 * (v1 * v1) + wq2 * (v2 * v2);
-		if (cost < best) {
-			best = cost;
-			pick = cand;
-		}
-	}
-	return c->current * (id + k * (pick - id));
+	return c->current * (id + k * (desired - id));
 }
 
 static HFI_NOINLINE void reduce_other(hfi_sat_t *s, const hfi_settings_t *c) {
