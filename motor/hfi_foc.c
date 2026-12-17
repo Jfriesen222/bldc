@@ -51,6 +51,34 @@ static inline bool flux_active(const motor_all_state_t *m) {
 #endif
 }
 
+HFI_FOC_COLD float hfi_foc_current_limit(const volatile mc_configuration *c) {
+	float high = c->l_current_max * c->l_current_max_scale;
+	float low = -c->l_current_min * c->l_current_min_scale;
+	if (!(high > 0.f && low > 0.f && c->l_abs_current_max > 0.f)) {
+		return 0.f;
+	}
+	return min_f(c->l_abs_current_max, min_f(high, low));
+}
+
+HFI_FOC_COLD bool hfi_foc_supported(const volatile mc_configuration *c) {
+	float ld = c->foc_motor_l - .5f * c->foc_motor_ld_lq_diff;
+	float rate = c->foc_f_zv;
+	float dt = 2.f / rate;
+	return c->motor_type == MOTOR_TYPE_FOC && rate >= 20000.f && rate <= 40000.f &&
+			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 &&
+			c->foc_motor_ld_lq_diff >= -.00995f * c->foc_motor_l && ld > 0.f &&
+			c->foc_motor_r > 0.f && c->foc_motor_flux_linkage > 0.f &&
+			c->foc_current_kp > 0.f && c->foc_current_kp * dt < .55f * ld &&
+			c->foc_current_ki > 0.f && c->foc_current_ki * dt * dt < .10f * ld;
+}
+
+HFI_FOC_COLD bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count) {
+	return c->foc_hfi_sat_mode >= 1 && c->foc_hfi_sat_mode <= HFI_AXIS_SIX + 1 &&
+			fabsf(c->foc_hfi_sat_a) < 100.f && fabsf(c->foc_hfi_sat_b) < 100.f &&
+			c->foc_hfi_sat_current >= 32.f * amps_per_count &&
+			c->foc_hfi_sat_current <= hfi_foc_current_limit(c);
+}
+
 HFI_FOC_COLD static void release(hfi_foc_t *h) {
 	h->injecting = h->observer = h->locked = false;
 	h->coast_time = 0.f;

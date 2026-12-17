@@ -58,6 +58,9 @@
 #ifdef HFI_LAB
 #include "hfi_lab.h"
 #endif
+#ifdef HFI_SAT_FOC
+#include "hfi_foc.h"
+#endif
 #if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 _Static_assert(HFI_MCCONF_LEN + 3 <= PACKET_MAX_PL_LEN, "Motor configuration must fit a forwarded packet");
 #endif
@@ -555,7 +558,10 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_SET_MCCONF: {
 #ifndef	HW_MCCONF_READ_ONLY
 #if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+		// A tool without the HFI settings sends the shorter stock layout.
 		if (len != HFI_MCCONF_LEN) {
+			commands_printf("Not written: motor configuration of %u bytes, this firmware needs %d",
+					len, HFI_MCCONF_LEN);
 			break;
 		}
 #endif
@@ -592,10 +598,16 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			}
 
 			commands_apply_mcconf_hw_limits(mcconf);
-#ifdef HFI_LAB
-			if (!hfi_lab_config_ok(mcconf) ||
-					!conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2)) {
-				commands_printf("HFI Lab: invalid motor setup or write failed");
+#ifdef HFI_SAT_FOC
+			// An unusable HFI setup would leave a motor that does not start.
+			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
+				commands_printf("Not written: HFI Saturation needs FOC, V0 sampling at 20 to 40 kHz, "
+						"detected motor parameters and a profile within the current limits");
+				mempools_free_mcconf(mcconf);
+				break;
+			}
+			if (!conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2)) {
+				commands_printf("Not written: could not store the motor configuration");
 				mempools_free_mcconf(mcconf);
 				break;
 			}
@@ -610,7 +622,11 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			send_buffer[ind++] = packet_id;
 			reply_func(send_buffer, ind);
 		} else {
+#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+			commands_printf("Warning: Could not set mcconf due to wrong signature or an invalid HFI setting");
+#else
 			commands_printf("Warning: Could not set mcconf due to wrong signature");
+#endif
 		}
 
 		mempools_free_mcconf(mcconf);

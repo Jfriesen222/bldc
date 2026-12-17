@@ -51,6 +51,20 @@ typedef struct {
 	uint8_t stagger;
 } hfi_foc_t;
 
+// The lowest of the configured phase current limits, or zero.
+float hfi_foc_current_limit(const volatile mc_configuration *c);
+// Motor type, sampling, switching frequency and detected motor
+// parameters that the estimator and its current loop are qualified for.
+bool hfi_foc_supported(const volatile mc_configuration *c);
+// A stored profile whose reference current resolves on the shunts
+// (amps per ADC count) and fits the present current limits.
+bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count);
+// Refuse the sensor mode when it is written, not when the motor fails to start.
+static inline bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count) {
+	return c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
+			(hfi_foc_supported(c) && hfi_foc_has_profile(c, amps_per_count));
+}
+
 void hfi_foc_reset(hfi_foc_t *h);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
