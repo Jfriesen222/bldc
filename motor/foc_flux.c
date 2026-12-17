@@ -27,13 +27,29 @@ static inline __attribute__((always_inline)) float clip_f(float x, float lo, flo
 	return x;
 }
 
+// Each coefficient is valid on its own, so the interrupt may see a mix
+// of two models for one sample.
+FOC_FLUX_COLD static void publish(foc_flux_state_t *live, const foc_flux_state_t *model) {
+	live->ld = model->ld;
+	live->lq = model->lq;
+	live->leak = model->leak;
+	live->knee = model->knee;
+	live->cross = model->cross;
+	live->coupling = model->coupling;
+	live->gain = model->gain;
+}
+
 FOC_FLUX_COLD void foc_flux_configure(motor_all_state_t *motor) {
 	const mc_configuration *c = motor->m_conf;
-	foc_flux_state_t *f = &motor->m_flux;
-	*f = (foc_flux_state_t){0};
+	// The interrupt may be running this observer. Build the model aside
+	// and leave the state, so that a write does not disturb a turning motor.
+	foc_flux_state_t model = {0}, *f = &model;
 	float pm = c->foc_motor_flux_linkage;
 	if (c->foc_observer_type != FOC_OBSERVER_SATURATED_FLUX || !(pm > 1e-6f) ||
 			!(motor->p_lq > 0.f && motor->p_ld > 0.f && c->foc_motor_r > 0.f)) {
+		// A later use starts from the angle of the observer before it.
+		motor->m_flux.tracking = false;
+		publish(&motor->m_flux, f);
 		return;
 	}
 #ifdef HFI_SAT_FOC
@@ -79,6 +95,7 @@ FOC_FLUX_COLD void foc_flux_configure(motor_all_state_t *motor) {
 		f->cross = .22f * scale * mixed * (.35f + min_f(.65f, 2.f * strength));
 		f->coupling = max_f(-1.f, .23f - 4.f * shoulder) * motor->p_ld;
 	}
+	publish(&motor->m_flux, f);
 }
 
 FOC_FLUX_COLD void foc_flux_stop(motor_all_state_t *motor) {
