@@ -385,10 +385,13 @@ static inline float hfi_sat_pulse_lq(const hfi_settings_t *c, float q, float tar
 	return l > floor ? l : floor;
 }
 
-// Positive, rising measured tilt near the reference current, and
-// enough q flux for substantial saturation within the probe range.
+// Keep the strong-fit requirement if the probe already reaches the
+// damping region. A shorter probe can see only the start of a turn.
+// Require a positive bend and (Lq - Ld) Iref above the magnet flux.
 static inline bool hfi_sat_large_tilt(const hfi_sat_t *s) {
-	return s->cal.b > 0.f && s->cal.a + s->cal.b * (1.f / 3.f) > .35f && s->lq_i_over_flux > 2.f;
+	float tilt = s->cal.a + s->cal.b * (1.f / 3.f);
+	float x = s->lq_i_over_flux;
+	return s->cal.b > 0.f && (x > 2.5f ? tilt > .35f : tilt > 0.f && s->saliency * x > 1.f);
 }
 
 // The rotating carrier uses several currents to suppress ripple. With a
@@ -404,9 +407,9 @@ static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t 
 			float q = fabsf(s->carrier.operating.y);
 			float load = target > q ? target : q;
 			float x = load * s->lq_i_over_flux;
-			// Keep the normal bandwidth until both q flux and the
-			// projected tilt are large enough to need the extra damping.
-			if (x > 2.5f && load * (s->cal.a + s->cal.b * (1.f / 3.f)) > .83f) {
+			// A voltage-limited probe can stop well below the operating
+			// current. Use running q flux for the damping threshold.
+			if (x > 2.5f) {
 				float gain = .46f / (1.f + x);
 				float bound = (gain > .065f ? gain : .065f) * (c->ld * s->inv_dt);
 				if (bound < limit) {

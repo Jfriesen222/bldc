@@ -2028,18 +2028,20 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 		// Preserve the observed tilt near the upper calibration knot.
 		// A reversed slope can cross through zero and continue beyond
 		// the reference current. A small cubic on a short probe range
-		// needs a later knee. Bound the result past the axial crossing.
+		// needs a later knee. For a clear rising response, scale the
+		// knee with the measured cubic down to the shortest probe.
 		float b = s->cal.b;
 		float k = 2.f;
-		if (s->cal.a < 0.f && b > 0.f) {
+		bool rising = hfi_sat_large_tilt(s);
+		if (rising || (s->cal.a < 0.f && b > 0.f)) {
 			q = clip_f(t->operating.y, -3.5f, 3.5f);
-			k = min_f(2.f, .18f + .75f * b);
+			k = min_f(2.f, (rising ? 0.f : .18f) + .75f * b);
 			b *= (1.f + .35f * k) * (1.f / 1.7f);
 		}
 		float q2 = q * q;
 		float tilt = q * (s->cal.a + b * q2 / (1.f + k * q2));
 		float limit = .83f;
-		if (hfi_sat_large_tilt(s)) {
+		if (rising) {
 			// Some IPMs rotate beyond 60 degrees under load. Let the
 			// measured response pass the original cap gradually.
 			float x = fabsf(t->operating.y) * s->lq_i_over_flux;

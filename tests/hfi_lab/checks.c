@@ -447,6 +447,22 @@ static void check_interface(bool low) {
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.mode = 55}));
 	CHECK(!hfi_sat_valid(&cfg, (hfi_cal_t){.a = NAN}));
 
+	// A short rotating probe on a salient machine may miss the knee.
+	// Limit the PI gain only when the running current crosses it.
+	s = (hfi_sat_t){.status = HFI_TRACKING, .saliency = .7f, .lq_i_over_flux = 1.7f,
+			.inv_dt = 1.f / cfg.dt, .inv_current = 1.f / cfg.current,
+			.cal = {.mode = HFI_ROTATING, .a = .03f, .b = .09f}};
+	CHECK(hfi_sat_large_tilt(&s));
+	CHECK(hfi_sat_current_kp(&s, &cfg, .05f) == .05f);
+	s.target = -1.6f * cfg.current;
+	float bounded = hfi_sat_current_kp(&s, &cfg, .05f);
+	CHECK(bounded > .02f && bounded < .03f);
+	s.target = 0.f;
+	s.carrier.operating.y = 1.6f;
+	CHECK(fabsf(hfi_sat_current_kp(&s, &cfg, .05f) - bounded) < 1.e-6f);
+	s.lq_i_over_flux = 3.f;
+	CHECK(!hfi_sat_large_tilt(&s));
+
 	// A strong axis can run quieter. A manual cut already below the
 	// automatic target must not be attenuated a second time.
 	hfi_settings_t test = cfg;
