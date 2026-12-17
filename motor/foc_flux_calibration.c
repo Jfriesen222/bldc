@@ -4,7 +4,7 @@
 #include "utils_math.h"
 #include <math.h>
 
-enum { ALIGN, LOW_CURRENT, CHECK_SLOPE, RELEASE, SETTLE, AXES, SWING };
+enum { ALIGN, LOW_CURRENT, CHECK_SLOPE, RELEASE, SETTLE, AXES, SWING, DAMP };
 
 // Out of line: calibration code is built for size.
 static __attribute__((noinline)) float min_f(float a, float b) {
@@ -42,7 +42,8 @@ __attribute__((cold)) bool foc_flux_begin(foc_flux_test_t *t, float dt, float cu
 	float tau = 1000.f * lq / resistance;
 	t->ramp = t->ms * (395 + (int)min_f(350.f, tau));
 	// Allow a high-inertia rotor to settle before averaging the DC levels.
-	t->hold = t->ms * (610 + (int)clip_f(14.f * tau, 340.f, 2200.f));
+	// Reserve both post-swing paths within 3.6 s, including rounded V0 counts at 21 kHz.
+	t->hold = t->ms * (610 + (int)clip_f(14.f * tau, 340.f, 2100.f));
 	return t->high > .02f * current;
 }
 
@@ -85,7 +86,14 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 	float i = t->sum_i / samples;
 	float v = t->sum_v / samples;
 	int next = t->stage + 1;
-	if (t->stage == ALIGN) {
+	// After the q-axis ramps these two stages brake and release the
+	// rotor. Keep the original resistance and dead-time estimates.
+	if (t->probe > 0.f) {
+		if (t->stage == RELEASE) {
+			return FLUX_COMPLETE;
+		}
+		next = RELEASE;
+	} else if (t->stage == ALIGN) {
 		t->high_i = i;
 		t->high_v = v;
 	} else if (t->stage == LOW_CURRENT) {
@@ -116,7 +124,10 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 		bool small = small_response(t);
 		if (small) {
 			if (t->lq * t->current < .20f * t->pm || t->resistance * t->dt > .115f * t->lq) {
-				return FLUX_COMPLETE;
+				t->stage = DAMP;
+				t->tick = 0;
+				*alpha = *beta = 0.f;
+				return FLUX_MEASURING;
 			}
 			t->current = min_f(.90f * t->current, 10.f * t->voltage * t->dt / t->lq);
 		}
@@ -207,7 +218,12 @@ static __attribute__((noinline)) foc_flux_result swing(foc_flux_test_t *t, float
 				if (t->sign < 0) {
 					float change = .5f * (t->closure - closure);
 					t->motion = change * (.5f * (t->duration + time)) / t->current;
-					return FLUX_COMPLETE;
+					// The two torque impulses need not cancel. Restore
+					// the low field for a strongly salient rotor. Otherwise
+					// use zero voltage to avoid exciting a new swing.
+					t->stage = salient ? LOW_CURRENT : DAMP;
+					t->tick = 0;
+					return FLUX_MEASURING;
 				}
 				t->closure = closure;
 				t->duration = time;
@@ -254,6 +270,9 @@ __attribute__((cold)) foc_flux_result foc_flux_step(foc_flux_test_t *t, float bu
 	if (t->stage <= RELEASE) {
 		return align(t, bus, ia, ib, va, alpha, beta);
 	}
+	if (t->stage == DAMP) {
+		return ++t->tick >= 240 * t->ms ? FLUX_COMPLETE : FLUX_MEASURING;
+	}
 	if (t->stage == SETTLE) {
 		float k = t->sign > 0 ? t->kp : 1.75f * t->kp;
 		*alpha = -k * ia;
@@ -274,7 +293,7 @@ __attribute__((cold)) foc_flux_result foc_flux_step(foc_flux_test_t *t, float bu
 }
 
 __attribute__((cold)) bool foc_flux_fit(const foc_flux_test_t *t, float *percent, float *drop) {
-	if (t->stage == RELEASE) {
+	if (t->probe == 0.f) {
 		float lq = 1.08f * t->lq - 60e-6f * t->resistance;
 		*percent = (float)(int)max_f(80.f, 100.f * lq / t->lq + .5f);
 		*drop = .106f;
