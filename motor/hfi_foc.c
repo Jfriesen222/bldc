@@ -137,6 +137,26 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 	return !h->injecting;
 }
 
+// At rest the first V0 already validates the profile and clears the
+// scan state. Compute the acceleration gains on the last priming V7,
+// after both PWM writes. Rolling transfers have no priming interval.
+HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
+		hfi_foc_t *h, const motor_all_state_t *m) {
+	const bool pair_pi = hfi_foc_pair_pi(m);
+	const float pi_dt = pair_pi ? 2.f * h->cfg.dt : h->cfg.dt;
+	float emf_k = min_c(.38f, 1800.f * pi_dt);
+	h->emf_k = emf_k;
+	h->emf_k2 = min_c(.48f, 2700.f * pi_dt);
+	float gain = h->sat.cal.mode == HFI_AXIS_SIX ? 1.30f :
+			h->sat.cal.mode == HFI_CURVATURE ? .86f : 1.15f;
+	h->emf_gain_k = gain * emf_k;
+	h->inv_cur4 = 4.f / h->cfg.current;
+	h->lq_inv_pm = m->p_lq * m->p_flux_linkage_inv;
+	h->lq_fs = m->p_lq * (hfi_foc_is_subrate(m) || pair_pi ? (.5f * m->p_fs) : m->p_fs);
+	h->emf_last_iq = 0.f;
+	h->emf_inv_den = 1.f;
+}
+
 // Start with a zero-voltage pair on the stationary motor. On a falling
 // speed crossing use the existing observer pole and keep the PI running.
 HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool moving) {
@@ -178,8 +198,8 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 #endif
 	h->ceiling = ceil_v;
 	h->ceiling_s3 = ceil_v * (float)SQRT3_BY_2;
-	h->inv_vbus = 1.f / st->v_bus;
-	h->reserve_base = .5f * cfg->run * (2.f * (float)SQRT3_BY_2);
+	h->voltage_normalize = 1.5f / st->v_bus;
+	h->reserve_base = (.5f / 1.5f) * cfg->run * (2.f * (float)SQRT3_BY_2);
 	h->mod_mag = 0.f;
 	for (int i = 0; i < 3; i++) {
 		h->duty[0][i] = h->duty[1][i] = .5f;
@@ -193,19 +213,9 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 		m->m_motor_state.vd_int = m->m_motor_state.vq_int = 0.f;
 		set_pll(m, 0.f, 0.f);
 	}
-	const bool pair_pi = hfi_foc_pair_pi(m);
-	const float pi_dt = pair_pi ? 2.f * hfi_dt : hfi_dt;
-	float emf_k = min_c(.38f, 1800.f * pi_dt);
-	h->emf_k = emf_k;
-	h->emf_k2 = min_c(.48f, 2700.f * pi_dt);
-	float gain = h->sat.cal.mode == HFI_AXIS_SIX ? 1.30f :
-			h->sat.cal.mode == HFI_CURVATURE ? .86f : 1.15f;
-	h->emf_gain_k = gain * emf_k;
-	h->inv_cur4 = 4.f / cfg->current;
-	h->lq_inv_pm = m->p_lq * m->p_flux_linkage_inv;
-	h->lq_fs = m->p_lq * (sub || pair_pi ? (.5f * m->p_fs) : m->p_fs);
-	h->emf_last_iq = 0.f;
-	h->emf_inv_den = 1.f;
+	if (moving) {
+		configure_acceleration(h, m);
+	}
 	bool emf_valid = moving && flux_active(m);
 	h->emf_valid = emf_valid;
 	if (emf_valid) {
@@ -240,9 +250,11 @@ HFI_COLD_OS static void handover(motor_all_state_t *m) {
 		l = 0.f;
 	}
 	float lam = c->foc_motor_flux_linkage;
-	float ia = st->phase_cos * st->id - st->phase_sin * st->iq;
-	float ib = st->phase_sin * st->id + st->phase_cos * st->iq;
-	set_obs_flux(m, st->phase_cos * lam + l * ia, st->phase_sin * lam + l * ib, ia, ib);
+	float sn, cs;
+	utils_fast_sincos_call(st->phase, &sn, &cs);
+	float ia = cs * st->id - sn * st->iq;
+	float ib = sn * st->id + cs * st->iq;
+	set_obs_flux(m, cs * lam + l * ia, sn * lam + l * ib, ia, ib);
 }
 
 // Restore rotor flux before the off-state observer starts integrating
@@ -251,7 +263,9 @@ HFI_COLD_OS void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m) {
 	observer_state *obs = &m->m_observer_state;
 	if (h->injecting && h->locked) {
 		float lam = m->m_conf->foc_motor_flux_linkage;
-		set_obs_flux(m, m->m_motor_state.phase_cos * lam, m->m_motor_state.phase_sin * lam, 0.f, 0.f);
+		float sn, cs;
+		utils_fast_sincos_call(m->m_motor_state.phase, &sn, &cs);
+		set_obs_flux(m, cs * lam, sn * lam, 0.f, 0.f);
 	}
 	if (h->injecting || h->observer) {
 		m->m_x1_prev = obs->x1;
@@ -495,11 +509,11 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float 
 	} else if (UTILS_UNLIKELY(s->id_target != 0.f)) {
 		*id = s->id_target;
 	}
-	float inv_vbus = 1.f / st->v_bus;
-	h->inv_vbus = inv_vbus;
-	float reserve = min_f(h->reserve_base * inv_vbus, .12f);
+	float voltage_normalize = 1.5f / st->v_bus;
+	h->voltage_normalize = voltage_normalize;
+	float reserve = min_f(h->reserve_base * voltage_normalize, .12f);
 	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING && s->pending.volts > 0.f)) {
-		float more = (1.02f * 2.f * (float)SQRT3_BY_2) * s->pending.volts * inv_vbus;
+		float more = ((1.02f * 2.f / 1.5f) * (float)SQRT3_BY_2) * s->pending.volts * voltage_normalize;
 		reserve = max_f(reserve, more);
 	}
 	float limit = h->ceiling - reserve;
@@ -559,7 +573,7 @@ HFI_COLD_OS static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, bool dow
 	float outer = 2.f * v - inner;
 	float first = down ? inner : outer;
 	float second = down ? outer : inner;
-	float norm = 1.5f * h->inv_vbus;
+	float norm = h->voltage_normalize;
 	float x = p->axis.x * norm, y = p->axis.y * norm;
 	float ma = st->mod_alpha_raw, mb = st->mod_beta_raw;
 	hfi_vec_t a = {ma + x * first, mb + y * first};
@@ -587,8 +601,12 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 	hfi_sat_t *s = &h->sat;
 	const motor_state_t *st = &m->m_motor_state;
 	float x = st->mod_alpha_raw, y = st->mod_beta_raw;
-	float mag = sqrtf(x * x + y * y);
-	h->mod_mag = mag;
+#ifdef HW_HAS_DUAL_MOTORS
+	const bool hold = s->hold_pi;
+#else
+	const bool hold = false;
+#endif
+	float mag = UTILS_LIKELY(!hold) ? (h->mod_mag = sqrtf(x * x + y * y)) : h->mod_mag;
 	hfi_vec_t up, down;
 	if (UTILS_LIKELY(!h->prime)) {
 		float room = (h->ceiling_s3 - mag) * (st->v_bus * (2.f / 3.f));
@@ -596,7 +614,7 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 		// a limit. Waiting for that current would suppress angle feedback.
 		bool duty_limited = m->m_was_control_duty && !m->duty_was_pi;
 		s->target = duty_limited ? st->iq_filter : st->iq_target;
-		hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
+		if (UTILS_LIKELY(!hold)) hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
 		hfi_sat_pulse(s, &h->cfg, room, &up, &down);
 		if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
 			return false;
@@ -613,7 +631,7 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 		return true;
 	}
 #endif
-	float norm = 1.5f * h->inv_vbus;
+	float norm = h->voltage_normalize;
 	hfi_vec_t mod = {x + up.x * norm, y + up.y * norm};
 	h->next = (hfi_vec_t){x + down.x * norm, y + down.y * norm};
 	if (UTILS_UNLIKELY(!svm_and_window(h, m, mod, HFI_SAT_WINDOW_UP, duty))) {
@@ -697,7 +715,9 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 // Write the second half before reducing the directional scan on V7.
 HFI_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
 	if (UTILS_UNLIKELY(h->prime)) {
-		h->prime--;
+		if (--h->prime == 0) {
+			configure_acceleration(h, m);
+		}
 	} else {
 		hfi_sat_adc_v7(&h->sat, &h->cfg, abc, h->duty[1], bus);
 	}

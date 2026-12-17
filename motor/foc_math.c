@@ -410,6 +410,11 @@ void foc_run_fw(motor_all_state_t *motor, float dt) {
 	}
 }
 
+#ifdef HFI_SAT_FOC
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
+
 void foc_precalc_values(motor_all_state_t *motor) {
 	const mc_configuration *conf_now = motor->m_conf;
 	motor->p_lq = conf_now->foc_motor_l + conf_now->foc_motor_ld_lq_diff * 0.5;
@@ -532,3 +537,7 @@ void foc_precalc_svm(motor_all_state_t *motor, uint32_t top) {
 	motor->p_svm_beta_gain = ONE_BY_SQRT3 * (float)top;
 	motor->p_svm_t_max = (float)top * (1.0 - (1.0 - conf_now->l_max_duty) * 0.5);
 }
+
+#ifdef HFI_SAT_FOC
+#pragma GCC pop_options
+#endif

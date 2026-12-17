@@ -690,6 +690,17 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 }
 #endif
 
+static inline void foc_norm_rad_fast(float *angle) {
+	if (UTILS_UNLIKELY(fabsf(*angle) >= (float)M_PI)) {
+		utils_norm_angle_rad_call(angle);
+	}
+}
+
+static inline void foc_sincos_fast(float angle, float *s_out, float *c_out) {
+	foc_norm_rad_fast(&angle);
+	utils_fast_sincos_normalized(angle, s_out, c_out);
+}
+
 static inline void foc_pll_run(float phase, float dt, float *phase_var,
 					float *speed_var, mc_configuration *conf) {
 	// Work on local copies of the state so that it can stay in registers
@@ -698,10 +709,10 @@ static inline void foc_pll_run(float phase, float dt, float *phase_var,
 
 	UTILS_NAN_ZERO(phase_now);
 	float delta_theta = phase - phase_now;
-	utils_norm_angle_rad(&delta_theta);
+	foc_norm_rad_fast(&delta_theta);
 	UTILS_NAN_ZERO(speed_now);
 	phase_now += (speed_now + conf->foc_pll_kp * delta_theta) * dt;
-	utils_norm_angle_rad(&phase_now);
+	foc_norm_rad_fast(&phase_now);
 	speed_now += conf->foc_pll_ki * delta_theta * dt;
 
 	*phase_var = phase_now;

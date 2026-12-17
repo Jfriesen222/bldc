@@ -347,6 +347,20 @@ static inline float utils_fast_sin_parabola(float angle) {
 	return angle * (1.27323954 - 0.405284735 * fabsf(angle));
 }
 
+// The caller has already wrapped the angle to [-pi, pi].
+static inline void utils_fast_sincos_normalized(float angle, float *sin, float *cos) {
+	// The extra precision step s + 0.225 * (s * |s| - s) is written as s * (0.775 + 0.225 * |s|)
+	float s = utils_fast_sin_parabola(angle);
+	s *= 0.775 + 0.225 * fabsf(s);
+
+	// compute cosine: sin(PI/2 - |x|) = cos(x). That angle is in range without wrapping.
+	float c = utils_fast_sin_parabola(0.5 * M_PI - fabsf(angle));
+	c *= 0.775 + 0.225 * fabsf(c);
+
+	*sin = s;
+	*cos = c;
+}
+
 /**
  * Fast sine and cosine implementation.
  *
@@ -367,16 +381,7 @@ static inline void utils_fast_sincos_better(float angle, float *sin, float *cos)
 	while (UTILS_UNLIKELY(angle < -M_PI)) { angle += 2.0 * M_PI; }
 	while (UTILS_UNLIKELY(angle > M_PI)) { angle -= 2.0 * M_PI; }
 
-	// The extra precision step s + 0.225 * (s * |s| - s) is written as s * (0.775 + 0.225 * |s|)
-	float s = utils_fast_sin_parabola(angle);
-	s *= 0.775 + 0.225 * fabsf(s);
-
-	// compute cosine: sin(PI/2 - |x|) = cos(x). That angle is in range without wrapping.
-	float c = utils_fast_sin_parabola(0.5 * M_PI - fabsf(angle));
-	c *= 0.775 + 0.225 * fabsf(c);
-
-	*sin = s;
-	*cos = c;
+	utils_fast_sincos_normalized(angle, sin, cos);
 }
 
 #endif  /* UTILS_MATH_H_ */

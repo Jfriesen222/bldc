@@ -2155,6 +2155,51 @@ static __attribute__((noinline)) void mc_timer_isr_debug_sample(
 	}
 }
 
+FOC_CCMRAM static float m_wrong_voltage_integrator;
+
+typedef struct {
+	mc_state state;
+	float current;
+	float current_filtered;
+	float current_in_filtered;
+} bldc_isr_vals_t;
+
+static __attribute__((noinline, cold)) void mc_timer_isr_wrong_voltage(
+		float input_voltage, const mc_configuration *conf_now,
+		bool is_second_motor, float voltage_diff_now) {
+	m_wrong_voltage_integrator += voltage_diff_now;
+
+	const float max_voltage = (conf_now->l_max_vin * 0.05);
+	if (m_wrong_voltage_integrator > max_voltage) {
+		mc_interface_fault_stop(input_voltage < conf_now->l_min_vin ?
+				FAULT_CODE_UNDER_VOLTAGE : FAULT_CODE_OVER_VOLTAGE, is_second_motor, true);
+
+		// Windup protection
+		m_wrong_voltage_integrator = max_voltage * 2.0;
+	}
+}
+
+static __attribute__((noinline)) void mc_timer_isr_bldc_vals(bldc_isr_vals_t *out) {
+	out->state = mcpwm_get_state();
+	out->current = mcpwm_get_tot_current();
+	out->current_filtered = mcpwm_get_tot_current_filtered();
+	out->current_in_filtered = mcpwm_get_tot_current_in_filtered();
+}
+
+static __attribute__((noinline)) void mc_timer_isr_flush_partial(motor_if_state_t *motor) {
+	if (motor->m_amp_seconds_partial > 0.0) {
+		motor->m_amp_seconds += motor->m_amp_seconds_partial;
+		motor->m_watt_seconds += motor->m_watt_seconds_partial;
+	} else {
+		motor->m_amp_seconds_charged -= motor->m_amp_seconds_partial;
+		motor->m_watt_seconds_charged -= motor->m_watt_seconds_partial;
+	}
+
+	motor->m_amp_seconds_partial = 0.0;
+	motor->m_watt_seconds_partial = 0.0;
+	motor->m_partial_time = 0.0;
+}
+
 #pragma GCC pop_options
 
 // The optimize pragma above disables -falign-functions=16 for the whole file,
@@ -2179,7 +2224,6 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 
 	// Check for faults that should stop the motor
 
-	FOC_CCMRAM static float wrong_voltage_integrator;
 	float voltage_diff_now = 0.0;
 
 	if (input_voltage < conf_now->l_min_vin) {
@@ -2188,22 +2232,13 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 		voltage_diff_now = input_voltage - conf_now->l_max_vin;
 	}
 
-	if (voltage_diff_now > 1.0e-3) {
-		wrong_voltage_integrator += voltage_diff_now;
-
-		const float max_voltage = (conf_now->l_max_vin * 0.05);
-		if (wrong_voltage_integrator > max_voltage) {
-			mc_interface_fault_stop(input_voltage < conf_now->l_min_vin ?
-					FAULT_CODE_UNDER_VOLTAGE : FAULT_CODE_OVER_VOLTAGE, is_second_motor, true);
-
-			// Windup protection
-			wrong_voltage_integrator = max_voltage * 2.0;
-		}
+	if (UTILS_UNLIKELY(voltage_diff_now > 1.0e-3)) {
+		mc_timer_isr_wrong_voltage(input_voltage, conf_now, is_second_motor, voltage_diff_now);
 	} else {
-		if (wrong_voltage_integrator > 1.0) {
-			wrong_voltage_integrator -= 1.0;
+		if (m_wrong_voltage_integrator > 1.0) {
+			m_wrong_voltage_integrator -= 1.0;
 		} else {
-			wrong_voltage_integrator = 0.0;
+			m_wrong_voltage_integrator = 0.0;
 		}
 	}
 
@@ -2217,7 +2252,7 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 	float current_in_filtered;
 	float abs_current;
 	float abs_current_filtered;
-	if (conf_now->motor_type == MOTOR_TYPE_FOC) {
+	if (UTILS_LIKELY(conf_now->motor_type == MOTOR_TYPE_FOC)) {
 		const motor_all_state_t *foc = motor->m_foc;
 		const motor_state_t *foc_state = &foc->m_motor_state;
 		state = foc->m_state;
@@ -2231,11 +2266,13 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 		motor->m_motor_vd_sum += foc_state->vd;
 		motor->m_motor_vq_sum += foc_state->vq;
 	} else {
-		state = mcpwm_get_state();
-		current = mcpwm_get_tot_current();
-		current_filtered = mcpwm_get_tot_current_filtered();
-		current_in_filtered = mcpwm_get_tot_current_in_filtered();
-		abs_current = mcpwm_get_tot_current();
+		bldc_isr_vals_t v;
+		mc_timer_isr_bldc_vals(&v);
+		state = v.state;
+		current = v.current;
+		current_filtered = v.current_filtered;
+		current_in_filtered = v.current_in_filtered;
+		abs_current = current;
 		abs_current_filtered = current_filtered;
 	}
 
@@ -2310,18 +2347,8 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 	}
 
 	motor->m_partial_time += dt;
-	if (motor->m_partial_time >= 0.01) {
-		if (motor->m_amp_seconds_partial > 0.0) {
-			motor->m_amp_seconds += motor->m_amp_seconds_partial;
-			motor->m_watt_seconds += motor->m_watt_seconds_partial;
-		} else {
-			motor->m_amp_seconds_charged -= motor->m_amp_seconds_partial;
-			motor->m_watt_seconds_charged -= motor->m_watt_seconds_partial;
-		}
-
-		motor->m_amp_seconds_partial = 0.0;
-		motor->m_watt_seconds_partial = 0.0;
-		motor->m_partial_time = 0.0;
+	if (UTILS_UNLIKELY(motor->m_partial_time >= 0.01)) {
+		mc_timer_isr_flush_partial(motor);
 	}
 
 	debug_sampling_mode sample_mode =
@@ -2351,6 +2378,11 @@ __attribute__((aligned(16))) void mc_interface_adc_inj_int_handler(void) {
 		break;
 	}
 }
+
+#ifdef HFI_SAT_FOC
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
 
 /**
  * Update the override limits for a configuration based on MOSFET temperature etc.
@@ -3218,3 +3250,7 @@ unsigned mc_interface_calc_crc(mc_configuration* conf_in, bool is_motor_2) {
 	conf->crc = crc_old;
 	return crc_new;
 }
+
+#ifdef HFI_SAT_FOC
+#pragma GCC pop_options
+#endif

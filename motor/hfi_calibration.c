@@ -621,6 +621,9 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 // excitation. Harmonic *magnitudes* are invariant to a constant slip
 // angle. Modulate q faster than the rotor can follow, off the spatial
 // harmonics. Fit the coupling using actual current, including phase lag.
+#ifdef USE_STDPERIPH_DRIVER
+__attribute__((section(".text2")))
+#endif
 static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	hfi_sat_t *s = d->state;
 	const hfi_settings_t *c = d->cfg;

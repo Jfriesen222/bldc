@@ -187,7 +187,7 @@ typedef struct {
 
 // The scan and the running controller never need this memory together.
 typedef struct {
-	float trim, moving, extra;
+	float trim, moving, extra, inv_sal;
 	float noise, speed, target, age;
 	float spread;
 	bool center, releasing;
