@@ -109,7 +109,8 @@ typedef enum {
 	HFI_NO_RESPONSE,
 	HFI_BAD_CONFIG,
 	HFI_SETTLING,
-	HFI_OUT_OF_RANGE
+	HFI_OUT_OF_RANGE,
+	HFI_OVER_CURRENT
 } hfi_status_t;
 
 typedef struct {

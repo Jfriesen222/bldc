@@ -38,8 +38,9 @@ static hfi_foc_t m_sat;
 #endif
 // Only an injecting estimator stops PWM from the current loop. A stopped
 // motor's estimator never injects.
-static void mcpwm_foc_stop_pwm(bool second) {
+static void hfi_fault_stop(bool second, hfi_status_t reason) {
 	(void)second;
+	(void)reason;
 	abort();
 }
 #include "firmware.c"

@@ -519,7 +519,7 @@ static void check_interface(bool low) {
 	full[0] = -226.f;
 	hfi_sat_init(&s, cal);
 	hfi_sat_adc(&s, &high, false, full, duty, 72.f);
-	assert_stopped(&s, &high, HFI_BAD_SAMPLE);
+	assert_stopped(&s, &high, HFI_OVER_CURRENT);
 	high.sample_limit = NAN;
 	CHECK(!hfi_sat_valid(&high, cal));
 	high.sample_limit = 0.f;

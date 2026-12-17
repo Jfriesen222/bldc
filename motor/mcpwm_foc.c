@@ -3151,6 +3151,28 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 }
 
 #ifdef HFI_SAT_FOC
+// Stop this bridge immediately. The normal fault path also records why
+// and inhibits new current commands for the configured fault stop time.
+static __attribute__((cold)) void hfi_fault_stop(bool second, hfi_status_t reason) {
+	mcpwm_foc_stop_pwm(second);
+	if (reason == HFI_OVER_CURRENT) {
+		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, second, true);
+		return;
+	}
+
+	const char *info;
+	switch (reason) {
+	case HFI_BAD_CONFIG: info = "HFI settings invalid"; break;
+	case HFI_INCONCLUSIVE: info = "HFI polarity uncertain"; break;
+	case HFI_NO_RESPONSE: info = "No HFI response"; break;
+	case HFI_BAD_SAMPLE: info = "Invalid HFI sample"; break;
+	case HFI_OUT_OF_RANGE: info = "HFI speed out of range"; break;
+	default: info = "Insufficient HFI voltage"; break;
+	}
+	mc_interface_set_fault_info(info, 0, 0.f, 0.f);
+	mc_interface_fault_stop(FAULT_CODE_HFI, second, true);
+}
+
 #ifdef HW_HAS_DUAL_MOTORS
 // A skipped PI still has a physical V0 sample. Preserve the fast
 // vector-current trip without advancing the filtered PI currents.
@@ -3162,7 +3184,7 @@ static inline bool hfi_sat_v0_trip(const mc_configuration *c, bool second, const
 	float a = 2.f * curr[0] - curr[1] - curr[2];
 	float b = curr[1] - curr[2];
 	if (UTILS_UNLIKELY(a * a + 3.f * b * b > 9.f * SQ(c->l_abs_current_max))) {
-		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, second, true);
+		hfi_fault_stop(second, HFI_OVER_CURRENT);
 		return true;
 	}
 	return false;
@@ -3173,9 +3195,11 @@ static inline bool hfi_sat_v0_trip(const mc_configuration *c, bool second, const
 static __attribute__((noinline)) void hfi_sat_dual_hold(
 		hfi_foc_t *h, motor_all_state_t *m, bool second, const float curr[3]) {
 	h->sat.hold_pi = true;
-	if (UTILS_UNLIKELY(hfi_sat_v0_trip(m->m_conf, second, curr) ||
-			!hfi_foc_sample(h, m, curr, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f))) {
-		mcpwm_foc_stop_pwm(second);
+	if (UTILS_UNLIKELY(hfi_sat_v0_trip(m->m_conf, second, curr))) {
+		return;
+	}
+	if (UTILS_UNLIKELY(!hfi_foc_sample(h, m, curr, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f))) {
+		hfi_fault_stop(second, h->sat.status);
 		return;
 	}
 
@@ -3185,7 +3209,7 @@ static __attribute__((noinline)) void hfi_sat_dual_hold(
 
 	uint32_t pwm[3];
 	if (UTILS_UNLIKELY(!hfi_foc_voltage_v0(h, m, pwm))) {
-		mcpwm_foc_stop_pwm(second);
+		hfi_fault_stop(second, HFI_NO_ROOM);
 	} else if (second) {
 		TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
 	} else {
@@ -3204,7 +3228,7 @@ static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
 	}
 	uint32_t pwm[3];
 	if (UTILS_UNLIKELY(!hfi_foc_voltage_v7(sat, m, pwm))) {
-		mcpwm_foc_stop_pwm(is_second_motor);
+		hfi_fault_stop(is_second_motor, HFI_NO_ROOM);
 		sub->staged = false;
 		return;
 	}
@@ -3230,9 +3254,11 @@ static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
 #else
 	const float *curr_ptr = NULL;
 #endif
-	if (UTILS_UNLIKELY(hfi_sat_v0_trip(c, is_second_motor, curr) ||
-			!hfi_foc_seven(sat, m, curr_ptr, GET_INPUT_VOLTAGE(), pwm))) {
-		mcpwm_foc_stop_pwm(is_second_motor);
+	if (UTILS_UNLIKELY(hfi_sat_v0_trip(c, is_second_motor, curr))) {
+		return;
+	}
+	if (UTILS_UNLIKELY(!hfi_foc_seven(sat, m, curr_ptr, GET_INPUT_VOLTAGE(), pwm))) {
+		hfi_fault_stop(is_second_motor, sat->sat.status);
 		sub->staged = false;
 	}
 }
@@ -3241,7 +3267,7 @@ static __attribute__((noinline)) void hfi_sat_subrate_reenter(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_second_motor) {
 	if (UTILS_UNLIKELY(fabsf(m->m_speed_est_fast) < HFI_FOC_HANDOVER_LIMIT)) {
 		if (!hfi_foc_reenter(sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
-			mcpwm_foc_stop_pwm(is_second_motor);
+			hfi_fault_stop(is_second_motor, sat->sat.status);
 		} else if (sat->injecting) {
 			hfi_subrate_clear(&m_sat_sub[is_second_motor ? 1 : 0]);
 		}
@@ -3257,7 +3283,7 @@ static __attribute__((noinline)) bool hfi_sat_dual_v7_pwm(
 		return false;
 	}
 	if (UTILS_UNLIKELY(!hfi_foc_voltage_v7(sat, m, pwm))) {
-		mcpwm_foc_stop_pwm(!is_other_m1);
+		hfi_fault_stop(!is_other_m1, HFI_NO_ROOM);
 		return false;
 	}
 	if (is_other_m1) {
@@ -3278,12 +3304,12 @@ static __attribute__((noinline)) void hfi_sat_dual_v7_finish(
 			return;
 		}
 		if (!hfi_foc_reenter(sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
-			mcpwm_foc_stop_pwm(!is_other_m1);
+			hfi_fault_stop(!is_other_m1, sat->sat.status);
 		}
 		return;
 	}
 	if (UTILS_UNLIKELY(!hfi_foc_seven(sat, m, current, GET_INPUT_VOLTAGE(), pwm))) {
-		mcpwm_foc_stop_pwm(!is_other_m1);
+		hfi_fault_stop(!is_other_m1, sat->sat.status);
 	}
 }
 #else
@@ -3296,13 +3322,13 @@ FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_v7_isr(motor_all_stat
 	}
 	if (UTILS_UNLIKELY(m_sat.observer)) {
 		if (!hfi_foc_reenter(&m_sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
-			mcpwm_foc_stop_pwm(false);
+			hfi_fault_stop(false, m_sat.sat.status);
 		}
 		return;
 	}
 	uint32_t pwm[3];
 	if (UTILS_UNLIKELY(!hfi_foc_voltage(&m_sat, m, true, pwm))) {
-		mcpwm_foc_stop_pwm(false);
+		hfi_fault_stop(false, HFI_NO_ROOM);
 		return;
 	}
 	TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
@@ -3321,7 +3347,7 @@ FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_v7_isr(motor_all_stat
 	const float *curr_ptr = NULL;
 #endif
 	if (UTILS_UNLIKELY(!hfi_foc_seven(&m_sat, m, curr_ptr, GET_INPUT_VOLTAGE(), pwm))) {
-		mcpwm_foc_stop_pwm(false);
+		hfi_fault_stop(false, m_sat.sat.status);
 	}
 }
 #endif
@@ -4118,7 +4144,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #ifdef HFI_SAT_FOC
 			if (use_sat) {
 				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f)) {
-					mcpwm_foc_stop_pwm(is_second_motor);
+					hfi_fault_stop(is_second_motor, sat_now->sat.status);
 					mc_interface_mc_timer_isr(is_second_motor, dt);
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 					m_isr_motor = 0;
@@ -5286,9 +5312,9 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		uint32_t pwm[3];
 		if (!hfi_foc_voltage(sat, motor, false, pwm)) {
 #ifdef HW_HAS_DUAL_MOTORS
-			mcpwm_foc_stop_pwm(motor != &m_motor_1);
+			hfi_fault_stop(motor != &m_motor_1, sat->sat.status);
 #else
-			mcpwm_foc_stop_pwm(false);
+			hfi_fault_stop(false, sat->sat.status);
 #endif
 			return;
 		}

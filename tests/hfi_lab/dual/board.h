@@ -88,10 +88,16 @@ static float read_shunt(int bridge, int phase) {
 static void commands_plot_set_graph(int n) { (void)n; }
 static void commands_send_plot_points(float x, float y) { (void)x; (void)y; }
 
-#define mc_interface_set_fault_info(...) abort()
 static int posted;
+static mc_fault_code fault_code;
+static const char *fault_info;
+static void mc_interface_set_fault_info(const char *info, int n, float a, float b) {
+	assert(!n && !a && !b);
+	fault_info = info;
+}
 static void mc_interface_fault_stop(mc_fault_code code, bool second, bool isr) {
-	assert(code == FAULT_CODE_ABS_OVER_CURRENT && isr);
+	assert(isr && (code == FAULT_CODE_ABS_OVER_CURRENT || code == FAULT_CODE_HFI));
+	fault_code = code;
 	posted = 1 + second;
 }
 static float loop_dt;

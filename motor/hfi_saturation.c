@@ -810,13 +810,26 @@ HFI_INLINE uint32_t adc_duty_bus_bad(const float duty[3], float bus) {
 	return (uint32_t)((bus_b - 1u) >= bits(5000.f)) | (uint32_t)(dmax > bits(1.f));
 }
 
-HFI_INLINE uint32_t adc_cur_bad(const float abc[3], float limit) {
+HFI_INLINE uint32_t adc_peak_bits(const float abc[3]) {
 	uint32_t a0 = bits(abc[0]) & 0x7fffffffu;
 	uint32_t a1 = bits(abc[1]) & 0x7fffffffu;
 	uint32_t a2 = bits(abc[2]) & 0x7fffffffu;
 	uint32_t amax = a0 > a1 ? a0 : a1;
 	if (a2 > amax) amax = a2;
-	return (uint32_t)(amax > bits(limit));
+	return amax;
+}
+
+HFI_INLINE bool adc_valid(hfi_sat_t *s, const hfi_settings_t *c, const float *abc, const float duty[3], float bus) {
+	uint32_t peak = abc ? adc_peak_bits(abc) : 0;
+	if (UTILS_UNLIKELY(peak > bits(c->sample_limit))) {
+		s->status = peak < bits(INFINITY) ? HFI_OVER_CURRENT : HFI_BAD_SAMPLE;
+		return false;
+	}
+	if (UTILS_UNLIKELY(adc_duty_bus_bad(duty, bus))) {
+		s->status = HFI_BAD_SAMPLE;
+		return false;
+	}
+	return true;
 }
 
 HFI_ICODE HFI_HOT void hfi_sat_adc_v0(
@@ -832,8 +845,7 @@ HFI_ICODE HFI_HOT void hfi_sat_adc_v0(
 		return;
 	}
 	s->next = SAMPLE;
-	if (UTILS_UNLIKELY(adc_duty_bus_bad(duty, bus) | adc_cur_bad(abc, c->sample_limit))) {
-		s->status = HFI_BAD_SAMPLE;
+	if (UTILS_UNLIKELY(!adc_valid(s, c, abc, duty, bus))) {
 		return;
 	}
 	hfi_vec_t ab = clarke(abc);
@@ -873,12 +885,7 @@ HFI_ICODE HFI_HOT void hfi_sat_adc_v7(
 		return;
 	}
 	s->next = ADC_ZERO;
-	uint32_t bad = adc_duty_bus_bad(duty, bus);
-	if (have_current) {
-		bad |= adc_cur_bad(abc, c->sample_limit);
-	}
-	if (UTILS_UNLIKELY(bad)) {
-		s->status = HFI_BAD_SAMPLE;
+	if (UTILS_UNLIKELY(!adc_valid(s, c, have_current ? abc : NULL, duty, bus))) {
 		return;
 	}
 	if (UTILS_UNLIKELY(!adc_v7_work(s, c))) {

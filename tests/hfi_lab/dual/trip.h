@@ -30,6 +30,17 @@ static bool trip_test(fit_t f[2], int i) {
 		assert(hz == 30000);
 		edge = hz / 25 + i;
 	}
+	// One missed sample must post the HFI fault for this motor, even
+	// on a V0 where the PI and its normal fault checks are skipped.
+	assert(replay(f, i, edge) == edge);
+	m_sat[i].sat.next = 255;
+	fault_info = NULL;
+	posted = 0;
+	loop_dt = 0;
+	mcpwm_foc_adc_int_handler(NULL, 0);
+	assert(fault_code == FAULT_CODE_HFI && posted == i + 1 && fault_info);
+	assert(drive[i].motor.m_state == MC_STATE_OFF && !timers[i].enabled);
+	assert(drive[!i].motor.m_state == MC_STATE_RUNNING && timers[!i].enabled);
 	bool pass = true;
 	for (int slow = 0; slow < 2; slow++) {
 		for (int test = 0; test < 5; test++) {
@@ -47,6 +58,7 @@ static bool trip_test(fit_t f[2], int i) {
 				adc[i][j] = 2048.f + pattern[test][j] * count;
 			}
 			posted = 0;
+			fault_code = FAULT_CODE_NONE;
 			loop_dt = 0;
 			mcpwm_foc_adc_int_handler(NULL, 0);
 			assert(!m_isr_motor && (!loop_dt == skipped));
@@ -57,7 +69,9 @@ static bool trip_test(fit_t f[2], int i) {
 			bool fast = !slow && test >= 1 && test <= 3;
 			// Phase-overlimit samples consumed by HFI also stop independently.
 			bool invalid = test == 3 && (!skipped || hz == 30000);
-			bool ok = posted == (skipped && fast ? i + 1 : 0) &&
+			bool trip = (skipped && fast) || invalid;
+			bool ok = posted == (trip ? i + 1 : 0) &&
+					fault_code == (trip ? FAULT_CODE_ABS_OVER_CURRENT : FAULT_CODE_NONE) &&
 					callback_over == (!skipped && fast && !invalid) &&
 					stopped == (invalid || (skipped && fast)) && stopped != timers[i].enabled;
 			printf("%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d\n", hz, i + 1, skipped, slow, test,
