@@ -814,7 +814,9 @@ void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 	{
 		motor_all_state_t *m_cfg = (motor_all_state_t*)get_motor_now();
 		hfi_foc_t *sat = M_SAT(m_cfg);
-		if (sat->injecting || sat->observer) {
+		// The injected carrier was set up for the old values. Above the
+		// handover speed the motor keeps running, as it does without HFI.
+		if (sat->injecting) {
 			utils_sys_lock_cnt();
 			mcpwm_foc_stop_pwm(m_cfg != &m_motor_1);
 			utils_sys_unlock_cnt();
@@ -3951,6 +3953,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f)) {
 					mcpwm_foc_stop_pwm(is_second_motor);
 					mc_interface_mc_timer_isr(is_second_motor, dt);
+#if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
+					m_isr_motor = 0;
+#endif
 					return;
 				}
 			} else if (sat_now->injecting || sat_now->observer) {
