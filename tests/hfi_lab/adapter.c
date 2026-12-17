@@ -506,8 +506,15 @@ static void flux_test(int rate, int level) {
 	float limit = level == 3 ? 76.f : m->rated;
 	setup_board((setup_t){.algo = RESEARCH, .r = m->r, .ld = m->ld, .lq = m->lq, .pm = m->pm,
 			.max_current = limit, .bus = 24.4f, .f_zv = rate, .bandwidth = 1000});
+	mc_foc_sensor_mode mode = level == 1 ? FOC_SENSOR_MODE_HALL :
+			(level == 2 ? FOC_SENSOR_MODE_ENCODER : FOC_SENSOR_MODE_SENSORLESS);
+	board->conf.foc_sensor_mode = mode;
+	if (mode != FOC_SENSOR_MODE_SENSORLESS) {
+		job(LAB_CALIBRATE, NORMAL, LAB_CONFIG, 0);
+	}
 	unsigned begin = ms;
 	job(LAB_FLUX, MODEL, HFI_CAL_OK, 1);
+	assert(board->conf.foc_sensor_mode == mode);
 	int32_t i = 12;
 	float percent = buffer_get_float32_auto(response, &i);
 	float drop = buffer_get_float32_auto(response, &i);

@@ -98,10 +98,10 @@ static __attribute__((noinline)) float max_f(float a, float b) {
 	return a > b ? a : b;
 }
 
-// Calibration starts from an ordinary sensorless setup or repeats an
-// earlier one.
+// The flux measurement drives its own field and leaves the sensor selection alone.
 static bool supported(const volatile mc_configuration *c) {
-	return hfi_foc_supported(c) && (c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
+	return hfi_foc_supported(c) && (operation == LAB_FLUX ||
+			c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
 			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
 }
 
