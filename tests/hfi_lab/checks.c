@@ -463,19 +463,27 @@ static void check_interface(bool low) {
 
 	// A short rotating probe on a salient machine may miss the knee.
 	// Limit the PI gain only when the running current crosses it.
-	s = (hfi_sat_t){.status = HFI_TRACKING, .saliency = .7f, .lq_i_over_flux = 1.7f,
-			.inv_dt = 1.f / cfg.dt, .inv_current = 1.f / cfg.current,
-			.cal = {.mode = HFI_ROTATING, .a = .03f, .b = .09f}};
+	ipm = cfg;
+	ipm.lq = ipm.ld / .3f;
+	ipm.flux = ipm.lq * ipm.current / 1.7f;
+	hfi_cal_t tilt = {.mode = HFI_ROTATING, .a = .03f, .b = .09f};
+	hfi_sat_seed(&s, &ipm, tilt, 0.f, 0.f, false);
+	CHECK(s.status == HFI_TRACKING && s.carrier.rising);
 	CHECK(hfi_sat_large_tilt(&s));
-	CHECK(hfi_sat_current_kp(&s, &cfg, .05f) == .05f);
+	CHECK(hfi_sat_current_kp(&s, &ipm, .05f) == .05f);
 	s.target = -1.6f * cfg.current;
-	float bounded = hfi_sat_current_kp(&s, &cfg, .05f);
+	float bounded = hfi_sat_current_kp(&s, &ipm, .05f);
 	CHECK(fabsf(bounded - .88f * cfg.ld / (cfg.dt * (1.f + 1.6f * 1.7f))) < 1e-6f);
 	s.target = 0.f;
 	s.carrier.operating.y = 1.6f;
-	CHECK(fabsf(hfi_sat_current_kp(&s, &cfg, .05f) - bounded) < 1.e-6f);
-	s.lq_i_over_flux = 3.f;
-	CHECK(!hfi_sat_large_tilt(&s));
+	CHECK(fabsf(hfi_sat_current_kp(&s, &ipm, .05f) - bounded) < 1.e-6f);
+	ipm.flux = ipm.lq * ipm.current / 3.f;
+	hfi_sat_seed(&s, &ipm, tilt, 0.f, 0.f, false);
+	CHECK(!s.carrier.rising && !hfi_sat_large_tilt(&s));
+	tilt.a = -.08f;
+	tilt.b = .90f;
+	hfi_sat_seed(&s, &ipm, tilt, 0.f, 0.f, false);
+	CHECK(s.carrier.rising && hfi_sat_large_tilt(&s));
 
 	// A strong axis can run quieter. A manual cut already below the
 	// automatic target must not be attenuated a second time.

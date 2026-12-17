@@ -396,6 +396,14 @@ HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 static void configure_carrier(hfi_sat_t *s, const hfi_settings_t *c);
 static bool adc_configure(hfi_sat_t *s, const hfi_settings_t *c);
 
+// During the first zero-voltage pair the controller needs only the
+// command, angle and pulse state. The penultimate priming V7 resets the full state.
+HFI_COLD void hfi_sat_prime(hfi_sat_t *s, hfi_cal_t calibration) {
+	clear_words(s, offsetof(hfi_sat_t, inv_l));
+	s->carrier.shape = 0;
+	s->cal = calibration;
+}
+
 HFI_COLD void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration) {
 	// This also runs on the observer-to-HFI crossing. The byte loop in
 	// newlib-nano memset alone takes more than a whole PWM half-period.
@@ -665,6 +673,7 @@ HFI_COLD bool hfi_sat_window(
 	return true;
 }
 
+HFI_COLD static bool combine(hfi_sat_t *s, const hfi_settings_t *c);
 HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c);
 HFI_COLD static void restart_scan(hfi_sat_t *s);
 static HFI_NOINLINE void accumulate(hfi_sat_t *s, hfi_vec_t u, hfi_vec_t negative, int sent);
@@ -859,6 +868,9 @@ HFI_COLD static bool adc_v7_acquiring(hfi_sat_t *s, const hfi_settings_t *c) {
 		// so its heaviest update cannot coincide with both fits.
 		bool spaced = hfi_sat_low_side(c) && !c->spare_v7 && !HFI_PROBING(s);
 		if (spaced && !s->scan.wait) {
+			// V0 captured the last current and measured its displacement.
+			// Rotate the four block sums here before fitting the pole.
+			s->scan.combined = combine(s, c);
 			s->scan.wait = true;
 			return true;
 		}
@@ -1380,20 +1392,30 @@ static bool use_longitudinal(const hfi_sat_t *s, const hfi_settings_t *c) {
 			r <= 1.f && ratio * ratio * (1.f + r * r) > 1.f;
 }
 
-HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
+enum {
+	FIT_PENDING,
+	FIT_WEAK,
+	FIT_INCONCLUSIVE,
+	FIT_REPEAT,
+	FIT_LINE,
+	FIT_POLE
+};
+
+// Compute the evidence without changing the live angle or enabling torque.
+// The final V7 commits the fit or restarts the sweep.
+HFI_COLD static int fit_scan(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_sweep_t *w = &s->scan;
 	hfi_response_t mode = s->cal.mode;
 	const float inv = 1.f / SCAN;
 	float w_mean = w->mean;
 	float avg = w_mean * inv;
 	if (!(avg > .015f * c->current) || !finite_f(avg)) {
-		s->status = HFI_NO_RESPONSE;
-		return;
+		return FIT_WEAK;
 	}
 	if ((!HFI_PROBING(s) || HFI_FOLLOW_AXIS(s)) && !w->combined) {
 		s->sweep.delta = motion(s, c);
 		if (!combine(s, c)) {
-			goto inconclusive;
+			return FIT_INCONCLUSIVE;
 		}
 	}
 	float turn = s->sweep.delta;
@@ -1401,15 +1423,14 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	if (HFI_PROBING(s) && HFI_FOLLOW_AXIS(s)) {
 		hfi_vec_t axis = scale(w->second, 1.f / w_mean);
 		if (!(length(axis) > .30f) || abs_turn > .18f) {
-			goto inconclusive;
+			return FIT_INCONCLUSIVE;
 		}
 		float line;
 		align_half(axis, unit(s->angle), &line);
 		utils_norm_angle_rad_call(&line);
-		s->angle = line;
+		w->fit.theta = line;
 		s->spatial = axis;
-		enter_carrier(s, c, HFI_TRACKING);
-		return;
+		return FIT_LINE;
 	}
 	float min_turn = hfi_sat_low_side(c) && s->sweep.width == 2 ? .025f : .012f;
 	float line_amp = length(w->second);
@@ -1423,13 +1444,12 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 				line += (float)M_PI;
 				emf = scale(emf, -1.f);
 			}
-			s->angle = line;
-			utils_norm_angle_rad_call(&s->angle);
+			utils_norm_angle_rad_call(&line);
+			w->fit.theta = line;
 			s->saliency = 1.f - s->ld_over_lq;
 			s->cross = s->cal.a;
 			s->sweep.emf = emf;
-			enter_carrier(s, c, HFI_TRACKING);
-			return;
+			return FIT_LINE;
 		}
 	}
 	hfi_vec_t h0 = scale(w->dc, inv), h1 = scale(w->first, inv);
@@ -1464,7 +1484,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 				len_old * len_old * 18.125f > prior->variance;
 		if (fabsf(delta) > .86f || (n > 1 && !steady) ||
 				((!steady || resolved) && dot(pole, old) < .5f * length(pole) * len_old)) {
-			goto inconclusive;
+			return FIT_INCONCLUSIVE;
 		}
 		float ratio = prior->amplitude / avg;
 		float x = ratio * ratio;
@@ -1551,21 +1571,58 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 			}
 			s->prior = (hfi_evidence_t){h0, h1, w->second, h3, var_d, avg, boost, n + 1,
 					artifact, variance};
-			restart_scan(s);
-			s->snr = 0;
-			s->pending = (hfi_pulse_t){0};
-			return;
+			return FIT_REPEAT;
 		}
-		goto inconclusive;
+		return FIT_INCONCLUSIVE;
 	}
 
 	s->correction = scale(calibrate_gain(w), (mode == HFI_SLOTS ? .5f : 1.f));
 	prepare_clarke(s);
 	s->spatial = add(scale(w->second, inv * inv_avg), s->correction);
-	hfi_vec_t third = add(h3, mul(s->correction, pole));
-	float theta = argument(pole);
+	w->fit.third = add(h3, mul(s->correction, pole));
+	w->fit.pole = pole;
+	w->fit.mean = avg;
+	w->fit.variance = var;
+	w->fit.theta = argument(pole);
+	w->fit.d = unit(w->fit.theta);
+	return FIT_POLE;
+}
+
+HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
+	hfi_sweep_t *w = &s->scan;
+	if (w->fit_result == FIT_PENDING) {
+		w->fit_result = fit_scan(s, c);
+	}
+
+	switch (w->fit_result) {
+	case FIT_WEAK:
+		s->status = HFI_NO_RESPONSE;
+		return;
+	case FIT_REPEAT:
+		restart_scan(s);
+		s->snr = 0;
+		s->pending = (hfi_pulse_t){0};
+		return;
+	case FIT_LINE:
+		s->angle = w->fit.theta;
+		enter_carrier(s, c, HFI_TRACKING);
+		return;
+	case FIT_POLE:
+		break;
+	default:
+		goto inconclusive;
+	}
+
+	hfi_response_t mode = s->cal.mode;
+	float turn = s->sweep.delta;
+	float abs_turn = fabsf(turn);
+	float avg = w->fit.mean;
+	float var = w->fit.variance;
+	hfi_vec_t pole = w->fit.pole;
+	hfi_vec_t third = w->fit.third;
+	float theta = w->fit.theta;
 	s->pole = theta;
-	hfi_vec_t d = unit(theta);
+	hfi_vec_t d = w->fit.d;
 	float projection = dot(s->spatial, sq_v(d));
 	float sp_len = length(s->spatial);
 	bool use_line = mode != HFI_SLOTS && mode != HFI_CURVATURE;
@@ -1686,7 +1743,7 @@ HFI_COLD static void low_visit(hfi_sat_t *s) {
 	}
 }
 
-HFI_ICODE_SINGLE static HFI_HOT void adjust(hfi_sat_t *s, const hfi_settings_t *c, float e) {
+HFI_ICODE static HFI_HOT void adjust(hfi_sat_t *s, const hfi_settings_t *c, float e) {
 	if (UTILS_UNLIKELY(s->burst | s->rest)) {
 		e *= .65f;
 	}
@@ -2646,6 +2703,11 @@ HFI_INLINE bool reduce_sample(hfi_sat_t *s, const hfi_settings_t *c) {
 HFI_COLD static bool sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_sweep_t *w = &s->scan;
 	if (w->complete) {
+		// On dual low-side drives the quiet pair already separates the two
+		// fits. Use its V0 for the pole estimate and its V7 for tracker setup.
+		if (w->wait) {
+			w->fit_result = fit_scan(s, c);
+		}
 		return true;
 	}
 	if (hfi_sat_low_side(c)) {
@@ -2674,8 +2736,8 @@ HFI_COLD static bool sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c) {
 			float avg = w->mean * (1.f / SCAN);
 			if (avg > .015f * c->current && finite_f(avg)) {
 				s->sweep.delta = motion(s, c);
-				if (combine(s, c)) {
-					w->combined = true;
+				if (HFI_PROBING(s)) {
+					w->combined = combine(s, c);
 				}
 			}
 		}
@@ -2788,21 +2850,18 @@ HFI_COLD bool hfi_sat_valid(const hfi_settings_t *c, hfi_cal_t cal) {
 	if (!c || c->low_side != hfi_sat_low_side(c)) {
 		return false;
 	}
-	// Layout of first 11 floats in hfi_settings_t:
-	// dt, current, ld, lq, flux, resistance, deadtime, sample_limit, startup, run, gain.
-	static const float lo[11] = {1e-6f, .01f, 1e-9f, 0.f, 1e-8f, 0.f, 0.f, 1e-9f, 1e-9f, 1e-9f, 1e-9f};
-	static const float hi[11] = {.01f, 1e5f, 10.f, 10.f, 100.f, 1e30f, 1e30f, 1e30f, 1e30f, 1e30f, 1e30f};
-	_Static_assert(offsetof(hfi_settings_t, run_scale) == sizeof(lo), "update HFI input bounds");
-	const unsigned char *p = (const unsigned char *)c;
-	for (int i = 0; i < 11; i++) {
-		float v;
-		__builtin_memcpy(&v, p + sizeof(v) * i, sizeof(v));
-		if (!finite_f(v) || v < lo[i] || v > hi[i]) {
-			return false;
-		}
-	}
-	return c->ld <= c->lq && c->deadtime < .5f * c->dt &&
-			finite_f(cal.a) && finite_f(cal.b) && fabsf(cal.a) < 100.f && fabsf(cal.b) < 100.f &&
+	// The lower bound on Ld and the order check also bound Lq.
+	return c->dt >= 1e-6f && c->dt <= .01f &&
+			c->current >= .01f && c->current <= 1e5f &&
+			c->ld >= 1e-9f && c->ld <= c->lq && c->lq <= 10.f &&
+			c->flux >= 1e-8f && c->flux <= 100.f &&
+			c->resistance >= 0.f && c->resistance <= 1e30f &&
+			c->deadtime >= 0.f && c->deadtime < .5f * c->dt &&
+			c->sample_limit >= 1e-9f && c->sample_limit <= 1e30f &&
+			c->startup >= 1e-9f && c->startup <= 1e30f &&
+			c->run >= 1e-9f && c->run <= 1e30f &&
+			c->gain >= 1e-9f && c->gain <= 1e30f &&
+			fabsf(cal.a) < 100.f && fabsf(cal.b) < 100.f &&
 			(unsigned)cal.mode <= HFI_AXIS_SIX;
 }
 
@@ -3413,10 +3472,9 @@ HFI_COLD void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, h
 }
 
 float hfi_sat_rotating_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
-	float inv_dt = s->inv_dt > 0.f ? s->inv_dt : (1.f / c->dt);
-	float ld_inv_dt = c->ld * inv_dt;
+	float ld_inv_dt = c->ld * s->inv_dt;
 	float limit = .38f * ld_inv_dt;
-	if (s->configured ? s->carrier.rising : hfi_sat_large_tilt(s)) {
+	if (s->carrier.rising) {
 		// Use the larger of measured and commanded q. A step can
 		// outrun the seven-sample carrier update in either direction.
 		float load = max_c(fabsf(s->target) * s->inv_current, fabsf(s->carrier.operating.y));

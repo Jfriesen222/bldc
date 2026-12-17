@@ -245,7 +245,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 		hfi_sat_seed(&h->sat, cfg, cal, phase, m->m_speed_est_fast, h->scanned);
 	} else {
 		h->scanned = false;
-		hfi_sat_init(&h->sat, cal);
+		hfi_sat_prime(&h->sat, cal);
 		m->m_motor_state.vd_int = m->m_motor_state.vq_int = 0.f;
 		set_pll(m, 0.f, 0.f);
 	}
@@ -814,7 +814,10 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 // Write the second half before reducing the directional scan on V7.
 HFI_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
 	if (UTILS_UNLIKELY(h->prime)) {
-		if (--h->prime == 0) {
+		// Leave the first V7 free for a simultaneous start on the other motor.
+		if (--h->prime == 1) {
+			hfi_sat_init(&h->sat, h->sat.cal);
+		} else if (!h->prime) {
 			configure_acceleration(h, m);
 		}
 		if (UTILS_UNLIKELY(!hfi_sat_active(&h->sat))) {

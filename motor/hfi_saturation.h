@@ -154,7 +154,15 @@ typedef struct {
 	// Keep flags and counters at offsets 0..7 for 16-bit Thumb-2 ldrb/strb.
 	uint8_t sent, acc_sent;
 	bool primed, complete, rotating, combined, wait;
-	hfi_block_t blocks[4];
+	uint8_t fit_result;
+	// The fit starts after the last four-block motion estimate.
+	union {
+		hfi_block_t blocks[4];
+		struct {
+			hfi_vec_t pole, third, d;
+			float mean, variance, theta;
+		} fit;
+	};
 	hfi_vec_t linkage, original;
 	hfi_vec_t peak, end, positive, vector, sum;
 	// m_* and acc_* are only live while scanning; combine() overwrites dc..third.
@@ -351,6 +359,8 @@ void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal);
 // One owner. Reset at every start, handover, loss of sample synchronization
 // or settings change. No initial position is required.
 void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration);
+// Prime a stationary start. Call hfi_sat_init before using the ADC paths.
+void hfi_sat_prime(hfi_sat_t *s, hfi_cal_t calibration);
 
 // A falling-speed handover may reuse the no-load line and magnetic
 // derivatives of a completed scan on this motor. The input angle is for
