@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Flux observer for a salient machine with magnetic saturation.
 #include "foc_math.h"
+#ifdef USE_STDPERIPH_DRIVER
+#include "hw.h" // V0/V7 sample timing depends on the shunt layout.
+#endif
 #include <math.h>
 #include "hfi_math.h"
 

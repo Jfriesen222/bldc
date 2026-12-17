@@ -82,8 +82,10 @@ normal: $(BUILD)/production.inc $(BOARD_PLANT)
 	$(BUILD)/normal
 
 .PHONY: flux-check
-flux-check: | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_FLUX_OBSERVER \
+flux-check: layout
+	# As on STM32 the shunt type must come from the board header.
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_FLUX_OBSERVER -DUSE_STDPERIPH_DRIVER \
+		-UHW_HAS_PHASE_SHUNTS -I$(BUILD)/layout -DPHASE=$(if $(filter 1,$(LOW)),0,1) \
 		flux_check.c $(ROOT)/motor/foc_flux.c $(ROOT)/util/utils_math.c $(LDLIBS) -o $(BUILD)/flux-check
 	$(BUILD)/flux-check
 

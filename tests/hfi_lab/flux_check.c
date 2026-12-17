@@ -62,7 +62,7 @@ static void pickup(mc_foc_control_sample_mode mode, float speed) {
 	float pm = conf.foc_motor_flux_linkage;
 	float dt = 1.f / motor.p_fs;
 	float turn = .5f * dt * speed;
-#ifdef HW_HAS_PHASE_SHUNTS
+#if PHASE
 	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
 		turn *= 2.f;
 	}
@@ -82,6 +82,18 @@ static void pickup(mc_foc_control_sample_mode mode, float speed) {
 		}
 		previous = state;
 	}
+
+	// The voltage is applied half a PWM period after the ADC sample.
+	// Measure its phase lead independently of the pickup calculation.
+	motor.m_motor_state.mod_alpha_raw = 1.f;
+	motor.m_motor_state.mod_beta_raw = 0.f;
+	motor.m_flux.speed = speed;
+	motor.p_dt = dt;
+	foc_flux_advance(&motor);
+	float lead = speed * dt * (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL ? .75f :
+			PHASE && mode == FOC_CONTROL_SAMPLE_MODE_V0_V7 ? 1.5f : 1.f);
+	assert(fabs(motor.m_motor_state.mod_alpha_raw - cos(lead)) < .00001);
+	assert(fabs(motor.m_motor_state.mod_beta_raw - sin(lead)) < .00001);
 }
 
 int main(void) {
