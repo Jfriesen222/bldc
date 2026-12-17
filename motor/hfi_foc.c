@@ -80,6 +80,7 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 	cfg->resistance = c->foc_motor_r;
 	cfg->deadtime = deadtime;
 	cfg->low_side = HFI_SAT_LOW_SIDE;
+	cfg->spare_v7 = sub;
 	hfi_sat_defaults(cfg, st->v_bus, cal);
 	cfg->sample_limit = c->l_abs_current_max;
 	cfg->run_scale = c->foc_hfi_sat_scale;

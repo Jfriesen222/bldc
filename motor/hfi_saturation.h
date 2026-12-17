@@ -72,6 +72,9 @@ typedef struct {
 	float startup, run, gain;
 	float run_scale; // Manual multiplier already included in run.
 	bool low_side;
+	// V7 has time to fit a scan. Without it low-side shunts, which
+	// sample nothing at V7, fit at the last V0 of the scan.
+	bool spare_v7;
 } hfi_settings_t;
 
 // A controller board has one shunt topology. Compile for that wiring

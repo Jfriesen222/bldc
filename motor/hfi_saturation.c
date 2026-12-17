@@ -2286,10 +2286,10 @@ HFI_COLD static void sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c, hfi
 				s->status = HFI_INCONCLUSIVE;
 			}
 			w->combined = true;
-		} else if (hfi_sat_low_side(c) && c->dt < 90e-6f) {
-			// On low-side dual-motor controllers at full-rate (23..30 kHz), V7
-			// collides with peer V0; run motion()+combine() on pair-32 V0 instead.
-			// At 2x sub-rate (40 kHz -> dt=100 us) V7 runs alone without control_loop.
+		} else if (hfi_sat_low_side(c) && !c->spare_v7) {
+			// On a two-motor controller V7 is the V0 of the other motor.
+			// Fit here, unless the carrier runs at half rate, which
+			// leaves every other interrupt to V7 alone.
 			float avg = w->mean * (1.f / SCAN);
 			if (avg > .015f * c->current && finite_f(avg)) {
 				s->sweep.delta = motion(s, c);
