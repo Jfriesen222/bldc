@@ -17,6 +17,7 @@
 // Electrical rad/s above which HFI always hands over to the observer.
 // The margin lets the tracker lead the filtered speed on acceleration.
 #define HFI_FOC_HANDOVER_LIMIT (HFI_SAT_MAX_SPEED - 25.f)
+#define HFI_FOC_PRIME 4
 
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_PHASE_SHUNTS)
 #define HFI_FOC_SPLIT

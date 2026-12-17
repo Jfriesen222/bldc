@@ -4049,6 +4049,19 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	hfi_foc_t *sat_now = M_SAT(motor_now);
 	bool use_sat = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
 			!motor_now->m_phase_override && motor_now->m_control_mode < CONTROL_MODE_HANDBRAKE;
+#ifdef HW_HAS_DUAL_MOTORS
+	// At half rate the first staged compare latches one half-period after
+	// COM enables the bridge. Clear any stale duty before starting the scan.
+	if (UTILS_UNLIKELY(use_sat && running && motor_now->m_pwm_mode != FOC_PWM_ENABLED &&
+			hfi_foc_is_subrate(motor_now))) {
+		const uint32_t mid = motor_now->p_svm_top / 2;
+		if (is_second_motor) {
+			TIMER_UPDATE_DUTY_M2(mid, mid, mid);
+		} else {
+			TIMER_UPDATE_DUTY_M1(mid, mid, mid);
+		}
+	}
+#endif
 	// Finish measuring the direction of rotation before re-enabling PWM.
 	if (use_sat && motor_now->m_pwm_mode == FOC_PWM_DISABLED && sat_now->coast_time < HFI_COAST_TIME) {
 		running = false;
@@ -4143,6 +4156,14 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		{
 #ifdef HFI_SAT_FOC
 			if (use_sat) {
+#ifdef HW_HAS_DUAL_MOTORS
+				// Keep the two scan completions apart even when M2 started
+				// just early enough to cancel its extra period of delay.
+				if (UTILS_UNLIKELY(!is_second_motor && !sat_now->injecting)) {
+					uint8_t prime = m_sat[1].injecting ? m_sat[1].prime : 0;
+					sat_now->stagger = prime >= HFI_FOC_PRIME ? prime - HFI_FOC_PRIME + 1 : 0;
+				}
+#endif
 				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f)) {
 					hfi_fault_stop(is_second_motor, sat_now->sat.status);
 					mc_interface_mc_timer_isr(is_second_motor, dt);
@@ -5347,19 +5368,6 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 		motor->m_cc_was_hfi = true;
 		if (motor->m_pwm_mode != FOC_PWM_ENABLED && !virtual_motor_is_connected()) {
-#ifdef HW_HAS_DUAL_MOTORS
-			// COM enables the bridge at the next V7. At half rate the
-			// first staged compare only latches at the V0 after that.
-			// Drive zero voltage for V7 instead of replaying a stale duty.
-			if (hfi_foc_is_subrate(motor)) {
-				const uint32_t mid = motor->p_svm_top / 2;
-				if (motor == &m_motor_1) {
-					TIMER_UPDATE_DUTY_M1(mid, mid, mid);
-				} else {
-					TIMER_UPDATE_DUTY_M2(mid, mid, mid);
-				}
-			}
-#endif
 			start_pwm_hw(motor);
 		}
 	}

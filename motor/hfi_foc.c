@@ -157,7 +157,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 	}
 	h->transfer = false;
 	h->split_pending = false;
-	h->prime = moving ? 0 : (uint8_t)(4 + h->stagger);
+	h->prime = moving ? 0 : (uint8_t)(HFI_FOC_PRIME + h->stagger);
 	// A seeded tracker can still be measuring its zero-load reference.
 	h->locked = h->sat.status == HFI_TRACKING;
 	h->observer = false;
