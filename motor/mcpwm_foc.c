@@ -5024,6 +5024,22 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		kp = hfi_sat_current_kp(&sat->sat, &sat->cfg, kp);
 	}
 #endif
+#ifdef FOC_FLUX_OBSERVER
+	bool use_flux = motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi && !motor->m_phase_override;
+#ifdef HFI_SAT_FOC
+	use_flux = use_flux && !sat->injecting;
+#endif
+#if FOC_CONTROL_LOOP_FREQ_DIVIDER <= 1
+	if (use_flux) {
+		// At high electrical speed voltage model errors turn faster than
+		// the PI loop can reject them. Raise its bandwidth with speed,
+		// bounded by the d-axis sample delay and the configured gain.
+		float speed_kp = .75f * fabsf(motor->m_flux.speed) * conf_now->foc_motor_l;
+		float limit = MIN(.35f * motor->p_fs * motor->p_ld, 4.f * kp);
+		kp = MAX(kp, MIN(speed_kp, limit));
+	}
+#endif
+#endif
 	state_m->vd = state_m->vd_int + Ierr_d * kp;
 	state_m->vq = state_m->vq_int + Ierr_q * kp;
 
@@ -5040,7 +5056,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 	if (motor->m_control_mode < CONTROL_MODE_HANDBRAKE && conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_DISABLED) {
 #ifdef FOC_FLUX_OBSERVER
-		if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi) {
+		if (use_flux) {
 			// Use the same flux surface as the observer. A constant Lq
 			// overestimates the cross voltage at a saturated torque step.
 			float w = motor->m_flux.speed;
@@ -5097,8 +5113,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		// With flux feedforward, back EMF can use almost the entire q
 		// voltage. Clamping the integrator to max_vq alone lets it wind up
 		// until the speed falls. Always allow a step out of saturation.
-		if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi &&
-				fabsf(state_m->vq) > max_vq && state_m->vq * Ierr_q > 0.0f) {
+		if (use_flux && fabsf(state_m->vq) > max_vq && state_m->vq * Ierr_q > 0.0f) {
 			state_m->vq_int -= Ierr_q * ki * dt;
 		}
 #endif
@@ -5143,7 +5158,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	state_m->mod_alpha_raw = c * state_m->mod_d - s * state_m->mod_q;
 	state_m->mod_beta_raw  = c * state_m->mod_q + s * state_m->mod_d;
 #ifdef FOC_FLUX_OBSERVER
-	if (motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi) {
+	if (use_flux) {
 		foc_flux_advance(motor);
 	}
 #endif
