@@ -135,7 +135,13 @@ typedef struct {
 } hfi_pulse_t;
 
 typedef struct {
-	hfi_vec_t dc, first, second, third, linkage;
+	union {
+		struct {
+			hfi_vec_t dc, first, second, third;
+		};
+		hfi_vec_t harmonic[4];
+	};
+	hfi_vec_t linkage;
 } hfi_block_t;
 
 typedef struct {
@@ -144,6 +150,9 @@ typedef struct {
 } hfi_pair_t;
 
 typedef struct {
+	// Keep flags and counters at offsets 0..7 for 16-bit Thumb-2 ldrb/strb.
+	uint8_t sent, acc_sent;
+	bool primed, complete, rotating, combined, wait;
 	hfi_block_t blocks[4];
 	hfi_vec_t linkage, original;
 	hfi_vec_t peak, end, positive, vector, sum;
@@ -155,6 +164,7 @@ typedef struct {
 		struct {
 			hfi_vec_t m_h0, m_h1, m_sum, acc_axis;
 		};
+		hfi_vec_t result[4];
 	};
 	hfi_vec_t forward, backward;
 	float common, common_sum, xx, xy, yy, xc, yc, cc;
@@ -163,8 +173,6 @@ typedef struct {
 	float mean, power, peak_squared;
 	hfi_vec_t acc_neg;
 	float m_mag, m_low, m_high, neg_common;
-	int16_t sent, acc_sent;
-	bool primed, complete, rotating, combined;
 } hfi_sweep_t;
 
 // A weak pole can take more than one sweep. Store sufficient statistics
@@ -192,6 +200,13 @@ enum {
 };
 
 typedef struct {
+	// Keep small fields at offsets 0..23 for 16-bit Thumb-2 addressing.
+	uint8_t ready; // One-based index of the sample to finish at V7.
+	uint8_t shape, ng, index, count, chip;
+	bool fresh, flip, settling, fast, slot_inv, longitudinal;
+	uint16_t samples;
+	uint32_t rand;
+	float phase;
 	hfi_vec_t zero[2], seven[2], positive, negative, base;
 	hfi_vec_t rho, operating, voltage[2], sum, dc;
 	float volt_sum, g, inv_g, tref, inv_tref, reduction, bias, mid;
@@ -199,21 +214,19 @@ typedef struct {
 	// types. Calibration clears the carrier whenever it changes probe.
 	union {
 		struct {
+			uint32_t ax6_win_mult;
 			float half_inv_current, dead_ratio, min_run, load_shape, mean_error;
+			float armature, tilt, slot_b1, slot_b2, slot_uk;
 			hfi_pair_t input;
 #if defined(HFI_SAT_LOW_SIDE) && HFI_SAT_LOW_SIDE
 			hfi_pair_t pairs[1];
 #else
 			hfi_pair_t pairs[4];
 #endif
-			bool settling, fast, slot_inv, longitudinal;
-			float armature, tilt, slot_b1, slot_b2, slot_uk;
-			uint32_t ax6_win_mult;
 		};
 		struct {
-			hfi_vec_t edge, lag0, div[2], mix;
 			float gain2;
-			int chip;
+			hfi_vec_t edge, lag0, div[2], mix;
 		};
 		struct {
 			hfi_vec_t direction, walsh_i[3], walsh_v[3], echo_cur[4];
@@ -221,25 +234,35 @@ typedef struct {
 			float last_reduction;
 		};
 	};
-	int16_t ng, samples, index, count;
-	bool fresh;
-	bool flip;
-	uint8_t ready; // One-based index of the sample to finish at V7.
-	uint8_t shape;
-	float phase;
-	uint32_t rand;
 } hfi_carrier_t;
 
 typedef struct {
-	// Hot fields accessed every V0/V7 kept at low offsets (<256 B) for compact Thumb-2 addressing.
+	// Keep byte flags/counters at offsets 0..31 and uint16_t at <= 62 for 16-bit Thumb-2 ldrb/ldrh.
+	uint8_t next, stage, missing, burst, rest, steer_ticks;
+	bool v0_only, configured, angle_unit_valid, wide_deadtime;
+	bool hold_pi; // V0 still samples and injects, with the previous PI voltage.
+	bool slot_mode;
+#ifndef HFI_SAT_NO_PROBING
+	bool probing, wind, follow_axis;
+#endif
+	hfi_status_t status;
+	hfi_cal_t cal;
+	// Keep only the motion estimate and pulse geometry after startup.
+	struct {
+		uint8_t width;
+		uint16_t stage;
+		hfi_vec_t emf;
+		float delta, scale;
+	} sweep;
+	uint16_t idle_ticks, idle;
+
+	// Hot fields accessed every V0/V7 kept at low offsets (<256 B).
 	float angle, speed, target, id_target;
 	float lag, axial, pace, clipped_time;
 #ifndef HFI_SAT_NO_PROBING
 	float wind_voltage;
 #endif
-	hfi_status_t status;
 	hfi_vec_t current;
-	hfi_cal_t cal;
 	hfi_pulse_t prev, pending;
 	// Precomputed settings invariants (initialized once in configure_carrier).
 	float inv_l, inv_band, dv;
@@ -248,15 +271,6 @@ typedef struct {
 	float half_dt_inv_l, dead_inv_l, lq_inv_dt, half_dt_over_lq;
 	hfi_vec_t angle_unit;
 	float angle_unit_ref;
-	uint16_t idle_ticks;
-	int16_t missing, stage, idle, burst, rest;
-	uint8_t next, steer_ticks;
-	bool v0_only, configured, angle_unit_valid, wide_deadtime;
-	bool hold_pi; // V0 still samples and injects, with the previous PI voltage.
-	bool slot_mode;
-#ifndef HFI_SAT_NO_PROBING
-	bool probing, wind, follow_axis;
-#endif
 
 	// Diagnostic and calibration outputs.
 	float pole, saliency, cross, saturation, confidence, snr;
@@ -266,12 +280,6 @@ typedef struct {
 	hfi_vec_t artifact[2], last_delta[2], last_dv;
 	float last_i[3], down_duty[3], down_areas[3];
 	hfi_vec_t peak, end;
-	// Keep only the motion estimate and pulse geometry after startup.
-	struct {
-		hfi_vec_t emf;
-		float delta, scale;
-		int16_t stage, width;
-	} sweep;
 	union {
 		hfi_evidence_t prior;
 		struct {
