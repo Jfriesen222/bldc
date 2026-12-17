@@ -29,7 +29,15 @@ low:
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low all
 	tmp=$(BUILD)/lab_low.$$$$; cp $(BUILD)/low/lab $$tmp && mv -f $$tmp $(BUILD)/lab_low
 
-check: both settings adapter normal geared flux-check sensorless
+# A calibration file can include the estimator before the board header.
+.PHONY: layout
+layout: | $(BUILD)
+	mkdir -p $(BUILD)/layout
+	printf '%s\n' '#if PHASE' '#define HW_HAS_PHASE_SHUNTS' '#endif' >$(BUILD)/layout/hw.h
+	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=0 -I$(BUILD)/layout -I$(ROOT)/motor layout.c
+	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=1 -I$(BUILD)/layout -I$(ROOT)/motor layout.c
+
+check: layout both settings adapter normal geared flux-check sensorless
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal sensorless
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low adapter
 	$(BUILD)/lab check

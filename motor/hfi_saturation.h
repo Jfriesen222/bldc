@@ -9,9 +9,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// In STM32 firmware builds, derive shunt topology from the board header unless
-// explicitly overridden (host tests leave HFI_SAT_LOW_SIDE unset or override it).
 #if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_LOW_SIDE)
+// The shunt type changes the size of the pulse history in hfi_sat_t.
+// This can be the first header included by a calibration or drive file.
+#include "hw.h"
 #ifdef HW_HAS_PHASE_SHUNTS
 #define HFI_SAT_LOW_SIDE 0
 #else
