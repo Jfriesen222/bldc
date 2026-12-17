@@ -85,3 +85,17 @@ See [failure replays and one-factor tests](repro/README.md) for the affected boa
 On board 58604000 the two sign-normalized moves measured −0.1216 and +0.0223 rad. Averaging them gave −0.0497 rad, just past the 0.048 rad decision threshold. Both moves went in the same physical direction. The calibration now also requires the smaller excursion to exceed 0.015 rad in the expected direction. Otherwise it repeats with a longer impulse within the original limit. Run `make hairpin-polarity` to re-commission all eleven assemblies associated with those failures.
 
 For a separate low-side test, use the first line of [the calibration inputs](repro/lab_low-cal.jobs). For i from 0 through 359, replace the noise seed with 61282000 + 7i, the board with that seed minus two, and the initial electrical degrees with (41.713 + 137.5077i) modulo 360 rounded to six significant figures. With identical measured inductances and DRAG=.006, MOTOR_ERR=.5, the original decision inverted 14 of 355 accepted profiles. The two-direction check inverted none. Both refused the other five before the impulse test. Mean time over all attempts increased from 232 to 264 ms. This tests a hypothetical cogging amplitude and phase.
+
+## Rotor rebound at reduced current
+
+The two excursions can agree and still give the wrong pole. On a light rotor,
+cogging torque can pull the shaft back past its starting angle before the
+second scan. Immediate braking shortens that delay. The two scans separate
+repeatable displacement from drift. A large response to a short pulse or
+outward motion after braking calls for a second check using slow field moves.
+
+`make check` replays 19 accepted wrong-pole profiles through the firmware
+calibration adapter. The two rebound files contain the measured input settings
+at 30 kHz, with the loss-based current limit halved in 18 cases and increased
+by 25% in one. In these five hairpin models the expected polarity is normal.
+The test requires a completed fit, correct polarity and no map exit.

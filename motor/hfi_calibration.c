@@ -126,8 +126,8 @@ static hfi_drive_t scan_step(hfi_fixture_t *d, void *pattern, int k) {
 	}
 	if (p->width) {
 		int width = p->width;
-		int pulse = k < width ? 1 : k >= 2 * width && k < 3 * width ? -1 : 0;
-		hfi_drive_mode_t mode = k < 3 * width + p->settle ? HFI_FORCE_FAST : HFI_DAMP;
+		int pulse = k < width ? 1 : k < 2 * width ? -1 : 0;
+		hfi_drive_mode_t mode = k < 2 * width + p->settle ? HFI_FORCE_FAST : HFI_DAMP;
 		return (hfi_drive_t){mode, p->from, 0, p->amplitude * pulse};
 	}
 	float t = k * d->cfg->dt;
@@ -144,7 +144,7 @@ static hfi_cal_result_t scan(hfi_fixture_t *d, scan_t plan) {
 	if (plan.width) {
 		s->follow_axis = true;
 		s->angle = plan.from;
-		plan.prefix = 3 * plan.width + 2 * plan.settle;
+		plan.prefix = 2 * plan.width + 2 * plan.settle;
 	} else if (plan.rise) {
 		plan.prefix = ceil_i((plan.end + .10f + .004f) / d->cfg->dt);
 	}
@@ -155,8 +155,8 @@ static hfi_cal_result_t scan(hfi_fixture_t *d, scan_t plan) {
 }
 
 // Compare saliency before and after equal, opposing q-current impulses.
-// Reversing the experiment cancels a slow residual drift. Only the sign of
-// displacement is used. The speed and inertia need not be supplied.
+// Brake immediately and rescan before cogging pulls the rotor back.
+// Reversing the experiment separates displacement from a slow drift.
 static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 	hfi_sat_t *s = d->state;
 	float dt = d->cfg->dt;
@@ -165,12 +165,12 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 	float dwell = .5f * min_f(.020f, 100.f * dt);
 	float level = .15f * d->cfg->current;
 	for (int trial = 0; trial < 6; trial++) {
-		float swing = 0, drift = 0;
+		float swing = 0, drift = 0, departure = 0;
 		int width = ceil_i(dwell / dt);
 		for (int side = 0; side < 2; side++) {
 			float start = s->angle;
 			float sign = side ? -1.f : 1.f;
-			scan_t p = {.width = width, .settle = ceil_i(.012f / dt),
+			scan_t p = {.width = width, .settle = ceil_i(.001f / dt),
 					.from = start, .amplitude = level * sign};
 			hfi_cal_result_t code = scan(d, p);
 			if (code != HFI_CAL_OK) {
@@ -181,15 +181,23 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 				return HFI_CAL_MOTION;
 			}
 			swing += .5f * angle;
+			departure += .5f * s->speed * sign;
 			drift += .5f * sign * angle;
 		}
 		if (fabsf(drift) > .24f) {
 			return HFI_CAL_MOTION;
 		}
-		// A short kick can spring back past the starting point. Require
-		// five electrical degrees on average before trusting the sign.
-		// Both excursions must also clear the noise floor after drift.
-		if (fabsf(swing) > max_f(.09f, fabsf(drift) + .015f)) {
+		// A rotor still moving away from the origin after braking may
+		// already have sprung through it. Verify with a slow field move.
+		if (fabsf(swing) > .05f && swing * departure > 5.f * swing * swing) {
+			return HFI_CAL_MOTION;
+		}
+		if (fabsf(swing) > max_f(.14f, 1.5f * fabsf(drift))) {
+			// A large swing on a short pulse also means the rotor can
+			// move appreciably during the scan itself.
+			if (trial < 3) {
+				return HFI_CAL_MOTION;
+			}
 			result->invert = swing < 0;
 			return HFI_CAL_OK;
 		}
@@ -731,6 +739,12 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			}
 		} else {
 			code = motion_sign(d, &found);
+			if (code == HFI_CAL_MOTION) {
+				code = scan(d, (scan_t){0});
+				if (code == HFI_CAL_OK) {
+					code = settle_sign(d, &found, false);
+				}
+			}
 			if (code == HFI_CAL_OK) {
 				code = measure_tilt(d, &found);
 			}
