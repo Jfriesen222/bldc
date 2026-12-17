@@ -78,7 +78,7 @@ static thread_t *blocking_tp;
 
 // Private variables
 static char print_buffer[PRINT_BUFFER_SIZE];
-static uint8_t blocking_thread_cmd_buffer[PACKET_MAX_PL_LEN];
+static uint8_t blocking_thread_cmd_buffer[PACKET_MAX_PL_LEN + 1];
 static volatile unsigned int blocking_thread_cmd_len = 0;
 static volatile bool is_blocking = true;
 static volatile int blocking_thread_motor = 1;
@@ -1757,7 +1757,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_GET_IMU_CALIBRATION:
 	case COMM_BM_MEM_WRITE:
 	case COMM_CAN_UPDATE_BAUD_ALL: {
-		if (len >= sizeof(blocking_thread_cmd_buffer)) {
+		if (len >= PACKET_MAX_PL_LEN) {
 			break;
 		}
 		// USB and CAN can arrive together. Claim the one slot before
@@ -2191,7 +2191,12 @@ static THD_FUNCTION(blocking_thread, arg) {
 		unsigned int len = blocking_thread_cmd_len;
 
 		COMM_PACKET_ID packet_id;
-		static uint8_t send_buffer[512];
+		// Reuse the command buffer for the reply: is_blocking holds off new
+		// requests until the loop restarts, and every case finishes reading
+		// data before writing send_buffer.
+		_Static_assert(sizeof(blocking_thread_cmd_buffer) >= 512,
+				"blocking_thread_cmd_buffer must fit blocking replies");
+		uint8_t *send_buffer = blocking_thread_cmd_buffer;
 
 		packet_id = data[0];
 		data++;
