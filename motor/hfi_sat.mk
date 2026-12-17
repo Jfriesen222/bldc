@@ -13,10 +13,6 @@ ifdef HFI_CALIBRATION
 CSRC += motor/hfi_calibration.c motor/hfi_lab.c motor/foc_flux_calibration.c
 USE_OPT += -DHFI_LAB
 HFI_MATH_OBJS += hfi_calibration.o hfi_lab.o
-HFI_CALIBRATION_OBJS = foc_flux_calibration.o hfi_calibration.o hfi_lab.o
-# Smaller code for the calibration build, the largest of the HFI builds.
-$(BUILDDIR)/obj/hfi_lab.o: COPT += -fno-inline-small-functions
-$(BUILDDIR)/obj/commands.o: COPT += -fno-reorder-blocks
 else
 # Nothing probes or winds the motor, which drops those paths from the estimator.
 USE_OPT += -DHFI_SAT_NO_PROBING
@@ -25,27 +21,19 @@ endif
 # The estimator is tuned and tested without fused multiply-add.
 $(addprefix $(BUILDDIR)/obj/,$(HFI_MATH_OBJS)): COPT += -ffp-contract=off
 
-# Word-align functions, except on the current loop, HFI and interpreter
-# hot paths, which keep their 16-byte flash alignment.
-USE_OPT += -falign-functions=4
-HFI_FAST_OBJS = mcpwm_foc.o foc_math.o mc_interface.o foc_flux.o hfi_foc.o eval_bc.o eval_cps.o
-$(addprefix $(BUILDDIR)/obj/,$(HFI_FAST_OBJS)): COPT += -falign-functions=16
-
-# The estimator is built for size. HFI_HOT marks what its interrupt path needs fast.
-$(BUILDDIR)/obj/hfi_saturation.o: COPT += -Os -fno-align-functions -fno-reorder-blocks
-
-# Everything outside the motor interrupt and the interpreter loop is built
-# for size: terminal, BLDC drive, settings, USB and packets, IMU, drivers
-# and the LispBM library. This is what lets the dual-motor targets fit.
-HFI_SIZE_OBJS = lbm_flat_value.o lbm_image.o symrepr.o heap.o lbm_memory.o math_extensions.o \
-	confgenerator.o conf_general.o string_extensions.o print.o terminal.o mcpwm_optional.o \
-	array_extensions.o minilzo.o lbm_dyn_lib.o tokpar.o lbm_channel.o fundamental.o utils_math.o \
-	packet.o buffer.o usb.o serial_usb.o usb_lld.o crc.o mempools.o virtual_motor.o \
-	pal_lld.o serial_lld.o shutdown.o \
-	imu.o imu_thread.o mpu9150.o lsm6ds3.o lsm6dsv32x.o icm20948.o bmi160.o ahrs.o FusionAhrs.o \
-	digital_filter.o canard.o canard_driver.o nrf_driver.o rf.o rfhelp.o spi_bb.o i2c_bb.o \
-	chprintf.o can_lld.o i2c_lld.o drv8301.o drv8323s.o hw.o hw_60_core.o \
-	hw_stormcore_100d_core.o hw_stormcore_60d_core.o \
-	stm32f4xx_tim.o stm32f4xx_adc.o stm32f4xx_dma.o stm32f4xx_rcc.o stm32f4xx_flash.o vesc_RTData.o \
-	$(HFI_CALIBRATION_OBJS)
-$(addprefix $(BUILDDIR)/obj/,$(HFI_SIZE_OBJS)): COPT += -Os -fno-align-functions
+# Keep LispBM at the upstream settings, including function alignment.
+# Use section anchors for the other C objects to share address loads.
+HFI_LISP_OBJS = $(notdir $(LISPBMSRC:.c=.o))
+HFI_FAST_OBJS = mcpwm_foc.o foc_math.o mc_interface.o foc_flux.o hfi_foc.o \
+	irq_handlers.o stm32_dma.o ledpwm.o timer.o enc_abi.o enc_sincos.o
+HFI_SIZE_OBJS = $(filter-out $(HFI_FAST_OBJS) $(HFI_LISP_OBJS) hfi_saturation.o,$(notdir $(CSRC:.c=.o)))
+# The estimator opts individual hot functions back into -O2.
+$(BUILDDIR)/obj/hfi_saturation.o: COPT += -Os -fno-align-functions -fno-reorder-blocks -fno-data-sections
+$(addprefix $(BUILDDIR)/obj/,$(HFI_FAST_OBJS)): COPT += -fno-data-sections
+$(addprefix $(BUILDDIR)/obj/,$(HFI_SIZE_OBJS)): COPT += -Os -fno-align-functions -freorder-blocks-algorithm=stc -fno-data-sections \
+	-fno-if-conversion -fno-move-loop-invariants -fno-tree-dominator-opts -fno-schedule-insns2
+ifneq ($(USE_LDOPT),)
+USE_LDOPT := $(USE_LDOPT),--sort-section=alignment
+else
+USE_LDOPT := --sort-section=alignment
+endif
