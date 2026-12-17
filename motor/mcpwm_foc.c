@@ -76,25 +76,32 @@ FOC_CCMRAM static volatile motor_all_state_t m_motor_2;
 #endif
 FOC_CCMRAM static volatile int m_isr_motor;
 
+// Leave the interrupt path optimized for speed. The motor setup and
+// secondary helpers can share the size optimization of the rest of FOC.
+#if defined(HFI_SAT_FOC) && defined(__GNUC__) && !defined(__clang__)
+#define FOC_AUX __attribute__((optimize("Os")))
+#else
+#define FOC_AUX
+#endif
+
 // Private functions
 static void control_current(motor_all_state_t *motor, float dt);
-// Two-motor HFI builds leave the RAM code section to the HFI interrupt path.
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
-static __attribute__((noinline)) void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize);
-#else
-FOC_ICODERAM static __attribute__((noinline)) void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize);
+// Keep RAM for the HFI interrupt path.
+#ifndef HFI_SAT_FOC
+FOC_ICODERAM
 #endif
+FOC_AUX static __attribute__((noinline)) void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize);
 static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_state_t *motor,
 		float mod_alpha, float mod_beta, float voltage_normalize, bool is_running);
 static __attribute__((noinline)) void control_loop(motor_all_state_t *motor_now,
 		bool is_second_motor, bool is_v7);
-static void stop_pwm_hw(motor_all_state_t *motor);
+FOC_AUX static void stop_pwm_hw(motor_all_state_t *motor);
 
 // Parts of the control loop that are rarely used. They are not inlined, so that the
 // path that is used all the time stays small. That path runs from RAM, these stay in flash.
-static __attribute__((noinline)) void start_pwm_hw(motor_all_state_t *motor);
-static __attribute__((noinline)) void full_brake_hw(motor_all_state_t *motor);
-static __attribute__((noinline)) void control_loop_off(motor_all_state_t *motor_now, float dt,
+FOC_AUX static __attribute__((noinline)) void start_pwm_hw(motor_all_state_t *motor);
+FOC_AUX static __attribute__((noinline)) void full_brake_hw(motor_all_state_t *motor);
+FOC_AUX static __attribute__((noinline)) void control_loop_off(motor_all_state_t *motor_now, float dt,
 		bool is_second_motor);
 static __attribute__((noinline)) float control_mode_other(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now, mc_control_mode control_mode, float dt, float iq_set_tmp);
@@ -105,11 +112,11 @@ static __attribute__((noinline)) float sensor_openloop_assist(motor_all_state_t 
 static __attribute__((noinline)) void read_encoder_phase(motor_all_state_t *motor_now,
 		const mc_configuration *conf_now);
 static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
-static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
+FOC_AUX static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
-static __attribute__((noinline)) void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage,
+FOC_AUX static __attribute__((noinline)) void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage,
 		float hfi_mod, float *mod_alpha, float *mod_beta);
-static void terminal_plot_hfi(int argc, const char **argv);
+FOC_AUX static void terminal_plot_hfi(int argc, const char **argv);
 static void timer_update(motor_all_state_t *motor, float dt);
 static void hfi_update(volatile motor_all_state_t *motor, float dt);
 
@@ -3531,8 +3538,11 @@ static __attribute__((noinline)) void control_was_duty_reset(
 	motor_now->m_was_control_duty = false;
 }
 
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+#ifdef HFI_SAT_FOC
 static __attribute__((noinline)) void control_legacy_hfi_phase(
+#else
+static inline __attribute__((always_inline)) void control_legacy_hfi_phase(
+#endif
 		motor_all_state_t *motor_now, motor_state_t *state_now,
 		const mc_configuration *conf_now, float dt) {
 	if (fabsf(RADPS2RPM_f(motor_now->m_speed_est_fast)) > conf_now->foc_sl_erpm_hfi) {
@@ -3553,7 +3563,6 @@ static __attribute__((noinline)) void control_legacy_hfi_phase(
 			conf_now->foc_sl_erpm_hfi,
 			motor_now);
 }
-#endif
 
 #if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC) && !defined(HW_HAS_PHASE_SHUNTS)
 static __attribute__((noinline)) void shunt_pick_high_current(
@@ -4063,27 +4072,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			case FOC_SENSOR_MODE_HFI_V3:
 			case FOC_SENSOR_MODE_HFI_V4:
 			case FOC_SENSOR_MODE_HFI_V5:
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
 				control_legacy_hfi_phase(motor_now, state_now, conf_now, dt);
-#else
-				if (fabsf(RADPS2RPM_f(motor_now->m_speed_est_fast)) > conf_now->foc_sl_erpm_hfi) {
-					motor_now->m_hfi.observer_zero_time = 0;
-				} else {
-					motor_now->m_hfi.observer_zero_time += dt;
-				}
-
-				if (motor_now->m_hfi.observer_zero_time < conf_now->foc_hfi_obs_ovr_sec) {
-					motor_now->m_hfi.angle = motor_now->m_phase_now_observer;
-					motor_now->m_hfi.double_integrator = -motor_now->m_speed_est_fast;
-				}
-
-				state_now->phase = foc_correct_encoder(
-						motor_now->m_phase_now_observer,
-						motor_now->m_hfi.angle,
-						motor_now->m_speed_est_fast,
-						conf_now->foc_sl_erpm_hfi,
-						motor_now);
-#endif
 				break;
 
 			default:

@@ -430,8 +430,8 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 // built for size, that the running and the coasting control loop share.
 // The flux observer is selected inline before that call.
 #if defined(FOC_FLUX_OBSERVER) && defined(FOC_ICODERAM)
-// Two-motor HFI builds leave the RAM code section to the HFI interrupt path.
-#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+// Keep RAM for the HFI interrupt path.
+#ifndef HFI_SAT_FOC
 FOC_ICODERAM
 #endif
 static __attribute__((unused, noinline, optimize("Os")))

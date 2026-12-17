@@ -352,8 +352,8 @@ float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall
 	return angle;
 }
 
-// Two-motor HFI builds leave the RAM code section to the HFI interrupt path.
-#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
+// Keep RAM for the HFI interrupt path.
+#ifndef HFI_SAT_FOC
 FOC_ICODERAM
 #endif
 void foc_run_fw(motor_all_state_t *motor, float dt) {

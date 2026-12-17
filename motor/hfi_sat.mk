@@ -41,6 +41,7 @@ HFI_SIZE_OBJS = lbm_flat_value.o lbm_image.o symrepr.o heap.o lbm_memory.o math_
 	confgenerator.o conf_general.o string_extensions.o print.o terminal.o mcpwm_optional.o \
 	array_extensions.o minilzo.o lbm_dyn_lib.o tokpar.o lbm_channel.o fundamental.o utils_math.o \
 	packet.o buffer.o usb.o serial_usb.o usb_lld.o crc.o mempools.o virtual_motor.o \
+	pal_lld.o serial_lld.o shutdown.o \
 	imu.o imu_thread.o mpu9150.o lsm6ds3.o lsm6dsv32x.o icm20948.o bmi160.o ahrs.o FusionAhrs.o \
 	digital_filter.o canard.o canard_driver.o nrf_driver.o rf.o rfhelp.o spi_bb.o i2c_bb.o \
 	chprintf.o can_lld.o i2c_lld.o drv8301.o drv8323s.o hw.o hw_60_core.o \

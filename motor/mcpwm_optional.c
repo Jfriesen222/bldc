@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Builds the BLDC and DC drive only for controllers that can select it.
-// mc_interface forces the motor type to FOC on dual-motor controllers at
-// start and on every configuration write. There the drive is replaced by
-// what the rest of the firmware links against, reporting a stopped drive.
-// This returns its flash and RAM to the HFI firmware.
+// On FOC-only hardware the callers still need the stopped-drive entry
+// points. A board that can switch to a single BLDC motor needs both drives.
 #include "mcpwm.h"
 
-#ifndef HW_HAS_DUAL_MOTORS
+#if !defined(HW_HAS_DUAL_PARALLEL) && (!defined(HW_HAS_DUAL_MOTORS) || defined(HW_SET_SINGLE_MOTOR))
 #include "mcpwm.c"
 #else
 
