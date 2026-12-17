@@ -31,6 +31,13 @@ const ac_map_t ac_maps[BALDOR - LRK_AC] = {
 	[G30 - LRK_AC] = {G30_DC, "g30/g30_ac.txt", .009, 1.},
 	[G30_WIDE - LRK_AC] = {G30_WIDE_DC, "g30/g30_wide_ac.txt", .0135, 1.},
 	[G30_FAST - LRK_AC] = {G30_FAST_DC, "g30/g30_fast_ac.txt", .006, 1.},
+	[TM_U8 - LRK_AC] = {TM_U8_DC, "tmotor/tm_u8_ac.txt", .00195, 1.},
+	[TM_U8LITE - LRK_AC] = {TM_U8LITE_DC, "tmotor/tm_u8lite_ac.txt", .00150, 1.},
+	[TM_P80 - LRK_AC] = {TM_P80_DC, "tmotor/tm_p80_ac.txt", .00135, 1.},
+	[TM_MN1018 - LRK_AC] = {TM_MN1018_DC, "tmotor/tm_mn1018_ac.txt", .00195, 1.},
+	[TM_U15II - LRK_AC] = {TM_U15II_DC, "tmotor/tm_u15ii_ac.txt", .00270, 1.},
+	[TM_MN1330 - LRK_AC] = {TM_MN1330_DC, "tmotor/tm_mn1330_ac.txt", .00450, 1.},
+	[TM_U15XXL - LRK_AC] = {TM_U15XXL_DC, "tmotor/tm_u15xxl_ac.txt", .00630, 1.},
 };
 static branch_t spectra[BALDOR - LRK_AC][RELAXATION_POLES];
 

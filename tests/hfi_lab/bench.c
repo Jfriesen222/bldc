@@ -3,6 +3,7 @@
 // injection voltage multiplier, gain and sampling frequency multiplier.
 #include "cases.h"
 #include "gearbox.h"
+#include "tmotor/prop.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,11 +134,13 @@ static double input(plant_t *p, const job_t *j, motion_t motion, double limit) {
 		u = (p->time >= motion.start) - 2 * (t > .072) + (t > .117) + .6 * (t > .146);
 	} else if (motion.profile == PROP) {
 		// Accelerate the rotor and propeller against quadratic drag.
-		if (p->driven) {
-			p->m.inertia += .00038;
+		if (!tmotor_prop(p)) {
+			if (p->driven) {
+				p->m.inertia += .00038;
+			}
+			p->driven = false;
+			p->friction = .00015 + .000021 * fabs(p->x.speed / p->m.pairs);
 		}
-		p->driven = false;
-		p->friction = .00015 + .000021 * fabs(p->x.speed / p->m.pairs);
 		u -= 2 * ramp(t - .068, .012);
 	} else if (motion.profile == SHAFT || motion.profile == LAUNCH) {
 		// A viscous dynamometer. Speed is an outcome of rotor torque,

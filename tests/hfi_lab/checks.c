@@ -758,6 +758,7 @@ void check_physics(void) {
 			"qs205_3t", "qs205_5t", "qs205_4t_dc", "qs205_wide_dc", "bbshd", "bbshd_7t",
 			"foil", "foil_thin", "foil_high", "g310", "g310_8t", "rc", "rc_thin",
 			"g30", "g30_wide", "g30_fast", "g30_dc", "g30_wide_dc", "g30_fast_dc",
+			"tm_u8", "tm_u8lite", "tm_p80", "tm_mn1018", "tm_u15ii", "tm_mn1330", "tm_u15xxl",
 			"sting", "hypercore", "mxus_5t", "fs6384", "pancake5010", "takuma_v1", "ro80_lite", "gl35", "ec4_30"};
 	for (size_t i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++) {
 		gradient(model(mapped[i]));

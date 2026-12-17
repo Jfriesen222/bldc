@@ -47,6 +47,13 @@ static const fe_scale_t fe_scale[LRK_AC - LRK] = {
 	[G30_DC - LRK] = {"g30/g30.bin", .0207, 150, 60e-6, 60},
 	[G30_WIDE_DC - LRK] = {"g30/g30_wide.bin", .021, 150, 90e-6, 60},
 	[G30_FAST_DC - LRK] = {"g30/g30_fast.bin", .0157, 150, 40e-6, 60},
+	[TM_U8_DC - LRK] = {"tmotor/tm_u8.bin", .002751, 150, 13e-6, 48},
+	[TM_U8LITE_DC - LRK] = {"tmotor/tm_u8lite.bin", .002615, 150, 10e-6, 56},
+	[TM_P80_DC - LRK] = {"tmotor/tm_p80.bin", .002625, 150, 9e-6, 120},
+	[TM_MN1018_DC - LRK] = {"tmotor/tm_mn1018.bin", .003645, 150, 13e-6, 180},
+	[TM_U15II_DC - LRK] = {"tmotor/tm_u15ii.bin", .003282, 150, 18e-6, 340},
+	[TM_MN1330_DC - LRK] = {"tmotor/tm_mn1330.bin", .006563, 150, 30e-6, 350},
+	[TM_U15XXL_DC - LRK] = {"tmotor/tm_u15xxl.bin", .009053, 150, 42e-6, 430},
 };
 // Strongly saturated IPMs need a finer mesh in both flux coordinates.
 static int q_points(model_t base) {

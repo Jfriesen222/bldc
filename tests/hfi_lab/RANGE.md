@@ -11,6 +11,9 @@ Run `make -C tests/hfi_lab -j2 margin` to simulate both phase shunts and three l
 | Mid-drive | [Bafang BBSHD](bbshd/README.md) | Gear friction, connected wheel and winding |
 | Marine | [Flipsky 65161](foil/README.md) | Axial length, sleeve and winding assumptions |
 | RC | [2200 Kv inrunner](rc/README.md) | Supply, resistance and geometry |
+| Multirotors | [T-Motor](tmotor/README.md) | Seven 42-pole outrunners from U8 to U15XXL, including propeller starts |
+| High voltage | [Traction maps](traction/README.md) | Nine scenarios based on seven designs, including three related traction IPMs |
+| Field measurements | [Nine electrical scenarios](field/README.md) | VESC terminal data, alternative windings and an ironless control |
 | Traction | [QS138](QS138.md), [hairpin](hairpin/README.md) | Saturation, rotor geometry and high-frequency resistance |
 | Skateboard and other motors | [Field and analytical models](MODEL.md) | Winding connections, magnet strength, hysteresis, saliency and negative controls |
 
