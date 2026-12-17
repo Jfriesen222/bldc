@@ -408,12 +408,14 @@ HFI_COLD_OS static __attribute__((noinline)) bool sample_cold(
 	return true;
 }
 
-HFI_COLD_OS static __attribute__((noinline)) void sample_lock(hfi_foc_t *h, motor_all_state_t *m) {
+HFI_COLD_OS static __attribute__((noinline)) void sample_frame(hfi_foc_t *h, motor_all_state_t *m) {
 	const hfi_sat_t *s = &h->sat;
 	// Finding the pole is a change of coordinates, not a speed step.
 	m->m_pll_phase = m->m_phase_before_speed_est = s->angle;
 	m->m_pll_speed = m->m_speed_est_fast = m->m_speed_est_faster = s->speed;
-	h->locked = true;
+	// A cold pole estimate can precede the zero-load reference.
+	// Keep torque disabled until the reference is complete.
+	h->locked = s->status == HFI_TRACKING;
 	h->scanned |= s->snr > 0.f;
 }
 
@@ -433,8 +435,9 @@ HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float ab
 	motor_state_t *st = &m->m_motor_state;
 	st->i_alpha = s->current.x;
 	st->i_beta = s->current.y;
-	if (UTILS_UNLIKELY(!h->locked && s->status == HFI_TRACKING)) {
-		sample_lock(h, m);
+	if (UTILS_UNLIKELY(!h->locked) && (s->status == HFI_TRACKING ||
+			(s->status == HFI_SETTLING && !h->scanned && s->snr > 0.f))) {
+		sample_frame(h, m);
 	}
 	m->m_phase_now_observer = s->angle;
 	return true;

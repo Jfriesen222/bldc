@@ -518,6 +518,23 @@ static bool restarts(int rate, bool full) {
 	return !missed && !slips && !scans && worst < 40. && peak < 50.;
 }
 
+// A cold scan changes coordinates before the zero-current reference is
+// ready. The speed estimator must not turn that step into a back EMF.
+static void cold_reference(int rate, hfi_response_t mode) {
+	setup(1.2f, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	d.conf.foc_hfi_sat_mode = mode + 1;
+	d.conf.foc_hfi_sat_b = .025f;
+	for (int k = 0; k < rate / 10; k++) {
+		assert(tick(k & 1, 5.f));
+		if (!(k & 1) && m_sat.sat.status == HFI_SETTLING) {
+			assert(!m_sat.locked);
+			assert(fabsf(d.motor.m_speed_est_fast - m_sat.sat.speed) < .1f);
+			return;
+		}
+	}
+	assert(false);
+}
+
 // A falling speed crossing provides a pole. Slots and Curvature still
 // have to measure their own reference before applying the torque request.
 static void reenter(int rate, hfi_response_t mode, int direction) {
@@ -832,6 +849,8 @@ int main(int argc, char **argv) {
 		}
 	}
 	if (!ok || full) return !ok;
+	cold_reference(30000, HFI_SLOTS);
+	cold_reference(30000, HFI_CURVATURE);
 	setup(1.f, 30000, FOC_OBSERVER_MXV);
 	d.conf.foc_hfi_sat_mode = 0;
 	assert(!tick(false, 5.f));
