@@ -96,6 +96,36 @@ static void pickup(mc_foc_control_sample_mode mode, float speed) {
 	assert(fabs(motor.m_motor_state.mod_beta_raw - sin(lead)) < .00001);
 }
 
+// Start on the open-circuit flux circle at arbitrary rotor positions.
+// The old product of denominators underflowed near the minimum PM flux.
+static void small_flux(void) {
+	static const int count = 4096;
+	const float pm = 1.1e-6f;
+	conf.foc_motor_flux_linkage = pm;
+	motor.p_flux_linkage_inv = 1.f / pm;
+	motor.p_ld = 1.e-6f;
+	motor.p_lq = 1.5e-6f;
+	motor.m_motor_state.mod_alpha_raw = 0.f;
+	motor.m_motor_state.mod_beta_raw = 0.f;
+	motor.m_pwm_mode = FOC_PWM_DISABLED;
+	motor.m_speed_est_fast = 0.f;
+	foc_flux_configure(&motor);
+	assert(motor.m_flux.lq > 0.f);
+	double drift = 0.;
+	for (int i = 0; i < count; i++) {
+		float phase = i * (2.f * (float)M_PI / count);
+		motor.m_flux.tracking = false;
+		observer_state state = {0};
+		foc_flux_update(&motor, &state, &phase, 0.f, 0.f, 1.f / motor.p_fs);
+		double x = state.x1 / pm, y = state.x2 / pm;
+		assert(isfinite(phase) && isfinite(motor.m_flux.r_bias));
+		assert(fabs(x * sin(phase) - y * cos(phase)) < .00011);
+		assert(fabs(x * x + y * y - 1.) < .00033);
+		drift += x * x + y * y - 1.;
+	}
+	assert(fabs(drift / count) < .000001);
+}
+
 int main(void) {
 	motor.m_conf = &conf;
 	motor.p_fs = 20000.f;
@@ -133,5 +163,6 @@ int main(void) {
 		pickup(FOC_CONTROL_SAMPLE_MODE_V0_V7, sign * 4000.f);
 		pickup(FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL, sign * 4000.f);
 	}
-	puts("Flux gradient, angle sensitivity and pickup checks passed");
+	small_flux();
+	puts("Flux gradient, angle sensitivity, pickup and low flux checks passed");
 }

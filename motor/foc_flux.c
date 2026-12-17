@@ -101,51 +101,49 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	const mc_configuration *conf = motor->m_conf;
 	const motor_state_t *st = &motor->m_motor_state;
 	foc_flux_state_t *f = &motor->m_flux;
-	float pm = conf->foc_motor_flux_linkage;
-	float inv_pm = motor->p_flux_linkage_inv;
-	float ld = f->ld;
-	float r = conf->foc_temp_comp ? motor->m_res_temp_comp : conf->foc_motor_r;
 	if (UTILS_UNLIKELY(!f->tracking)) {
 		f->angle = *phase;
 		// The PLL can still have the old sign after an HFI reversal.
 		f->speed = motor->m_speed_est_fast;
 		f->z_alpha = f->z_beta = f->r_bias = 0.f;
-		obs->lambda_est = pm;
+		obs->lambda_est = conf->foc_motor_flux_linkage;
 	}
 
 	float spd = f->speed;
 	float omega = fabsf(spd);
 	float angle = f->angle + dt * spd;
 	utils_norm_angle_rad(&angle);
-	float s, c;
-	utils_fast_sincos_better(angle, &s, &c);
+	// Approximate both components on [-pi/2, pi/2]. The norm error
+	// averages below 1 ppm over a turn so it does not bias PM flux.
+	float u = .5f * (float)M_PI - fabsf(angle);
+	float u2 = u * u;
+	float c = u * (1.f + u2 * (-.166041979f + u2 * .007607000f));
+	float s = 1.f + u2 * (-.5f + u2 * (.041574780f - u2 * .001292100f));
+	if (angle < 0.f) {
+		s = -s;
+	}
 	float id = c * i_alpha + s * i_beta;
 	float iq = c * i_beta - s * i_alpha;
-	float iq_spd = iq * spd;
 
-	// Batch 1 simultaneous inversion:
-	//   d_dead = max(1e-12, v_bus * dead * dt)
-	//   s_sat  = sqrt(1 + knee * iq^2)         (skip sqrt when knee == 0)
-	//   s1     = 1 + s_sat                     (t / (1 + t) = 1 / s1)
-	//   d_w    = omega + 10 (when regenerating) or 1
-	// One VDIV produces 1/d_dead, t = 1/s_sat, t/(1+t) = 1/s1, and 1/d_w.
+	// Share one reciprocal between the dead-time soft sign and the
+	// two saturation terms, t = 1/s_sat and t/(1+t) = 1/(1+s_sat).
 	float dead = conf->foc_dt_us * (1e-6f * conf->foc_f_zv);
 	float vbus_dt = st->v_bus * dt;
 	float d_dead = max_f(1e-12f, vbus_dt * dead);
 	float knee = f->knee;
-	float s_sat = knee > 0.f ? sqrtf(1.f + knee * (iq * iq)) : 1.f;
+	float iq2 = iq * iq;
+	float s_sat = knee > 0.f ? sqrtf(1.f + knee * iq2) : 1.f;
 	float s1 = 1.f + s_sat;
 	float s_s1 = s_sat * s1;
-	float d_w = iq_spd < 0.f ? (omega + 10.f) : 1.f;
-	float dd_dw = d_dead * d_w;
-	float inv_p1 = 1.f / (dd_dw * s_s1);
-	float inv_ss1 = inv_p1 * dd_dw;
-	float inv = ld * (inv_p1 * (s_s1 * d_w));
+	float inv_p1 = 1.f / (d_dead * s_s1);
+	float ld = f->ld;
+	float inv = ld * (inv_p1 * s_s1);
+	float inv_ss1 = inv_p1 * d_dead;
 	float t = inv_ss1 * s1;
 	float t_over_1pt = inv_ss1 * s_sat;
 
-	// Integrate the applied voltage, including the timer preload delay.
-	// Using the filtered voltage here introduces a speed-dependent phase error.
+	// Use the applied voltage before filtering. A filtered voltage
+	// introduces a speed-dependent phase error.
 	float ia_inv = i_alpha * inv;
 	float ib_inv = i_beta * inv;
 	float half_ia = -.5f * ia_inv;
@@ -153,25 +151,40 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float a = clip_f(ia_inv, -1.f, 1.f);
 	float b = clip_f(half_ia + sq3_ib, -1.f, 1.f);
 	float d = clip_f(half_ia - sq3_ib, -1.f, 1.f);
-	float volt = (2.f / 3.f) * vbus_dt;
+	float r = conf->foc_temp_comp ? motor->m_res_temp_comp : conf->foc_motor_r;
 	float r_dt = r * dt;
-	float resist = r_dt * (1.f + f->r_bias);
-	float da = volt * (st->mod_alpha_raw - dead * ((1.f / 3.f) * (2.f * a - b - d))) - resist * i_alpha;
-	float db = volt * (st->mod_beta_raw - dead * ((float)ONE_BY_SQRT3 * (b - d))) - resist * i_beta;
+	float ria = r_dt * i_alpha;
+	float rib = r_dt * i_beta;
+	float za = f->z_alpha + ria;
+	float zb = f->z_beta + rib;
+	const float third = 1.f / 3.f;
+	float half_volt = third * vbus_dt;
+	float old = f->r_bias;
+	float ma = st->mod_alpha_raw;
+	float mb = st->mod_beta_raw;
+	float va_n = ma - dead * (third * (2.f * a - b - d));
+	float vb_n = mb - dead * ((float)ONE_BY_SQRT3 * (b - d));
 	float x = obs->x1, y = obs->x2;
+	float da, db;
 	// With one update per PWM period the pulse straddles the sample.
 	// With two updates the previous pulse starts at this sample.
 #ifdef HW_HAS_PHASE_SHUNTS
-	if (conf->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0_V7)
+	if (conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
+		float volt = 2.f * half_volt;
+		float rb = 1.f + old;
+		da = volt * va_n - rb * ria;
+		db = volt * vb_n - rb * rib;
+	} else
 #endif
 	{
-		da *= .5f;
-		db *= .5f;
+		float half_rb = .5f + .5f * old;
+		da = half_volt * va_n - half_rb * ria;
+		db = half_volt * vb_n - half_rb * rib;
 		x += da;
 		y += db;
 		if (conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
-			x += .5f * volt * (f->first_alpha - st->mod_alpha_raw);
-			y += .5f * volt * (f->first_beta - st->mod_beta_raw);
+			x += half_volt * (f->first_alpha - ma);
+			y += half_volt * (f->first_beta - mb);
 		}
 	}
 
@@ -180,70 +193,80 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	//     + ((1-C*Id)*Lq - leak)*Iq^2*t/(1+t).
 	// Share part of the q-axis saturation with the d axis. This also
 	// contributes to q flux and both off-diagonal inductance terms.
-	float t2 = t * t;
-	float lq = f->lq * t;
-	float ldq = -f->cross * lq * iq;
-	float iron = lq * (1.f - f->cross * id) - f->leak * t;
+	float lq0 = f->lq;
+	float leak = f->leak;
 	float coupling = f->coupling;
+	float cross_lq = f->cross * lq0;
+	float iron = (lq0 - leak - cross_lq * id) * t;
 	ld -= coupling * (1.f - t);
-	float slope_q = knee * t2 * t;
-	float shared = .5f * coupling * (id * id) * slope_q;
-	float psi_d = obs->lambda_est + ld * id + (-f->cross * f->lq) * (iq * iq) * t_over_1pt;
-	float psi_q = (f->leak + iron - shared) * iq;
-	ldq -= coupling * id * slope_q * iq;
+	float t2 = t * t;
+	float cs = (coupling * id) * (knee * t2 * t);
+	float id_cs = id * cs;
+	float half_id_cs = .5f * id_cs;
+	float ldq = -(cross_lq * t + cs) * iq;
+	float psi_d = obs->lambda_est + ld * id - cross_lq * (iq2 * t_over_1pt);
+	float psi_q = (leak + iron - half_id_cs) * iq;
 	f->psi_d = psi_d;
 	f->psi_q = psi_q;
+
+	float psi_a = c * psi_d - s * psi_q;
+	float psi_b = s * psi_d + c * psi_q;
 	if (UTILS_UNLIKELY(!f->tracking)) {
-		x = c * psi_d - s * psi_q;
-		y = c * psi_q + s * psi_d;
+		x = psi_a;
+		y = psi_b;
 		if (motor->m_pwm_mode == FOC_PWM_DISABLED) {
 			// The bridge stays off until the first timer preload takes
 			// effect. Advance open-circuit flux over that interval.
-			float turn = .5f * dt * spd;
+			float turn = (.5f * dt) * spd;
 #ifdef HW_HAS_PHASE_SHUNTS
 			if (conf->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
 				turn *= 2.f;
 			}
 #endif
-			float em = pm * turn;
+			float em = conf->foc_motor_flux_linkage * turn;
 			da = -em * (s + .5f * turn * c);
 			db = em * (c - .5f * turn * s);
 		}
 		f->tracking = true;
 	}
+	float ea = x - psi_a;
+	float eb = y - psi_b;
+	x += da;
+	y += db;
 
-	// g = d(psi_alpha,beta)/d(angle) at fixed measured current, in dq.
-	// Project the flux error onto g. This retains information on the d
-	// axis when the usual q-axis error loses sensitivity under load.
-	float ed = c * x + s * y - psi_d;
-	float eq = c * y - s * x - psi_q;
+	// g is the angle derivative at fixed stationary current. Rotate it
+	// once into the stationary frame shared by the two residuals.
 	float gd = -psi_q + ld * iq - ldq * id;
-	float lqq = f->leak + iron * t2 - shared * (3.f * t2 - 2.f);
+	float lqq = (leak + id_cs) + (iron - (id_cs + half_id_cs)) * t2;
 	float gq = psi_d + ldq * iq - lqq * id;
+	float inv_pm = motor->p_flux_linkage_inv;
 	float r_iq = r * iq;
 	float copper = fabsf(r_iq) * inv_pm;
-	if (iq_spd < 0.f) {
+	float iq_spd = iq * spd;
+	if (UTILS_UNLIKELY(iq_spd < 0.f)) {
 		// In regeneration the q-axis voltage can vanish before the
 		// rotor stops. Suppress the ambiguity between a d-axis flux
 		// error and an angle error where copper drop dominates.
-		float inv_w = inv_p1 * (s_s1 * d_dead);
-		float use_d = clip_f(2.f - copper * inv_w, 0.f, 1.f);
-		gd *= use_d;
+		float w10 = omega + 10.f;
+		if (copper > w10) {
+			gd = copper < 2.f * w10 ? gd * (2.f - copper / w10) : 0.f;
+		}
 	}
+	float gd_n = gd * inv_pm;
+	float gq_n = gq * inv_pm;
+	float ga = c * gd_n - s * gq_n;
+	float gb = s * gd_n + c * gq_n;
 
-	// Prepare resistance sensitivity and radial/adaptation denominators
-	// before Batch 2, one division for all four.
-	float za = f->z_alpha + r_dt * i_alpha;
-	float zb = f->z_beta + r_dt * i_beta;
-	float zd = c * za + s * zb;
-	float zq = c * zb - s * za;
-	float slope = gq * zd - gd * zq;
-	float pm_scale = .25f * pm;
-	float inv_pm2 = inv_pm * inv_pm;
-	float dn = (gd * gd + gq * gq + (.09f * pm * pm)) * inv_pm2;
-	float d_rad = slope * slope + (pm_scale * pm) * (pm_scale * pm) + (pm_scale * gq) * (pm_scale * gq);
+	// Normalize by magnet flux before combining the four reciprocals.
+	// With dimensional fluxes their product can underflow on small motors.
+	// The radial sensitivity is measured in units of a quarter of PM flux.
+	float gq_n2 = gq_n * gq_n;
+	float dn = gd_n * gd_n + gq_n2 + .09f;
+	float sensitivity = (gb * za - ga * zb) * (4.f * inv_pm);
+	float d_rad = sensitivity * sensitivity + (1.f + gq_n2);
 	bool do_lambda = conf->foc_sat_comp_mode >= SAT_COMP_LAMBDA;
-	float load = f->lq * iq * inv_pm;
+	float pm = conf->foc_motor_flux_linkage;
+	float load = lq0 * iq * inv_pm;
 	float d_load = do_lambda ? (1.f + load * load) : 1.f;
 	float drop = r_iq * r_iq;
 	float em_w = .38f * pm * omega;
@@ -254,12 +277,11 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float inv_all = 1.f / (p_nr * p_lr);
 	float inv_nr = inv_all * p_lr;
 	float inv_lr = inv_all * p_nr;
-	float norm = (inv_nr * d_rad) * inv_pm2;
+	float norm = inv_nr * d_rad;
 	float inv_rad = inv_nr * dn;
-	float inv_load = inv_lr * d_rbias;
 	float inv_rbias = inv_lr * d_load;
 
-	float error = clip_f((gd * ed + gq * eq) * norm, -.5f, .5f);
+	float error = clip_f((ga * ea + gb * eb) * (norm * inv_pm), -.5f, .5f);
 	float gain = min_f(.55f, dt * (f->gain + .6f * omega));
 	float ge = gain * error;
 	float fs = motor->p_fs;
@@ -270,40 +292,39 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	// Track sensitivity to a relative resistance error. Project out the
 	// angular component before correcting either resistance or PM flux.
 	float decay = min_f(1.f, dt * (24.f + .56f * max_f(omega, .7f * copper)));
-	float parallel = (gd * zd + gq * zq) * norm;
-	float d2 = 2.f * decay;
-	f->z_alpha = za - d2 * (za - parallel * (c * gd - s * gq));
-	f->z_beta = zb - d2 * (zb - parallel * (s * gd + c * gq));
+	float parallel = (ga * za + gb * zb) * norm;
+	// Limit the step to avoid alternating signs above 0.5 per sample.
+	float d2 = min_f(1.f, 2.f * decay);
+	f->z_alpha = za - d2 * (za - parallel * ga);
+	f->z_beta = zb - d2 * (zb - parallel * gb);
 
 	float rate = .8f * dt * min_f(omega, 300.f);
-	float radial = (gq * ed - gd * eq) * inv_rad;
+	float radial = (gb * ea - ga * eb) * inv_rad;
 	if (do_lambda) {
+		float inv_load = inv_lr * d_rbias;
+		float pm_lim = .16f * pm;
 		// At high Iq most of the residual can be uncertainty in iron saturation.
 		obs->lambda_est = clip_f(
-				obs->lambda_est + (.5f * rate * (pm_scale * pm_scale)) * gq * radial * inv_load,
-				.84f * pm, 1.16f * pm);
+				obs->lambda_est + (.5f * rate) * gq_n * radial * inv_load,
+				pm - pm_lim, pm + pm_lim);
 	}
-	float delta = clip_f(slope * radial, -.4f, .4f);
-	// At constant speed the radial sensitivity is proportional to
-	// Iq / omega. Reduce adaptation while its history has the old sign.
-	if (iq_spd * slope <= 0.f) {
+	float delta = clip_f(4.f * sensitivity * radial * inv_pm, -.4f, .4f);
+	// At steady speed sensitivity follows Iq / omega. Slow adaptation
+	// during a reversal while its history still has the previous sign.
+	if (iq_spd * sensitivity <= 0.f) {
 		delta *= .1f;
 	}
-	float old = f->r_bias;
 	float next_r = clip_f(old + rate * delta * drop * inv_rbias, -.38f, .68f);
 	f->r_bias = next_r;
 	float dr = next_r - old;
-	x -= dr * za;
-	y -= dr * zb;
 
 	// Remove only the unexplained part of the flux drift.
-	ed -= gd * error;
-	eq -= gq * error;
-	obs->x1 = x + da - decay * (c * ed - s * eq);
-	obs->x2 = y + db - decay * (s * ed + c * eq);
+	float e_pm = error * pm;
+	obs->x1 = x - dr * za - decay * (ea - e_pm * ga);
+	obs->x2 = y - dr * zb - decay * (eb - e_pm * gb);
 	// This estimate already refers to the sample instant. Cancel the
 	// normal half-sample lag adjustment, preserving a user offset trim.
-	*phase = f->angle + .5f * dt * motor->m_pll_speed;
+	*phase = f->angle + dt * (.5f * motor->m_pll_speed);
 }
 
 // The ADC samples at a zero vector and the new compares latch at the
