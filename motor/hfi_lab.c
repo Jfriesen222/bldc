@@ -94,10 +94,6 @@ static __attribute__((noinline)) float min_f(float a, float b) {
 	return a < b ? a : b;
 }
 
-static __attribute__((noinline)) float max_f(float a, float b) {
-	return a > b ? a : b;
-}
-
 // The flux measurement drives its own field and leaves the sensor selection alone.
 static bool supported(const volatile mc_configuration *c) {
 	return hfi_foc_supported(c) && (operation == LAB_FLUX ||
@@ -287,8 +283,8 @@ static void pulse_gain(drive_t *d, motor_state_t *st) {
 	const mc_configuration *c = d->motor->m_conf;
 	const hfi_settings_t *cfg = d->cfg;
 	float q = st->phase_cos * st->i_beta - st->phase_sin * st->i_alpha;
-	float norm = q / cfg->current;
-	float k = .22f * max_f(cfg->ld, cfg->lq / (1.f + 4.f * norm * norm)) / cfg->dt;
+	float lq = hfi_sat_pulse_lq(cfg, q, st->iq_target, d->command.mode == HFI_PROBE_FAST);
+	float k = .22f * lq / cfg->dt;
 	float feed = 0.f;
 	if (d->command.mode == HFI_WIND) {
 		feed = d->est->sat.speed * (cfg->flux + st->id_target * cfg->ld);

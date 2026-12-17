@@ -1892,7 +1892,14 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 		}
 		float q2 = q * q;
 		float tilt = q * (s->cal.a + b * q2 / (1.f + k * q2));
-		tilt = clip_f(tilt, -.83f, .83f);
+		float limit = .83f;
+		if (hfi_sat_large_tilt(s)) {
+			// Some IPMs rotate beyond 60 degrees under load. Let the
+			// measured response pass the original cap gradually.
+			float x = fabsf(t->operating.y) * s->lq_i_over_flux;
+			limit = clip_f(1.5f * x / (2.1f + x), limit, 1.27f);
+		}
+		tilt = clip_f(tilt, -limit, limit);
 		hfi_vec_t r1 = small_rot(-tilt);
 		hfi_vec_t err = mul(t->rho, mul(r1, r1));
 		e = .5f * err.y / max_f(length(err), .05f);

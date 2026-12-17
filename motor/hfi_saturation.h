@@ -6,6 +6,7 @@
 #ifndef HFI_SATURATION_H_
 #define HFI_SATURATION_H_
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -350,12 +351,52 @@ static inline __attribute__((always_inline)) void hfi_sat_set_unit(hfi_sat_t *s,
 	s->angle_unit_valid = true;
 }
 
+// The balanced q probes can cross the saturation knee in a single
+// command. Anticipate the smaller differential L along the step using
+// the saliency current scale flux / (Lq - Ld).
+static inline float hfi_sat_pulse_lq(const hfi_settings_t *c, float q, float target, bool probe) {
+	float norm = q / c->current;
+	float x = 4.f * norm * norm;
+	float floor = c->ld;
+	if (probe && (c->lq - c->ld) * c->current > 2.f * c->flux) {
+		float inv = (c->lq - c->ld) / c->flux;
+		float sat = (q * q + .5f * target * target) * inv * inv;
+		x = sat > x ? sat : x;
+		floor *= .4f;
+	}
+	float l = c->lq / (1.f + x);
+	return l > floor ? l : floor;
+}
+
+// Positive, rising measured tilt near the reference current, and
+// enough q flux for substantial saturation within the probe range.
+static inline bool hfi_sat_large_tilt(const hfi_sat_t *s) {
+	return s->cal.b > 0.f && s->cal.a + s->cal.b * (1.f / 3.f) > .35f && s->lq_i_over_flux > 2.f;
+}
+
 // The rotating carrier uses several currents to suppress ripple. With a
 // slow PWM rate and Lq much larger than Ld, a PI tuned to their mean can
 // be unstable through that delay. Limit its proportional term on this path.
 static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
 	if (s->cal.mode == HFI_ROTATING && !HFI_PROBING(s) && s->status == HFI_TRACKING) {
 		float limit = .38f * c->ld * (s->inv_dt > 0.f ? s->inv_dt : (1.f / c->dt));
+		if (hfi_sat_large_tilt(s)) {
+			// Use the larger of measured and commanded q. A step can
+			// outrun the seven-sample carrier update in either direction.
+			float target = fabsf(s->target) * s->inv_current;
+			float q = fabsf(s->carrier.operating.y);
+			float load = target > q ? target : q;
+			float x = load * s->lq_i_over_flux;
+			// Keep the normal bandwidth until both q flux and the
+			// projected tilt are large enough to need the extra damping.
+			if (x > 2.5f && load * (s->cal.a + s->cal.b * (1.f / 3.f)) > .83f) {
+				float gain = .46f / (1.f + x);
+				float bound = (gain > .065f ? gain : .065f) * (c->ld * s->inv_dt);
+				if (bound < limit) {
+					limit = bound;
+				}
+			}
+		}
 		if (kp > limit) {
 			return limit;
 		}

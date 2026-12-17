@@ -297,8 +297,8 @@ pwm_t current_tick(controller_t *d, bool v7, const float abc[3], float bus, floa
 	s->iq_target = iq;
 	if (d->q_gain > 0 && d->resolved) {
 		float q = s->phase_cos * s->i_beta - s->phase_sin * s->i_alpha;
-		float norm = q / d->cfg.current;
-		float kq = d->q_gain * upper(m->p_ld, m->p_lq / (1.f + 4 * norm * norm)) / d->cfg.dt;
+		float lq = hfi_sat_pulse_lq(&d->cfg, q, iq, !d->align && !d->wind);
+		float kq = d->q_gain * lq / d->cfg.dt;
 		float gain = d->wind ? d->sat.speed * (c->foc_motor_flux_linkage + d->align_current * m->p_ld) : 0;
 		if (d->wind) {
 			kq *= 1.2f;
