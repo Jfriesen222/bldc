@@ -64,10 +64,7 @@ bool hfi_foc_supported(const volatile mc_configuration *c);
 // (amps per ADC count) and fits the present current limits.
 bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count);
 // Refuse the sensor mode when it is written, not when the motor fails to start.
-static inline bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count) {
-	return c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
-			(hfi_foc_supported(c) && hfi_foc_has_profile(c, amps_per_count));
-}
+bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count);
 
 void hfi_foc_reset(hfi_foc_t *h);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);

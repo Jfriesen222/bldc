@@ -38,6 +38,11 @@ HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float a
 			c->foc_hfi_sat_current <= hfi_foc_current_limit(c);
 }
 
+HFI_COLD_OS bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count) {
+	return c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
+			(hfi_foc_supported(c) && hfi_foc_has_profile(c, amps_per_count));
+}
+
 HFI_COLD_OS static void release(hfi_foc_t *h) {
 	h->injecting = h->observer = h->locked = false;
 	h->coast_time = 0.f;

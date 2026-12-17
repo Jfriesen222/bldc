@@ -29,8 +29,8 @@ low:
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low all
 	tmp=$(BUILD)/lab_low.$$$$; cp $(BUILD)/low/lab $$tmp && mv -f $$tmp $(BUILD)/lab_low
 
-check: both settings adapter normal geared flux-check
-	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal
+check: both settings adapter normal geared flux-check sensorless
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal sensorless
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low adapter
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
