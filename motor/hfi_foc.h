@@ -58,19 +58,20 @@ typedef struct {
 		uint16_t follow[3]; // Second compare of a split pulse
 		hfi_vec_t lag;  // Filtered terminal voltages while coasting
 	};
-	float vq, vq_last, iq_last, emf_speed, emf_lag;
+	float vq_half, emf_carry, emf_speed, emf_diff;
 	float coast_time;
 	// At each trigger the observed half is the one written at the
 	// previous trigger of the SAME kind, due to timer preload.
 	float duty[2][3];
 	float inv_top, ceiling, ceiling_s3, crossover;
 	float voltage_normalize, reserve_base, r_inv_pm, mod_mag;
-	float emf_k, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
-	float lq_fs, emf_last_iq, emf_inv_den;
+	float emf_decay, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
+	float lq_fs, r_lq_fs, emf_last_iq, emf_gain, emf_scale;
 	bool injecting, observer, locked, scanned, transfer;
-	bool emf_valid, split_pending;
 	uint8_t prime;
+	bool emf_valid, split_pending;
 	uint8_t stagger;
+	bool flux_obs, temp_comp, holdoff;
 } hfi_foc_t;
 
 // The lowest of the configured phase current limits, or zero.

@@ -111,15 +111,16 @@ static inline bool hfi_sat_long_deadtime(const hfi_settings_t *c) {
 	return hfi_sat_low_side(c) && hfi_sat_wide_deadtime(c);
 }
 
+// Keep the three live states together for hfi_sat_active().
 typedef enum {
 	HFI_ACQUIRING,
 	HFI_TRACKING,
+	HFI_SETTLING,
 	HFI_INCONCLUSIVE,
 	HFI_NO_ROOM,
 	HFI_BAD_SAMPLE,
 	HFI_NO_RESPONSE,
 	HFI_BAD_CONFIG,
-	HFI_SETTLING,
 	HFI_OUT_OF_RANGE,
 	HFI_OVER_CURRENT
 } hfi_status_t;
@@ -199,6 +200,13 @@ enum {
 	HFI_PULSE_SPLIT  // Divide each voltage step between two physical halves
 };
 
+// Prepared after the sweep, once the tracking interval and saliency are known.
+typedef struct {
+	float dt, wn, weight, limit, ceiling, threshold, rate;
+	bool adaptive;
+	uint8_t gap;
+} hfi_pll_t;
+
 typedef struct {
 	// Keep small fields at offsets 0..23 for 16-bit Thumb-2 addressing.
 	uint8_t ready; // One-based index of the sample to finish at V7.
@@ -227,6 +235,7 @@ typedef struct {
 		struct {
 			float gain2;
 			hfi_vec_t edge, lag0, div[2], mix;
+			float slot_load, slot_drive, slot_factor;
 		};
 		struct {
 			hfi_vec_t direction, echo_v[3], echo_cur[4];
@@ -291,14 +300,17 @@ typedef struct {
 	};
 	union {
 		hfi_sweep_t scan;
-		hfi_carrier_t carrier;
+		struct {
+			hfi_carrier_t carrier;
+			hfi_pll_t pll;
+		};
 	};
 } hfi_sat_t;
 
 // A terminal status latches until reset. The application must leave HFI
 // immediately and discard queued duties when this returns false.
 static inline __attribute__((always_inline)) bool hfi_sat_active(const hfi_sat_t *s) {
-	return s->status == HFI_ACQUIRING || s->status == HFI_SETTLING || s->status == HFI_TRACKING;
+	return (unsigned)s->status <= HFI_SETTLING;
 }
 
 bool hfi_sat_valid(const hfi_settings_t *cfg, hfi_cal_t cal);
@@ -436,6 +448,19 @@ bool hfi_sat_window3(const hfi_sat_t *s, uint32_t duty[3], uint32_t top_up, uint
 bool hfi_sat_window(
 		const hfi_sat_t *s, bool up, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t top, uint32_t margin);
 
+// FOC consumes V0 immediately. Calibration can separate the read and filter.
+typedef enum {
+	HFI_V0_READ_AND_FILTER,
+	HFI_V0_READ,
+	HFI_V0_FILTER
+} hfi_v0_action_t;
+
+// Return false on a terminal status, including a fault during this step.
+bool hfi_sat_process_v0(hfi_sat_t *s, const hfi_settings_t *c,
+		const float abc[3], const float duty[3], float bus, hfi_v0_action_t action);
+bool hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c,
+		const float abc[3], const float duty[3], float bus);
+
 // Called on both ADC triggers. Duty is the *applied* phase duty of the half
 // period that just finished, after CCR preload. In V0-only control the V7
 // interrupt supplies the applied duties. Pass NULL for low-side V7 currents.
@@ -451,5 +476,11 @@ void hfi_sat_adc(
 // upcoming up-counting half, the second to the following down-counting half.
 void hfi_sat_sample(hfi_sat_t *s, const hfi_settings_t *c);
 void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down);
+
+// FOC form. Add each normalized pulse to the fundamental modulation.
+// Headroom and pending amplitude stay in volts. On failure the
+// status is terminal and both outputs are zero.
+bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c,
+		hfi_vec_t *up, hfi_vec_t *down, float room, float norm, float bx, float by);
 
 #endif

@@ -7,8 +7,17 @@
 #include "ema.h"
 #include "hfi_math.h"
 
+// EMF filters express speed in units of the maximum innovation (rad/s).
+#define EMF_INNOVATION_LIMIT 330.f
+
 static inline bool flux_active(const motor_all_state_t *m) {
 	return m->m_conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX;
+}
+
+static inline uint32_t float_bits(float x) {
+	uint32_t u;
+	__builtin_memcpy(&u, &x, sizeof(u));
+	return u;
 }
 
 // Out-of-line scalar helpers for cold setup and handover paths.
@@ -97,7 +106,12 @@ HFI_COLD_OS void hfi_foc_reset(hfi_foc_t *h) {
 HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *m) {
 	const mc_configuration *c = m->m_conf;
 	h->crossover = clip_c(RPM2RADPS_f(c->foc_sl_erpm_hfi), 30.f, 340.f);
-	bool fitted = flux_active(m) && c->foc_flux_lq > 0.f;
+	h->flux_obs = flux_active(m);
+	if (!h->flux_obs) {
+		h->emf_valid = false;
+	}
+	h->temp_comp = c->foc_temp_comp;
+	bool fitted = h->flux_obs && c->foc_flux_lq > 0.f;
 	if (fitted) {
 		// Hand over while the bridge still has voltage for the probe.
 		// For a rotating probe, allow for the q-axis flux at the
@@ -109,9 +123,11 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 		}
 		h->crossover = min_f(h->crossover, max_f(30.f, cap));
 	}
-	h->r_inv_pm = (flux_active(m) ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
+	h->r_inv_pm = (h->flux_obs ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
 	h->emf_dead_scale = foc_deadtime_fundamental(foc_deadtime_fraction(c));
 }
+
+static void configure_acceleration(hfi_foc_t *h, const motor_all_state_t *m);
 
 // Compare with the running carrier. The configuration may have been
 // overwritten in place, so comparing two configuration pointers is unsafe.
@@ -132,6 +148,14 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 			cfg->current == c->foc_hfi_sat_current && cfg->gain == c->foc_hfi_sat_gain &&
 			cfg->run_scale == c->foc_hfi_sat_scale && cal->mode + 1 == c->foc_hfi_sat_mode &&
 			cal->invert == c->foc_hfi_sat_invert && cal->a == c->foc_hfi_sat_a && cal->b == c->foc_hfi_sat_b) {
+		// Nearly round axes can still have different raw inductances.
+		// A carried Lq * iq term belongs to the old winding model.
+		if (h->injecting && !h->prime) {
+			if (h->lq_inv_pm != m->p_lq * m->p_flux_linkage_inv) {
+				h->emf_valid = false;
+			}
+			configure_acceleration(h, m);
+		}
 		return true;
 	}
 	h->scanned = false;
@@ -146,16 +170,27 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 	const bool pair_pi = hfi_foc_pair_pi(m);
 	const float pi_dt = pair_pi ? 2.f * h->cfg.dt : h->cfg.dt;
 	float emf_k = min_c(.38f, 1800.f * pi_dt);
-	h->emf_k = emf_k;
+	h->emf_decay = 1.f - emf_k;
 	h->emf_k2 = min_c(.48f, 2700.f * pi_dt);
 	float gain = h->sat.cal.mode == HFI_AXIS_SIX ? 1.30f :
 			h->sat.cal.mode == HFI_CURVATURE ? .86f : 1.15f;
-	h->emf_gain_k = gain * emf_k;
+	h->emf_gain_k = (EMF_INNOVATION_LIMIT * gain) * emf_k;
+	h->emf_scale = m->p_flux_linkage_inv * (1.f / EMF_INNOVATION_LIMIT);
 	h->inv_cur4 = 4.f / h->cfg.current;
 	h->lq_inv_pm = m->p_lq * m->p_flux_linkage_inv;
 	h->lq_fs = m->p_lq * (hfi_foc_is_subrate(m) || pair_pi ? (.5f * m->p_fs) : m->p_fs);
+	h->r_lq_fs = m->m_conf->foc_motor_r + h->lq_fs;
 	h->emf_last_iq = 0.f;
-	h->emf_inv_den = 1.f;
+	h->emf_gain = h->emf_gain_k;
+}
+
+// Each q voltage contributes half of the preceding period. Carry
+// the sum and the old Lq * iq / dt term to the next current sample.
+HFI_COLD_OS static __attribute__((noinline)) void seed_emf(hfi_foc_t *h, const motor_state_t *st) {
+	float v = st->mod_q * (st->v_bus * (1.f / 3.f));
+	h->vq_half = v;
+	h->emf_carry = (v + v) + h->lq_fs * st->iq;
+	h->emf_diff = 0.f;
 }
 
 // Start with a zero-voltage pair on the stationary motor. On a falling
@@ -217,11 +252,11 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 	if (moving) {
 		configure_acceleration(h, m);
 	}
-	bool emf_valid = moving && flux_active(m);
+	h->holdoff = true;
+	bool emf_valid = moving && h->flux_obs;
 	h->emf_valid = emf_valid;
 	if (emf_valid) {
-		h->vq_last = h->vq = st->mod_q * (st->v_bus * (2.f / 3.f));
-		h->iq_last = st->iq;
+		seed_emf(h, st);
 	}
 	h->transfer = false;
 	h->split_pending = false;
@@ -402,7 +437,7 @@ HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadt
 		// about one speed-filter time constant during braking. Lead
 		// the two EMF filters less than the seed to avoid adding the
 		// same acceleration again on the first few carrier periods.
-		h->emf_speed = h->emf_lag = m->m_flux.speed + 2.f * change;
+		h->emf_speed = (m->m_flux.speed + 2.f * change) * (1.f / EMF_INNOVATION_LIMIT);
 		m->m_speed_est_fast = clamp_abs_c(m->m_speed_est_fast + 2.f * change, 800.f);
 		m->m_phase_now_observer += HFI_SAT_SPEED_TAU * change;
 		utils_norm_angle_rad_call(&m->m_phase_now_observer);
@@ -484,9 +519,7 @@ HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float ab
 		return sample_cold(h, m, deadtime);
 	}
 	hfi_sat_t *s = &h->sat;
-	hfi_sat_adc_v0(s, &h->cfg, abc, h->duty[0], bus);
-	hfi_sat_sample(s, &h->cfg);
-	if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
+	if (UTILS_UNLIKELY(!hfi_sat_process_v0(s, &h->cfg, abc, h->duty[0], bus, HFI_V0_READ_AND_FILTER))) {
 		return false;
 	}
 	motor_state_t *st = &m->m_motor_state;
@@ -529,18 +562,27 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float 
 	}
 }
 
-static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
-	float inv = h->inv_top;
-	float *dst = h->duty[v7];
 #ifdef HFI_FOC_SPLIT
-	if (h->split_pending) {
-		// Dead-time correction works on the mean applied voltage.
-		for (int i = 0; i < 3; i++) {
-			dst[i] = (duty[i] + h->follow[i]) * (.5f * inv);
-		}
+HFI_COLD_OS static __attribute__((noinline)) void remember_split(
+		hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
+	float inv = .5f * h->inv_top;
+	float *dst = h->duty[v7];
+	// Dead-time correction works on the mean applied voltage.
+	for (int i = 0; i < 3; i++) {
+		dst[i] = (duty[i] + h->follow[i]) * inv;
+	}
+}
+#endif
+
+static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
+#ifdef HFI_FOC_SPLIT
+	if (UTILS_UNLIKELY(h->split_pending)) {
+		remember_split(h, v7, duty);
 		return;
 	}
 #endif
+	float inv = h->inv_top;
+	float *dst = h->duty[v7];
 	dst[0] = duty[0] * inv;
 	dst[1] = duty[1] * inv;
 	dst[2] = duty[2] * inv;
@@ -548,7 +590,7 @@ static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
 
 // One copy of foc_svm and the settling window for both halves of the PWM period.
 HFI_ICODE static __attribute__((noinline)) bool svm_and_window(
-		const hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t mod, bool up, uint32_t duty[3]) {
+		const hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3], hfi_vec_t mod, bool up) {
 	foc_svm(mod.x, mod.y, m, duty, duty + 1, duty + 2);
 	uint32_t top = m->p_svm_top;
 	uint32_t margin = hfi_sat_margin(&h->sat, &h->cfg, top);
@@ -560,7 +602,7 @@ HFI_ICODE static __attribute__((noinline)) bool svm_and_window(
 // flux at their ends as [-.45, 1, -.45, 0]. The negative side lobes
 // cancel most low-frequency ripple. If voltage runs out, reduce the side
 // lobes while preserving both the measured peak and zero net volt-seconds.
-HFI_COLD_OS static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, bool down, uint32_t duty[3]) {
+HFI_COLD_OS static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3], bool down) {
 	const motor_state_t *st = &m->m_motor_state;
 	const hfi_pulse_t *p = &h->sat.pending;
 	float room = (h->ceiling_s3 - h->mod_mag) * (st->v_bus * (2.f / 3.f));
@@ -575,8 +617,8 @@ HFI_COLD_OS static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, bool dow
 	hfi_vec_t a = {ma + x * first, mb + y * first};
 	hfi_vec_t b = {ma + x * second, mb + y * second};
 	uint32_t next[3];
-	if (UTILS_UNLIKELY(!svm_and_window(h, m, a, down, duty) ||
-			!svm_and_window(h, m, b, !down, next))) {
+	if (UTILS_UNLIKELY(!svm_and_window(h, m, duty, a, down) ||
+			!svm_and_window(h, m, next, b, !down))) {
 		return false;
 	}
 	h->follow[0] = (uint16_t)next[0];
@@ -586,8 +628,16 @@ HFI_COLD_OS static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, bool dow
 	return true;
 }
 
-static inline bool split_active(const hfi_foc_t *h) {
-	return h->locked && h->sat.carrier.shape == HFI_PULSE_SPLIT && h->sat.pending.volts != 0.f;
+// The scan shares carrier storage. Only a locked tracker can split a pulse.
+static inline bool split_ready(const hfi_foc_t *h) {
+	return h->locked && h->sat.pending.volts != 0.f;
+}
+
+HFI_COLD_OS static bool voltage_split_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
+	if (split_ready(h)) {
+		return split_pulse(h, m, duty, true);
+	}
+	return svm_and_window(h, m, duty, h->next, false);
 }
 #endif
 
@@ -596,41 +646,49 @@ static inline bool split_active(const hfi_foc_t *h) {
 HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
 	hfi_sat_t *s = &h->sat;
 	const motor_state_t *st = &m->m_motor_state;
-	float x = st->mod_alpha_raw, y = st->mod_beta_raw;
+	float bx = st->mod_alpha_raw, by = st->mod_beta_raw;
 #ifdef HW_HAS_DUAL_MOTORS
 	const bool hold = s->hold_pi;
 #else
 	const bool hold = false;
 #endif
-	float mag = UTILS_LIKELY(!hold) ? (h->mod_mag = sqrtf(x * x + y * y)) : h->mod_mag;
-	hfi_vec_t up, down;
+	float mag;
+	if (UTILS_LIKELY(!hold)) {
+		mag = sqrtf(bx * bx + by * by);
+		if (UTILS_LIKELY(!h->prime)) {
+			hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
+		}
+		h->mod_mag = mag;
+	} else {
+		mag = h->mod_mag;
+	}
+	hfi_vec_t mod;
 	if (UTILS_LIKELY(!h->prime)) {
+		// A held PI step reuses the modulation magnitude. Headroom
+		// still depends on the current bus voltage.
 		float room = (h->ceiling_s3 - mag) * (st->v_bus * (2.f / 3.f));
 		// With duty clamped (including zero-duty braking), iq_target is
 		// a limit. Waiting for that current would suppress angle feedback.
 		bool duty_limited = m->m_was_control_duty && !m->duty_was_pi;
 		s->target = duty_limited ? st->iq_filter : st->iq_target;
-		if (UTILS_LIKELY(!hold)) hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
-		hfi_sat_pulse(s, &h->cfg, room, &up, &down);
-		if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
+		if (UTILS_UNLIKELY(!hfi_sat_pulse_mod(s, &h->cfg, &mod, &h->next,
+				room, h->voltage_normalize, bx, by))) {
 			return false;
 		}
 	} else {
-		up = down = (hfi_vec_t){0};
+		mod = (hfi_vec_t){bx, by};
+		h->next = mod;
 	}
+	bool ok;
 #ifdef HFI_FOC_SPLIT
-	if (split_active(h)) {
-		if (UTILS_UNLIKELY(!split_pulse(h, m, false, duty))) {
-			return false;
-		}
-		remember(h, false, duty);
-		return true;
-	}
+	if (UTILS_UNLIKELY(s->carrier.shape == HFI_PULSE_SPLIT && split_ready(h))) {
+		ok = split_pulse(h, m, duty, false);
+	} else
 #endif
-	float norm = h->voltage_normalize;
-	hfi_vec_t mod = {x + up.x * norm, y + up.y * norm};
-	h->next = (hfi_vec_t){x + down.x * norm, y + down.y * norm};
-	if (UTILS_UNLIKELY(!svm_and_window(h, m, mod, true, duty))) {
+	{
+		ok = svm_and_window(h, m, duty, mod, true);
+	}
+	if (UTILS_UNLIKELY(!ok)) {
 		return false;
 	}
 	remember(h, false, duty);
@@ -639,23 +697,11 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 
 HFI_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
 #ifdef HFI_FOC_SPLIT
-	if (split_active(h)) {
-		return split_pulse(h, m, true, duty);
+	if (UTILS_UNLIKELY(h->sat.carrier.shape == HFI_PULSE_SPLIT)) {
+		return voltage_split_v7(h, m, duty);
 	}
 #endif
-	return svm_and_window(h, m, h->next, false, duty);
-}
-
-HFI_COLD_OS static __attribute__((noinline)) float emf_update_inv_den(hfi_foc_t *h, float iq_target) {
-	float load = h->lq_inv_pm * iq_target;
-	float q = load * load;
-	if (h->sat.cal.mode == HFI_ROTATING) {
-		q *= 1.f + q;
-	}
-	float inv_den = 1.f / (1.f + .25f * q);
-	h->emf_last_iq = iq_target;
-	h->emf_inv_den = inv_den;
-	return inv_den;
+	return svm_and_window(h, m, duty, h->next, false);
 }
 
 // HFI follows the pole well at rest but lags on a fast reversal. Estimate
@@ -665,43 +711,51 @@ HFI_COLD_OS static __attribute__((noinline)) float emf_update_inv_den(hfi_foc_t 
 HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 		hfi_foc_t *h, const motor_all_state_t *m) {
 	const motor_state_t *st = &m->m_motor_state;
-	float v = st->mod_q * (st->v_bus * (2.f / 3.f));
 	if (UTILS_UNLIKELY(!h->emf_valid)) {
 		h->emf_valid = true;
-		h->vq_last = h->vq = v;
-		h->iq_last = st->iq;
-		h->emf_speed = h->emf_lag = h->sat.speed;
+		h->emf_speed = h->sat.speed * (1.f / EMF_INNOVATION_LIMIT);
+		seed_emf(h, st);
 		return;
 	}
+	float iq = st->iq;
+	float bus = st->v_bus;
+	float v = st->mod_q * (bus * (1.f / 3.f));
 	// A change of torque sign also reverses the inverter voltage error.
 	// Remove its repeatable part with a soft transition through zero.
-	float iq = st->iq;
-	float dead = h->emf_dead_scale * st->v_bus;
-	float sign = clamp_abs_f(iq * h->inv_cur4, 1.f);
+	float dead = h->emf_dead_scale * bus;
+	float sign = iq * h->inv_cur4;
+	if (sign < 1.f) {
+		dead = sign <= -1.f ? -dead : dead * sign;
+	}
 	float spd = h->sat.speed;
-	float resistance = m->m_conf->foc_temp_comp ? m->m_res_temp_comp : m->m_conf->foc_motor_r;
-	float emf = .5f * (h->vq_last + h->vq) - resistance * iq
-			- m->p_ld * st->id * spd - h->lq_fs * (iq - h->iq_last) - dead * sign;
-	h->vq_last = h->vq;
-	h->vq = v;
-	h->iq_last = iq;
-	float emf_speed = h->emf_speed;
-	emf_speed += h->emf_k2 * (emf * m->p_flux_linkage_inv - emf_speed);
-	h->emf_speed = emf_speed;
-	float emf_lag = h->emf_lag;
-	float diff = emf_speed - emf_lag;
-	h->emf_lag = emf_lag + h->emf_k * diff;
-	if (UTILS_UNLIKELY(fabsf(diff) > 330.f)) {
-		diff = diff > 0.f ? 330.f : -330.f;
+	float drop = UTILS_UNLIKELY(h->temp_comp) ? m->m_res_temp_comp + h->lq_fs : h->r_lq_fs;
+	float emf = h->emf_carry - drop * iq - m->p_ld * st->id * spd - dead;
+	h->emf_carry = (h->vq_half + v) + h->lq_fs * iq;
+	h->vq_half = v;
+	// Track fast minus slow instead of the slow pole itself. Update
+	// both poles with the full innovation before limiting the speed step.
+	float change = h->emf_k2 * (emf * h->emf_scale - h->emf_speed);
+	h->emf_speed += change;
+	float diff = h->emf_diff + change;
+	h->emf_diff = h->emf_decay * diff;
+	if (UTILS_UNLIKELY(fabsf(diff) > 1.f)) {
+		diff = diff > 0.f ? 1.f : -1.f;
 	}
 	// When armature flux dominates, the linear di/dt correction is
 	// less reliable. Leave the steady correction to the saliency PLL.
 	float iq_target = st->iq_target;
-	float inv_den = h->emf_inv_den;
-	if (UTILS_UNLIKELY(iq_target != h->emf_last_iq)) {
-		inv_den = emf_update_inv_den(h, iq_target);
+	float gain = h->emf_gain;
+	if (UTILS_UNLIKELY(float_bits(iq_target) != float_bits(h->emf_last_iq))) {
+		float load = h->lq_inv_pm * iq_target;
+		float q = load * load;
+		if (h->sat.cal.mode == HFI_ROTATING) {
+			q *= 1.f + q;
+		}
+		gain = h->emf_gain_k / (1.f + .25f * q);
+		h->emf_last_iq = iq_target;
+		h->emf_gain = gain;
 	}
-	spd += (h->emf_gain_k * diff) * inv_den;
+	spd += gain * diff;
 	if (UTILS_UNLIKELY(fabsf(spd) > HFI_SAT_MAX_SPEED - 10.f)) {
 		spd = spd > 0.f ? (HFI_SAT_MAX_SPEED - 10.f) : -(HFI_SAT_MAX_SPEED - 10.f);
 	}
@@ -714,8 +768,11 @@ HFI_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc
 		if (--h->prime == 0) {
 			configure_acceleration(h, m);
 		}
-	} else {
-		hfi_sat_adc_v7(&h->sat, &h->cfg, abc, h->duty[1], bus);
+		if (UTILS_UNLIKELY(!hfi_sat_active(&h->sat))) {
+			return false;
+		}
+	} else if (UTILS_UNLIKELY(!hfi_sat_v7(&h->sat, &h->cfg, abc, h->duty[1], bus))) {
+		return false;
 	}
 	remember(h, true, duty);
 	bool skip_accel = hfi_sat_low_side(&h->cfg) && h->sat.hold_pi;
@@ -723,20 +780,26 @@ HFI_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc
 		h->sat.hold_pi = false;
 	}
 	if (UTILS_LIKELY(h->locked)) {
-		if (!skip_accel && UTILS_LIKELY(flux_active(m))) {
+		if (!skip_accel && UTILS_LIKELY(h->flux_obs)) {
 			accelerate(h, m);
 		}
-		if (UTILS_UNLIKELY(m->m_hfi.observer_zero_time < 4.f * HFI_SAT_SPEED_TAU)) {
+		// Keep the original elapsed time and crossing tick at every rate.
+		if (UTILS_UNLIKELY(h->holdoff)) {
 			m->m_hfi.observer_zero_time += h->cfg.dt;
+			h->holdoff = m->m_hfi.observer_zero_time < 4.f * HFI_SAT_SPEED_TAU;
 		}
-		h->transfer = UTILS_UNLIKELY(fabsf(m->m_speed_est_fast) > h->crossover ||
-				fabsf(h->sat.speed) > h->crossover || h->sat.clipped_time > 0.f) &&
-				transfer_ready(h, m);
+		// Binary32 magnitudes sort as unsigned integers. Only reject
+		// obvious cases here, then check the full handover conditions.
+		uint32_t speed = float_bits(m->m_speed_est_fast) & 0x7fffffffu;
+		uint32_t tracker = float_bits(h->sat.speed) & 0x7fffffffu;
+		uint32_t peak = speed > tracker ? speed : tracker;
+		h->transfer = UTILS_UNLIKELY(peak > float_bits(h->crossover) ||
+				float_bits(h->sat.clipped_time) != 0u) && transfer_ready(h, m);
 	} else {
-		if (!skip_accel && UTILS_UNLIKELY(h->emf_valid && flux_active(m))) {
+		if (!skip_accel && UTILS_UNLIKELY(h->emf_valid && h->flux_obs)) {
 			accelerate(h, m);
 		}
 		h->transfer = false;
 	}
-	return hfi_sat_active(&h->sat);
+	return true;
 }

@@ -168,23 +168,34 @@ static HFI_NOINLINE hfi_vec_t rot2_near(float a) {
 // Compute unit(6 * angle) from the cached unit(s->angle_unit_ref)^6 when nearby.
 static HFI_NOINLINE hfi_vec_t unit6_near(const hfi_sat_t *s, float angle) {
 	float da = angle - s->angle_unit_ref;
-	if (UTILS_LIKELY(s->angle_unit_valid && fabsf(da) <= .16f)) {
+	// Keep the sixth harmonic within the .55 radian limit of tiny_rot2.
+	if (UTILS_LIKELY(s->angle_unit_valid && fabsf(da) <= .09f)) {
 		hfi_vec_t e = s->angle_unit;
 		hfi_vec_t e2 = sq_v(e);
 		hfi_vec_t e3 = mul(e2, e);
 		hfi_vec_t e6 = sq_v(e3);
-		return mul(e6, rot2_near(6.f * da));
+		return mul(e6, tiny_rot2(6.f * da));
 	}
 	return unit(6.f * angle);
 }
 
-// Compute unit(s->angle + delta) using the cached unit vector when nearby.
-HFI_ICODE static HFI_FAST hfi_vec_t angle_offset(const hfi_sat_t *s, float delta) {
-	float da = (s->angle - s->angle_unit_ref) + delta;
+// Compute unit(phase + delta) using the cached unit vector when nearby.
+HFI_INLINE hfi_vec_t unit_offset_inline(const hfi_sat_t *s, float phase, float delta) {
+	float da = (phase - s->angle_unit_ref) + delta;
 	if (UTILS_LIKELY(s->angle_unit_valid && fabsf(da) <= .9f)) {
 		return mul(s->angle_unit, tiny_rot2(da));
 	}
-	return unit(s->angle + delta);
+	return unit(phase + delta);
+}
+
+// Only axis synthesis inlines this rotation. The other paths share a
+// single copy, evaluated at the sample or the predicted phase.
+HFI_ICODE static HFI_FAST hfi_vec_t unit_offset(const hfi_sat_t *s, float phase, float delta) {
+	return unit_offset_inline(s, phase, delta);
+}
+
+HFI_INLINE hfi_vec_t angle_offset(const hfi_sat_t *s, float delta) {
+	return unit_offset(s, s->angle, delta);
 }
 
 // Word-wide zeroing in 0-wait-state RAM that avoids newlib-nano's byte memset in ISR.
@@ -235,6 +246,11 @@ HFI_INLINE bool finite_f(float x) {
 
 HFI_INLINE hfi_vec_t clarke(const float abc[3]) {
 	return (hfi_vec_t){(2.f * abc[0] - abc[1] - abc[2]) * (1.f / 3.f), (abc[1] - abc[2]) * ONE_BY_SQRT3};
+}
+
+HFI_INLINE hfi_vec_t corrected_current(const hfi_sat_t *s, const float abc[3]) {
+	hfi_vec_t ab = clarke(abc);
+	return add(ab, mul(s->correction, conj_v(ab)));
 }
 
 HFI_COLD hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, hfi_vec_t second,
@@ -384,7 +400,29 @@ HFI_COLD uint32_t hfi_sat_ax6_win_mult(const hfi_sat_t *s, bool low) {
 	return 1u;
 }
 
+// The PLL and noise estimator use the full interval between observations.
+// Bandwidth is capped before adapting to lag, and again after adaptation.
+HFI_COLD static void pll_interval(hfi_pll_t *p, float dt, float wn) {
+	p->dt = dt;
+	p->wn = wn;
+	p->weight = min_c(.6f, 170.f * dt);
+}
+
 HFI_COLD static void prepare_window(hfi_sat_t *s, const hfi_settings_t *c) {
+	if (!axis_mode(s->cal.mode)) {
+		hfi_pll_t *p = &s->pll;
+		p->adaptive = false;
+		p->gap = 0;
+		p->limit = INFINITY;
+		if (s->cal.mode == HFI_ECHO) {
+			pll_interval(p, 16.f * c->dt, min_c(530.f * c->gain, (.6f / 16.f) * s->inv_dt));
+		} else if (s->cal.mode != HFI_CURVATURE) {
+			// A rotating probe needs a tighter phase margin over the seven pulses.
+			float inv_dt = s->inv_dt * (1.f / 7.f);
+			float limit = s->cal.mode == HFI_ROTATING ? .28f : .6f;
+			pll_interval(p, 7.f * c->dt, min_c(1100.f * c->gain, limit * inv_dt));
+		}
+	}
 	// Overlaps the first carrier field of the slot, rotating and echo modes.
 	if (s->cal.mode == HFI_AXIS_SIX) {
 		s->carrier.ax6_win_mult = hfi_sat_ax6_win_mult(s, hfi_sat_low_side(c));
@@ -440,6 +478,25 @@ HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal,
 	start_level(s, c);
 }
 
+HFI_INLINE hfi_vec_t edge_areas(float d0, float d1, float d2, float *a0, float *a1, float *a2) {
+	// Three times an edge area is d*(2 - e) - min(d, j) - min(d, k),
+	// with e = 2*d - j - k. Use phase differences for both the areas
+	// and the unscaled Clarke voltage, avoiding cancellation at equal duty.
+	float u = d0 - d1;
+	float v = d1 - d2;
+	float w = d2 - d0;
+	float e0 = u - w;
+	float e1 = v - u;
+	float e2 = w - v;
+	float hu = .5f * fabsf(u);
+	float hv = .5f * fabsf(v);
+	float hw = .5f * fabsf(w);
+	*a0 = e0 * (.5f - d0) + (hu + hw);
+	*a1 = e1 * (.5f - d1) + (hu + hv);
+	*a2 = e2 * (.5f - d2) + (hv + hw);
+	return (hfi_vec_t){e0, v};
+}
+
 // On low-side hardware only the estimate of diode conduction needs
 // the hidden V7 current. Interpolate it between two actual V0 readings
 // with an allowance for the unequal volt-seconds of the two halves.
@@ -468,7 +525,7 @@ HFI_ICODE static HFI_FAST void distortion(
 
 	float nd_third = nd * (1.f / 3.f);
 	float nd_s3 = nd * (float)ONE_BY_SQRT3;
-	hfi_vec_t previous;
+	float r0 = 0.f, r1 = 0.f, r2 = 0.f;
 	if (hfi_sat_low_side(c)) {
 		float dd0 = s->down_duty[0], dd1 = s->down_duty[1], dd2 = s->down_duty[2];
 		float df0 = dd0 - d0, df1 = dd1 - d1, df2 = dd2 - d2;
@@ -477,32 +534,17 @@ HFI_ICODE static HFI_FAST void distortion(
 		float m0 = .5f * (s0 + c0) + hs * (df0 - mean);
 		float m1 = .5f * (s1 + c1) + hs * (df1 - mean);
 		float m2 = .5f * (s2 + c2) + hs * (df2 - mean);
-		// down_areas stores 3x edge areas; step3 == (1/3)*step on low-side.
-		float r0 = clip_f((m0 + (s0 - m0) * dd0 - step3 * s->down_areas[0]) * inv_band, -1.f, 1.f);
-		float r1 = clip_f((m1 + (s1 - m1) * dd1 - step3 * s->down_areas[1]) * inv_band, -1.f, 1.f);
-		float r2 = clip_f((m2 + (s2 - m2) * dd2 - step3 * s->down_areas[2]) * inv_band, -1.f, 1.f);
+		// down_areas stores three times the edge areas.
+		r0 = clip_f((m0 + (s0 - m0) * dd0 - step3 * s->down_areas[0]) * inv_band, -1.f, 1.f);
+		r1 = clip_f((m1 + (s1 - m1) * dd1 - step3 * s->down_areas[1]) * inv_band, -1.f, 1.f);
+		r2 = clip_f((m2 + (s2 - m2) * dd2 - step3 * s->down_areas[2]) * inv_band, -1.f, 1.f);
 		s0 = m0;
 		s1 = m1;
 		s2 = m2;
-		float ex = (2.f * r0 - r1 - r2) * nd_third;
-		float ey = (r1 - r2) * nd_s3;
-		if (UTILS_LIKELY(compensate)) {
-			s->carrier.voltage[1].x += ex;
-			s->carrier.voltage[1].y += ey;
-		} else {
-			previous = (hfi_vec_t){ex, ey};
-		}
-	} else {
-		previous = s->last_dv;
 	}
 
-	float sum_d = 2.f + d0 + d1 + d2;
-	float m01 = min_f(d0, d1);
-	float m12 = min_f(d1, d2);
-	float m20 = min_f(d2, d0);
-	float a0 = d0 * (sum_d - 3.f * d0) - m01 - m20;
-	float a1 = d1 * (sum_d - 3.f * d1) - m01 - m12;
-	float a2 = d2 * (sum_d - 3.f * d2) - m12 - m20;
+	float a0, a1, a2;
+	hfi_vec_t u = edge_areas(d0, d1, d2, &a0, &a1, &a2);
 
 	if (!hfi_sat_low_side(c) && v7) {
 		float tmp;
@@ -514,8 +556,16 @@ HFI_ICODE static HFI_FAST void distortion(
 	float k1 = clip_f((s1 + (c1 - s1) * d1 + step3 * a1) * inv_band, -1.f, 1.f);
 	float k2 = clip_f((s2 + (c2 - s2) * d2 + step3 * a2) * inv_band, -1.f, 1.f);
 
+	if (hfi_sat_low_side(c)) {
+		// Low-side reducers use only the sum of the two half-period voltages.
+		// Project both edge corrections once, with the V0 voltage.
+		k0 += r0;
+		k1 += r1;
+		k2 += r2;
+	}
+
 	if (UTILS_LIKELY(compensate)) {
-		// Combine bus*duty - (drop*dv)*k before a single linear Clarke transform.
+		// Apply the diode drop in phase coordinates before taking differences.
 		float f0 = bus * d0 + nd * k0;
 		float f1 = bus * d1 + nd * k1;
 		float f2 = bus * d2 + nd * k2;
@@ -526,17 +576,16 @@ HFI_ICODE static HFI_FAST void distortion(
 	} else {
 		float ex = (2.f * k0 - k1 - k2) * nd_third;
 		float ey = (k1 - k2) * nd_s3;
-		// Only phase shunts consume the intermediate V7 artifact.
-		hfi_vec_t edge = {ex, ey};
+		hfi_vec_t delta = {ex, ey};
 		if (!hfi_sat_low_side(c)) {
-			s->last_dv = edge;
+			delta = add(s->last_dv, delta);
+			s->last_dv = (hfi_vec_t){ex, ey};
 		}
-		hfi_vec_t delta = add(previous, edge);
 		s->artifact[v7] = scale(sub(s->last_delta[v7], delta), .25f);
 		s->last_delta[v7] = delta;
 		s->carrier.voltage[v7] = (hfi_vec_t){
-			bus * ((2.f * d0 - d1 - d2) * (1.f / 3.f)),
-			bus * ((d1 - d2) * (float)ONE_BY_SQRT3)
+			bus * (u.x * (1.f / 3.f)),
+			bus * (u.y * (float)ONE_BY_SQRT3)
 		};
 	}
 }
@@ -577,6 +626,23 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	// Leave the slower loop in place if load can cancel much of the
 	// measured saliency or there are too few samples per settling time.
 	t->fast = !s->wide_deadtime && c->dt <= 75e-6f && a >= 0.f && sal - a > .17f;
+	// This is the first empty pair after scanning or reseeding.
+	hfi_pll_t *p = &s->pll;
+	bool pair = hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR;
+	bool low = long_pulse(s, c);
+	float dt = c->dt * (pair ? 2.f : low ? 4.f / 3.f : 1.75f);
+	float inv_dt = s->inv_dt * (pair ? .5f : low ? .75f : 4.f / 7.f);
+	pll_interval(p, dt, min_c((s->slot_mode ? 820.f : 1100.f) * c->gain, .6f * inv_dt));
+	p->adaptive = !s->slot_mode && !HFI_PROBING(s);
+	p->ceiling = t->fast ? 1320.f : 825.f;
+	p->threshold = t->fast ? .055f : .02f;
+	p->rate = t->fast ? p->ceiling : p->wn;
+	// At low rates bound the full pair delay. A long dead interval
+	// can also mimic sustained lag when the load reverses.
+	p->limit = p->adaptive && !t->fast ? .067f * inv_dt : INFINITY;
+	if (s->wide_deadtime || (a < -.005f && sal < .29f)) {
+		p->limit = min_c(p->limit, 290.f);
+	}
 	bool inverted = mode == HFI_AXIS_SIX && sal < -.018f && a > .024f;
 	t->slot_inv = inverted;
 	t->slot_b1 = (inverted ? 1.65f : .95f) * b;
@@ -786,24 +852,15 @@ static HFI_NOINLINE void adc_v7_bias(
 	s->id_target += min_f(dt * (ax6 ? 1000.f : 500.f), 1.f) * (desired - s->id_target);
 }
 
-// Keep V7 reduction/bias work out of hfi_sat_adc so V0 has a tiny zero-spill frame.
+// Finish the previous V0 after the V7 input checks and before storing the new edge.
 HFI_INLINE bool adc_v7_work(hfi_sat_t *s, const hfi_settings_t *c) {
-	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
-		return adc_v7_acquiring(s, c);
-	}
 	bool reduced = false;
 	if (s->v0.bus > 0.f) {
 		distortion(s, c, false, s->v0.abc, s->v0.duty, s->v0.bus);
 		s->v0.bus = 0.f;
 	}
 	if (s->carrier.ready) {
-		s->angle = s->carrier.phase;
 		reduced = reduce_sample(s, c);
-		float a = s->angle + c->dt * s->speed;
-		if (UTILS_UNLIKELY(fabsf(a) > (float)M_PI)) {
-			utils_norm_angle_rad_call(&a);
-		}
-		s->angle = a;
 		if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
 			return false;
 		}
@@ -835,8 +892,16 @@ HFI_COLD static bool adc_configure(hfi_sat_t *s, const hfi_settings_t *c) {
 }
 
 HFI_COLD static void adc_acquiring(
-		hfi_sat_t *s, const hfi_settings_t *c, bool v7, const float abc[3],
-		const float duty[3], float bus) {
+		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus) {
+	// adc_enter has already advanced to SAMPLE at V0 or ADC_ZERO at V7.
+	bool v7 = s->next == ADC_ZERO;
+	// The gain correction is zero throughout acquisition, including retries.
+	// resolve() installs it after the final scan.
+	hfi_vec_t ab = {0};
+	if (abc) {
+		ab = clarke(abc);
+		s->sample[v7].ab = ab;
+	}
 	hfi_sweep_t *w = &s->scan;
 	if (w->complete) {
 		if (!v7) {
@@ -848,7 +913,6 @@ HFI_COLD static void adc_acquiring(
 		w->linkage = add(w->linkage, scale(clarke(duty), bus));
 	}
 	if (abc) {
-		hfi_vec_t ab = clarke(abc);
 		s->sample[v7].common = (abc[0] + abc[1] + abc[2]) * (1.f / 3.f);
 		w->peak_squared = max_c(w->peak_squared, dot(ab, ab));
 		if (!w->sent && !w->primed) {
@@ -869,67 +933,58 @@ HFI_COLD static bool adc_duty_bad_slow(const float duty[3]) {
 	return false;
 }
 
-HFI_INLINE bool adc_duty_bus_bad(const float duty[3], float bus) {
-	// Positive IEEE-754 numbers sort as unsigned words. Accept negative
-	// zero on a duty, but require strictly positive bus voltage.
-	uint32_t d0 = bits(duty[0]), d1 = bits(duty[1]), d2 = bits(duty[2]);
-	uint32_t dmax = d0 > d1 ? d0 : d1;
-	if (d2 > dmax) dmax = d2;
-	if (UTILS_UNLIKELY(dmax > bits(1.f)) && adc_duty_bad_slow(duty)) {
-		return true;
-	}
-	return (bits(bus) - 1u) >= bits(5000.f);
+HFI_COLD static void adc_current_fault(hfi_sat_t *s, const float abc[3]) {
+	s->status = finite_f(abc[0]) && finite_f(abc[1]) && finite_f(abc[2]) ?
+			HFI_OVER_CURRENT : HFI_BAD_SAMPLE;
 }
 
-HFI_INLINE uint32_t adc_peak_bits(const float abc[3]) {
-	uint32_t a0 = bits(abc[0]) & 0x7fffffffu;
-	uint32_t a1 = bits(abc[1]) & 0x7fffffffu;
-	uint32_t a2 = bits(abc[2]) & 0x7fffffffu;
-	uint32_t amax = a0 > a1 ? a0 : a1;
-	if (a2 > amax) {
-		amax = a2;
+HFI_INLINE bool adc_valid(hfi_sat_t *s, const hfi_settings_t *c,
+		const float *abc, const float duty[3], float bus) {
+	if (abc) {
+		// Shift away the sign. NaN and infinity exceed every valid limit.
+		uint32_t limit = bits(c->sample_limit) << 1;
+		if (UTILS_UNLIKELY((bits(abc[0]) << 1) > limit ||
+				(bits(abc[1]) << 1) > limit || (bits(abc[2]) << 1) > limit)) {
+			adc_current_fault(s, abc);
+			return false;
+		}
 	}
-	return amax;
-}
-
-HFI_INLINE bool adc_valid(hfi_sat_t *s, const hfi_settings_t *c, const float *abc, const float duty[3], float bus) {
-	uint32_t peak = abc ? adc_peak_bits(abc) : 0;
-	if (UTILS_UNLIKELY(peak > bits(c->sample_limit))) {
-		s->status = peak < bits(INFINITY) ? HFI_OVER_CURRENT : HFI_BAD_SAMPLE;
-		return false;
-	}
-	if (UTILS_UNLIKELY(adc_duty_bus_bad(duty, bus))) {
+	// Positive IEEE-754 numbers sort as unsigned words. Accept either
+	// sign of zero on a duty, but require strictly positive bus voltage.
+	uint32_t a = bits(duty[0]), b = bits(duty[1]), d = bits(duty[2]);
+	if (UTILS_UNLIKELY(bits(bus) - 1u >= bits(5000.f) ||
+			((a > bits(1.f) || b > bits(1.f) || d > bits(1.f)) && adc_duty_bad_slow(duty)))) {
 		s->status = HFI_BAD_SAMPLE;
 		return false;
 	}
 	return true;
 }
 
-HFI_ICODE HFI_HOT void hfi_sat_adc_v0(
-		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus) {
-	if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
-		return;
+HFI_COLD static bool adc_prepare(hfi_sat_t *s, const hfi_settings_t *c) {
+	return hfi_sat_active(s) && adc_configure(s, c);
+}
+
+HFI_INLINE bool adc_enter(hfi_sat_t *s, const hfi_settings_t *c, bool v7,
+		const float abc[3], const float duty[3], float bus) {
+	if (UTILS_UNLIKELY(!s->configured || !hfi_sat_active(s))) {
+		if (!adc_prepare(s, c)) {
+			return false;
+		}
 	}
-	if (UTILS_UNLIKELY(!s->configured && !adc_configure(s, c))) {
-		return;
-	}
-	if (UTILS_UNLIKELY(!duty || !abc || s->next != ADC_ZERO || hfi_sat_low_side(c) != s->v0_only)) {
+	bool current = !v7 || !hfi_sat_low_side(c);
+	if (UTILS_UNLIKELY(!duty || (current && !abc) || s->next != (v7 ? ADC_SEVEN : ADC_ZERO) ||
+			hfi_sat_low_side(c) != s->v0_only)) {
 		s->status = HFI_BAD_SAMPLE;
-		return;
+		return false;
 	}
-	s->next = SAMPLE;
-	if (UTILS_UNLIKELY(!adc_valid(s, c, abc, duty, bus))) {
-		return;
-	}
-	hfi_vec_t ab = clarke(abc);
-	s->sample[0].ab = add(ab, mul(s->correction, conj_v(ab)));
-	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
-		adc_acquiring(s, c, false, abc, duty, bus);
-		return;
-	}
-	if (UTILS_LIKELY(s->status == HFI_TRACKING || s->status == HFI_SETTLING) &&
-			(!axis_mode(s->cal.mode) || long_pulse(s, c))) {
-		if (HFI_PROBING(s) || HFI_WIND(s) || (hfi_sat_low_side(c) && s->hold_pi)) {
+	s->next = v7 ? ADC_ZERO : SAMPLE;
+	return adc_valid(s, c, current ? abc : NULL, duty, bus);
+}
+
+HFI_INLINE hfi_vec_t adc_v0_tracking(hfi_sat_t *s, const hfi_settings_t *c,
+		const float abc[3], const float duty[3], float bus) {
+	if (!axis_mode(s->cal.mode) || long_pulse(s, c)) {
+		if (UTILS_UNLIKELY(HFI_PROBING(s) || HFI_WIND(s) || (hfi_sat_low_side(c) && s->hold_pi))) {
 			distortion(s, c, false, abc, duty, bus);
 		} else {
 			s->v0.abc[0] = abc[0];
@@ -941,62 +996,50 @@ HFI_ICODE HFI_HOT void hfi_sat_adc_v0(
 			s->v0.bus = bus;
 		}
 	}
+	return corrected_current(s, abc);
 }
 
-HFI_ICODE HFI_HOT void hfi_sat_adc_v7(
+HFI_INLINE void low_side_v7_voltage(hfi_sat_t *s, const float duty[3], float bus) {
+	float d0 = duty[0], d1 = duty[1], d2 = duty[2];
+	s->down_duty[0] = d0;
+	s->down_duty[1] = d1;
+	s->down_duty[2] = d2;
+	hfi_vec_t u = edge_areas(d0, d1, d2, s->down_areas, s->down_areas + 1, s->down_areas + 2);
+	float b3 = bus * (1.f / 3.f);
+	s->carrier.voltage[1] = (hfi_vec_t){u.x * b3, u.y * ((3.f * (float)ONE_BY_SQRT3) * b3)};
+}
+
+HFI_ICODE HFI_HOT bool hfi_sat_v7(
 		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus) {
-	if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
-		return;
+	if (UTILS_UNLIKELY(!adc_enter(s, c, true, abc, duty, bus))) {
+		return false;
 	}
-	if (UTILS_UNLIKELY(!s->configured && !adc_configure(s, c))) {
-		return;
-	}
-	bool have_current = !hfi_sat_low_side(c);
-	if (UTILS_UNLIKELY(!duty || s->next != ADC_SEVEN || hfi_sat_low_side(c) != s->v0_only ||
-			(have_current && !abc))) {
-		s->status = HFI_BAD_SAMPLE;
-		return;
-	}
-	s->next = ADC_ZERO;
-	if (UTILS_UNLIKELY(!adc_valid(s, c, have_current ? abc : NULL, duty, bus))) {
-		return;
-	}
-	if (UTILS_UNLIKELY(!adc_v7_work(s, c))) {
-		return;
-	}
-	if (!have_current) {
-		if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
-			adc_acquiring(s, c, true, NULL, duty, bus);
-			return;
-		}
-		float d0 = duty[0], d1 = duty[1], d2 = duty[2];
-		s->down_duty[0] = d0;
-		s->down_duty[1] = d1;
-		s->down_duty[2] = d2;
-		// Store 3x edge areas; distortion multiplies by step3 = step * (1/3).
-		float sum_d = 2.f + d0 + d1 + d2;
-		float m01 = min_f(d0, d1);
-		float m12 = min_f(d1, d2);
-		float m20 = min_f(d2, d0);
-		s->down_areas[0] = d0 * (sum_d - 3.f * d0) - m01 - m20;
-		s->down_areas[1] = d1 * (sum_d - 3.f * d1) - m01 - m12;
-		s->down_areas[2] = d2 * (sum_d - 3.f * d2) - m12 - m20;
-		s->carrier.voltage[1] = (hfi_vec_t){
-			bus * ((2.f * d0 - d1 - d2) * (1.f / 3.f)),
-			bus * ((d1 - d2) * (float)ONE_BY_SQRT3)
-		};
-		return;
-	}
-	hfi_vec_t ab = clarke(abc);
-	s->sample[1].ab = add(ab, mul(s->correction, conj_v(ab)));
 	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
-		adc_acquiring(s, c, true, abc, duty, bus);
-		return;
+		if (!adc_v7_acquiring(s, c)) {
+			return hfi_sat_active(s);
+		}
+		// A completed fit can start tracking on this same edge.
+		if (s->status == HFI_ACQUIRING) {
+			adc_acquiring(s, c, hfi_sat_low_side(c) ? NULL : abc, duty, bus);
+			return true;
+		}
+	} else if (UTILS_UNLIKELY(!adc_v7_work(s, c))) {
+		return false;
 	}
-	if (UTILS_LIKELY(s->status == HFI_TRACKING || s->status == HFI_SETTLING) &&
-			(!axis_mode(s->cal.mode) || long_pulse(s, c))) {
-		distortion(s, c, true, abc, duty, bus);
+	if (hfi_sat_low_side(c)) {
+		low_side_v7_voltage(s, duty, bus);
+	} else {
+		s->sample[1].ab = corrected_current(s, abc);
+		if (!axis_mode(s->cal.mode) || long_pulse(s, c)) {
+			distortion(s, c, true, abc, duty, bus);
+		}
 	}
+	return true;
+}
+
+HFI_COLD void hfi_sat_adc_v7(
+		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus) {
+	hfi_sat_v7(s, c, abc, duty, bus);
 }
 
 HFI_COLD void hfi_sat_adc(
@@ -1573,72 +1616,59 @@ HFI_COLD static void low_visit(hfi_sat_t *s) {
 	}
 }
 
-HFI_ICODE_SINGLE static HFI_FAST void adjust(hfi_sat_t *s, const hfi_settings_t *c, float e, float periods, float inv_periods) {
-	if (UTILS_UNLIKELY(!finite_f(e))) {
-		s->status = HFI_BAD_SAMPLE;
-		return;
-	}
-	if (UTILS_UNLIKELY(s->burst || s->rest)) {
+HFI_ICODE_SINGLE static HFI_HOT void adjust(hfi_sat_t *s, const hfi_settings_t *c, float e) {
+	if (UTILS_UNLIKELY(s->burst | s->rest)) {
 		e *= .65f;
 	}
-	e = clip_f(e, -TRACK_LIMIT, TRACK_LIMIT);
-	float dt = c->dt * periods;
-	float inv_dt = s->inv_dt * inv_periods;
-	hfi_response_t mode = s->cal.mode;
-	bool slots = s->slot_mode;
-	float limit = 1100.f;
-	if (mode == HFI_CURVATURE) {
-		limit = 800.f;
-	} else if (mode == HFI_ECHO) {
-		limit = 530.f;
-	} else if (slots) {
-		limit = 820.f;
+	// Non-finite magnitudes sort above the positive tracking limit.
+	if (UTILS_UNLIKELY((bits(e) & 0x7fffffffu) > bits(TRACK_LIMIT))) {
+		if (!finite_f(e)) {
+			s->status = HFI_BAD_SAMPLE;
+			return;
+		}
+		e = e > 0.f ? TRACK_LIMIT : -TRACK_LIMIT;
 	}
-	// A rotating probe reports one observation over seven periods.
-	// Keep the delay of that block inside the PLL's phase margin.
-	float wn = min_f(limit * c->gain, (mode == HFI_ROTATING ? .28f : .6f) * inv_dt);
+	const hfi_pll_t *p = &s->pll;
+	float wn = p->wn;
+	float dt = p->dt;
 	// Variance of the tracker output scales as input variance times
 	// bandwidth / sample rate. Use the actual demodulation interval,
 	// from one pulse pair to a complete multi-direction measurement.
 	hfi_level_t *l = &s->level;
-	float w = min_f(.6f, 170.f * dt);
+	float w = p->weight;
 	l->noise += w * (wn * dt * e * e - l->noise);
 	l->speed += w * (s->speed - l->speed);
 	l->age = 0.f;
-	float quiet = 1.f - .5f * max_f(0.f, l->trim - .025f * fabsf(l->speed));
-	wn *= quiet;
+	float trim = l->trim - .025f * fabsf(l->speed);
+	float quiet = 1.f;
+	if (UTILS_UNLIKELY(trim > 0.f)) {
+		quiet -= .5f * trim;
+		wn *= quiet;
+	}
 	float base_wn = wn;
 	// At constant acceleration the PI tracker trails by roughly a/wn².
 	// A sustained signed error on the plain axis is evidence of lag.
 	// Average the residual to reject pulse jitter. Leave
 	// spatial carriers alone because they have angle-periodic errors.
-	if (axis_mode(mode) && !slots && !HFI_PROBING(s)) {
+	if (p->adaptive) {
 		hfi_carrier_t *t = &s->carrier;
 		// A strong d-axis signal can reveal a load release sooner.
 		// Require a larger residual before widening its bandwidth.
 		// During a fast release the current slew leaks into the
 		// demodulated signal. Keep the normal gain until it settles.
-		float ceiling = l->releasing ? wn : (t->fast ? 1320.f : 825.f) * quiet;
-		float rate = t->fast ? ceiling : wn;
+		float rate = l->releasing ? wn : p->rate * quiet;
 		t->mean_error += rate * dt * (e - t->mean_error);
-		float lag = fabsf(t->mean_error) - (t->fast ? .055f : .02f);
-		wn += clip_f(lag * (1.f / .075f), 0.f, 1.f) * (ceiling - wn);
-		// Bound the phase lag of the sampled current loop, including
-		// a full pulse-pair delay at low switching frequencies.
-		if (!t->fast) {
-			wn = min_f(wn, .067f * inv_dt);
+		float lag = fabsf(t->mean_error) - p->threshold;
+		if (UTILS_UNLIKELY(lag > 0.f && !l->releasing)) {
+			wn += min_f(lag * (1.f / .075f), 1.f) * (p->ceiling * quiet - wn);
 		}
 	}
-	// A long dead interval can look like sustained lag during a
-	// current reversal. Do not widen the angle loop on that error.
-	if (axis_mode(mode) && (s->wide_deadtime ||
-			(s->cal.a < -.005f && s->saliency < .29f))) {
-		wn = min_f(wn, 290.f);
-	}
+	wn = min_f(wn, p->limit);
 	// Frequent clipping reduces the slope of the phase detector. A
 	// random sign must not increase the bandwidth or wind up speed.
 	float speed_gain = wn;
-	if (UTILS_UNLIKELY(l->spread > 0.f)) {
+	// Spread is nonnegative, with +0 denoting a disabled estimate.
+	if (UTILS_UNLIKELY(bits(l->spread) != 0u)) {
 		l->spread += w * (e * e - l->spread);
 		float r = l->spread * (1.f / (TRACK_LIMIT * TRACK_LIMIT));
 		if (r > .5f) {
@@ -1651,20 +1681,31 @@ HFI_ICODE_SINGLE static HFI_FAST void adjust(hfi_sat_t *s, const hfi_settings_t 
 		}
 	}
 	float wn_dt_e = wn * dt * e;
-	s->speed = clip_f(s->speed + speed_gain * wn_dt_e, -HFI_SAT_MAX_SPEED, HFI_SAT_MAX_SPEED);
-	s->clipped_time = fabsf(s->speed) >= HFI_SAT_MAX_SPEED ? s->clipped_time + dt : 0.f;
-	if (UTILS_UNLIKELY(s->clipped_time > .012f)) {
-		s->status = HFI_OUT_OF_RANGE;
-		return;
+	s->speed += speed_gain * wn_dt_e;
+	if (UTILS_UNLIKELY(fabsf(s->speed) >= HFI_SAT_MAX_SPEED)) {
+		s->speed = s->speed > 0.f ? HFI_SAT_MAX_SPEED : -HFI_SAT_MAX_SPEED;
+		s->clipped_time += dt;
+		if (s->clipped_time > .012f) {
+			s->status = HFI_OUT_OF_RANGE;
+			return;
+		}
+	} else {
+		s->clipped_time = 0.f;
 	}
-	s->angle += 1.7f * wn_dt_e;
+	// V0 has already predicted the phase for the current PI. Replace
+	// that prediction only when there is an actual observation.
+	s->angle = (s->carrier.phase + 1.7f * wn_dt_e) + c->dt * s->speed;
+	if (UTILS_UNLIKELY(fabsf(s->angle) > (float)M_PI)) {
+		utils_norm_angle_rad_call(&s->angle);
+	}
 }
 
 // Four V0-to-V0 current increments. Three mutually orthogonal
 // contrasts reject a constant slope. In-phase measures differential
 // response, quadrature measures relaxation and the alternating term
 // measures the asymmetry of positive and negative excursions.
-HFI_ICODE_SINGLE static HFI_NOINLINE void echo_axis(hfi_sat_t *s, hfi_vec_t v0) {
+HFI_ICODE_SINGLE static HFI_NOINLINE void echo_axis(hfi_sat_t *s, float vx, float vy) {
+	hfi_vec_t v0 = {vx, vy};
 	hfi_carrier_t *t = &s->carrier;
 	t->fresh = false;
 	if (!s->pending.volts) {
@@ -1675,10 +1716,12 @@ HFI_ICODE_SINGLE static HFI_NOINLINE void echo_axis(hfi_sat_t *s, hfi_vec_t v0) 
 	// One observation per V0, including with phase shunts.
 	int i = (s->stage + 3) & 3;
 	t->echo_cur[i] = v0;
+	// Recompute one pair each tick. A running total would accumulate drift.
+	int half = i >> 1;
+	hfi_vec_t pair = add(v0, t->echo_cur[i ^ 1]);
+	t->zero[half] = pair;
 	if (t->samples >= 3) {
-		hfi_vec_t avg = add(add(t->echo_cur[0], t->echo_cur[1]),
-				add(t->echo_cur[2], t->echo_cur[3]));
-		s->current = scale(avg, .25f);
+		s->current = scale(add(pair, t->zero[half ^ 1]), .25f);
 	} else {
 		// The first three points do not yet form a balanced group.
 		// Keep feeding back the measured current after every wakeup.
@@ -1773,7 +1816,7 @@ static HFI_NOINLINE void echo_group(hfi_sat_t *s, const hfi_settings_t *c, hfi_v
 		t->g = a0;
 		t->fresh = true;
 		if (t->samples >= 8 && !HFI_PROBING(s)) {
-			adjust(s, c, pu - q * pk, 16.f, 1.f / 16.f);
+			adjust(s, c, pu - q * pk);
 		}
 		t->positive = t->negative = (hfi_vec_t){0};
 		t->sum.y = t->dc.y = t->base.y = 0.f;
@@ -1812,7 +1855,7 @@ static HFI_NOINLINE float slot_error(hfi_sat_t *s, const hfi_settings_t *c, bool
 	bool inverted = t->slot_inv;
 	float b1 = t->slot_b1;
 	float b2 = t->slot_b2;
-	hfi_vec_t z = unit6_near(s, s->angle - delay);
+	hfi_vec_t z = unit6_near(s, t->phase - delay);
 	hfi_vec_t u = mul(z, rot2_near(t->slot_uk * q));
 	float dy = gap - 1.5f * b1 * u.x;
 	if (b2 != 0.f) {
@@ -1880,40 +1923,43 @@ static HFI_NOINLINE float slot_error(hfi_sat_t *s, const hfi_settings_t *c, bool
 
 HFI_INLINE void track_axis(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_vec_t v7) {
 	bool low = long_pulse(s, c);
-	if (low) {
-		// Average across opposite peaks. At a repeated sign the previous
-		// midpoint is valid for one more tick. Every doublet has both signs.
-		if (!s->pending.volts || (HFI_WIND(s) && !s->prev.volts)) {
-			s->current = v0;
-		} else if (s->prev.volts * s->pending.volts < 0.f) {
-			s->current = scale(add(v0, s->peak), .5f);
-		}
-	} else if (!s->pending.volts && !s->stage) {
-		// On a running handoff there is no preceding V7 or peak yet.
-		// A zero current here causes the PI to reapply the entire step.
-		s->current = v0;
-	} else {
-		s->current = scale(add(v7, s->pending.volts ? v0 : s->peak), .5f);
-	}
+	hfi_vec_t peak = s->peak;
+	hfi_vec_t current = s->current;
+	float prev = s->prev.volts;
+	float volts = s->pending.volts;
 	hfi_carrier_t *t = &s->carrier;
 	t->fresh = false;
-	if (s->prev.volts) {
-		hfi_vec_t mid = scale(add(s->end, low ? v0 : v7), .5f);
-		int slot = low ? 0 : s->stage & 3;
-		hfi_vec_t raw = sub(s->peak, mid);
-		if (low) {
-			mid = HFI_WIND(s) ? scale(add(mid, s->peak), .5f) : s->current;
+	if (low) {
+		// Average across opposite peaks. A repeated sign keeps the previous
+		// midpoint for one more tick. Every doublet has both signs.
+		if (prev * volts < 0.f) {
+			current = scale(add(v0, peak), .5f);
+		} else if (!volts || (HFI_WIND(s) && !prev)) {
+			current = v0;
 		}
-		t->input.raw = raw;
+	} else if (!volts && !s->stage) {
+		// On a running handoff there is no preceding V7 or peak yet.
+		// A zero current here causes the PI to reapply the entire step.
+		current = v0;
+	} else {
+		current = scale(add(v7, volts ? v0 : peak), .5f);
+	}
+	s->current = current;
+	if (UTILS_LIKELY(prev)) {
+		hfi_vec_t mid = scale(add(s->end, low ? v0 : v7), .5f);
+		t->input.raw = sub(peak, mid);
+		if (low) {
+			mid = HFI_WIND(s) ? scale(add(mid, peak), .5f) : current;
+		}
 		t->input.current = mid;
 		t->input.axis = s->prev.axis;
-		t->ready = slot + 1;
+		t->ready = low ? 1 : (s->stage & 3) + 1;
 		t->settling = t->index != 0;
 	} else {
 		t->ready = 1;
 	}
-	t->input.volts = s->prev.volts;
-	s->end = low ? s->peak : v7;
+	t->input.volts = prev;
+	s->end = low ? peak : v7;
 	s->peak = v0;
 }
 
@@ -1932,7 +1978,7 @@ static float reduce_axis_neg(
 		float d_b = x2 + .36f;
 		float inv_ab = 1.f / (d_a * d_b);
 		k += (high * r - k) * x2 * (inv_ab * d_b);
-		float phase = s->angle - (low ? 1.5f : 3.f) * s->speed * c->dt;
+		float phase = t->phase - (low ? 1.5f : 3.f) * s->speed * c->dt;
 		hfi_vec_t u = unit6_near(s, phase);
 		float si = 1.15f * (3.f * x2 * (inv_ab * d_a) - 1.f);
 		float co = .88f * x * (2.f - .61f * x2);
@@ -2040,11 +2086,7 @@ static HFI_FAST bool reduce_axis_pair(
 		if (UTILS_UNLIKELY(t->settling)) {
 			err *= .65f;
 		}
-		if (paired) {
-			adjust(s, c, err, 2.f, .5f);
-		} else {
-			adjust(s, c, err, low ? 4.f / 3.f : 1.75f, low ? .75f : 4.f / 7.f);
-		}
+		adjust(s, c, err);
 	} else if (++s->missing >= 12) {
 		s->status = HFI_NO_RESPONSE;
 	}
@@ -2185,7 +2227,7 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 		float change = fabsf(t->operating.y - s->target * s->inv_current) * s->lq_i_over_flux;
 		e *= clip(1.2f - 1.4f * change, .025f, 1.f);
 	}
-	adjust(s, c, e, 7.f, 1.f / 7.f);
+	adjust(s, c, e);
 }
 
 HFI_INLINE hfi_vec_t ripple(hfi_vec_t *history, hfi_vec_t sample, hfi_vec_t error) {
@@ -2216,42 +2258,57 @@ HFI_INLINE uint32_t scramble(hfi_carrier_t *t) {
 	return x;
 }
 
-static HFI_NOINLINE void track_carrier(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_vec_t v7) {
+static HFI_NOINLINE void track_carrier(hfi_sat_t *s, const hfi_settings_t *c, float vx, float vy) {
 	hfi_carrier_t *t = &s->carrier;
+	hfi_vec_t v0 = {vx, vy};
 	// Unit DC gain and a zero at the carrier, with equal total weight
 	// on the two shunt sampling instants.
 	const float c1 = -.222520934f; // polygon[1].x
-	const float m = 1.f - 2.f * c1;
+	const float m2c1 = -2.f * c1;
+	const float m = 1.f + m2c1;
 	const float inv_low = .5f / (1.f - c1);
 	const float inv_phase = .25f / (1.f - c1);
+	hfi_vec_t cur;
 	if (hfi_sat_low_side(c)) {
-		hfi_vec_t outer = add(v0, t->zero[1]);
-		hfi_vec_t inner = scale(t->zero[0], -2.f * c1);
-		s->current = t->samples > 1 ? scale(add(outer, inner), inv_low) : v0;
-	} else {
-		hfi_vec_t outer = add(v0, t->seven[0]);
-		hfi_vec_t inner = add(v7, t->zero[0]);
-		s->current = t->samples ? scale(add(outer, scale(inner, m)), inv_phase) : v0;
-	}
-	t->fresh = false;
-	// Use the actual voltage even for the regular polygon during
-	// commissioning. A coded step need not visit every vertex once.
-	if (t->samples > 1) {
-		hfi_vec_t a = s->prev.axis;
-		hfi_vec_t b = s->pending.axis;
-		hfi_vec_t z;
-		if (hfi_sat_low_side(c)) {
-			z = scale(sub(add(t->edge, b), scale(a, 2.f * c1)), inv_low);
+		if (t->samples > 1) {
+			cur = add(add(v0, t->zero[1]), scale(t->zero[0], m2c1));
+			hfi_vec_t a = s->prev.axis;
+			hfi_vec_t b = s->pending.axis;
+			// Apply the common notch normalization after subtracting leakage.
+			hfi_vec_t z = add(add(t->edge, b), scale(a, m2c1));
+			float k = .639524004f * s->prev.volts * (t->g > 0.f ? t->g : s->half_dt_inv_l);
+			cur = scale(sub(cur, scale(z, k)), inv_low);
 		} else {
-			z = scale(add(add(mul(b, polygon[1]), a), scale(add(mul(a, polygon[1]), b), m)),
-					inv_phase);
+			cur = v0;
 		}
-		float k = .639524004f * s->prev.volts * (t->g > 0.f ? t->g : s->half_dt_inv_l);
-		s->current = sub(s->current, scale(z, k));
-	}
-	if (hfi_sat_low_side(c)) {
 		t->edge = s->prev.axis;
+	} else {
+		if (t->samples) {
+			hfi_vec_t v7 = s->sample[1].ab;
+			hfi_vec_t outer = add(v0, t->seven[0]);
+			hfi_vec_t inner = add(v7, t->zero[0]);
+			cur = scale(add(outer, scale(inner, m)), inv_phase);
+			// The regular two-step advance cancels in the notch filter.
+			// For steps 1, 2, 3 the dot products are -.223, -.901 and +.623.
+			// With p = polygon[1], the remaining terms are b/2 for step 1
+			// and -b*conj(p)/2 for step 3.
+			if (t->samples > 1) {
+				hfi_vec_t b = s->pending.axis;
+				float d = dot(s->prev.axis, b);
+				if (d > -.5f) {
+					float k = (.5f * .639524004f) * s->prev.volts * (t->g > 0.f ? t->g : s->half_dt_inv_l);
+					if (d < 0.f) {
+						cur = sub(cur, scale(b, k));
+					} else {
+						cur = add(cur, scale(mul(b, conj_v(polygon[1])), k));
+					}
+				}
+			}
+		} else {
+			cur = v0;
+		}
 	}
+	s->current = cur;
 	t->ready = 1;
 	t->fresh = t->samples >= 3 && t->count == 6;
 }
@@ -2273,7 +2330,8 @@ static HFI_NOINLINE void reduce_carrier_block(hfi_sat_t *s, const hfi_settings_t
 	float mag = sqrtf(mag_sq);
 	if (diversity > .05f && mag > .20f * expected && mag > 1e-6f) {
 		s->missing = 0;
-		hfi_vec_t d = angle_offset(s, -(hfi_sat_low_side(c) ? 4.f : 4.5f) * s->speed * c->dt);
+		float delay = (hfi_sat_low_side(c) ? 4.f : 4.5f) * s->speed * c->dt;
+		hfi_vec_t d = unit_offset(s, t->phase, -delay);
 		hfi_vec_t axis = conj_v(d);
 		float kd = max_f(k, 1.e-8f);
 		float inv_mk = 1.f / (mag_sq * kd);
@@ -2332,7 +2390,8 @@ static HFI_FAST void reduce_carrier(hfi_sat_t *s, const hfi_settings_t *c) {
 // Two opposite excursions in the estimated q direction. Each measures
 // the incremental q reluctance at a different current. Together they
 // measure both the slope and curvature of the magnetization law.
-static HFI_NOINLINE void track_curvature(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0, hfi_vec_t v7) {
+static HFI_NOINLINE void track_curvature(hfi_sat_t *s, const hfi_settings_t *c, float vx, float vy) {
+	hfi_vec_t v0 = {vx, vy};
 	hfi_carrier_t *t = &s->carrier;
 	t->fresh = false;
 	if (!HFI_PROBING(s)) {
@@ -2349,9 +2408,12 @@ static HFI_NOINLINE void track_curvature(hfi_sat_t *s, const hfi_settings_t *c, 
 		s->current = v0;
 		return;
 	}
+	hfi_vec_t v7;
 	if (hfi_sat_low_side(c)) {
 		v7 = t->zero[0];
 		t->zero[0] = v0;
+	} else {
+		v7 = s->sample[1].ab;
 	}
 	if (!s->pending.volts) {
 		s->current = v0;
@@ -2405,6 +2467,14 @@ static HFI_NOINLINE void reduce_curvature(hfi_sat_t *s, const hfi_settings_t *c)
 		float flux = .5f * dot(sub(t->base, v), u);
 		float along = dot(excursion, u);
 		if (stage == 2) {
+			// Curvature chooses a new gap per block. Use the first return
+			// edge for setup, before the second one fits the response.
+			if (UTILS_UNLIKELY(gap != s->pll.gap && !HFI_PROBING(s))) {
+				s->pll.gap = gap;
+				float periods = 4.f + (float)gap;
+				float inv_dt = s->inv_dt * (1.f / periods);
+				pll_interval(&s->pll, c->dt * periods, min_c(800.f * c->gain, .6f * inv_dt));
+			}
 			t->positive.x = along;
 			t->volt_sum = flux;
 			s->end = scale(u, t->mid);
@@ -2451,8 +2521,7 @@ static HFI_NOINLINE void reduce_curvature(hfi_sat_t *s, const hfi_settings_t *c)
 			}
 			float wt = .06f;
 			float r2 = e - 2.f * q * (a + 2.f * b * q2) / response;
-			float periods = 4.f + (float)gap;
-			adjust(s, c, (q * r1 + wt * r2) / (slope * (q2 + wt)), periods, 1.f / periods);
+			adjust(s, c, (q * r1 + wt * r2) / (slope * (q2 + wt)));
 		}
 	}
 }
@@ -2515,15 +2584,15 @@ HFI_INLINE bool reduce_sample(hfi_sat_t *s, const hfi_settings_t *c) {
 	return reduced;
 }
 
-HFI_COLD static void sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t v0) {
+HFI_COLD static bool sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_sweep_t *w = &s->scan;
 	if (w->complete) {
-		return;
+		return true;
 	}
 	if (hfi_sat_low_side(c)) {
 		low_visit(s);
 	} else if (!w->sent) {
-		s->current = v0;
+		s->current = s->sample[0].ab;
 	} else {
 		int h = s->sweep.stage ? 2 * s->sweep.stage - 2 : 4 * s->sweep.width;
 		visit(s, &s->sample[1], h);
@@ -2538,6 +2607,7 @@ HFI_COLD static void sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c, hfi
 				s->status = HFI_INCONCLUSIVE;
 			}
 			w->combined = true;
+			return hfi_sat_active(s);
 		} else if (hfi_sat_low_side(c) && !c->spare_v7) {
 			// On a two-motor controller V7 is the V0 of the other motor.
 			// Fit here, unless the carrier runs at half rate, which
@@ -2551,44 +2621,58 @@ HFI_COLD static void sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c, hfi
 			}
 		}
 	}
+	return true;
 }
 
-HFI_ICODE HFI_FAST void hfi_sat_sample(hfi_sat_t *s, const hfi_settings_t *c) {
-	if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
-		return;
-	}
-	if (UTILS_UNLIKELY(s->next != SAMPLE)) {
-		s->status = HFI_BAD_SAMPLE;
-		return;
+HFI_ICODE HFI_HOT bool hfi_sat_process_v0(hfi_sat_t *s, const hfi_settings_t *c,
+		const float abc[3], const float duty[3], float bus, hfi_v0_action_t action) {
+	if (UTILS_LIKELY(action == HFI_V0_READ_AND_FILTER || action == HFI_V0_READ)) {
+		if (UTILS_UNLIKELY(!adc_enter(s, c, false, abc, duty, bus))) {
+			return false;
+		}
+		if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
+			adc_acquiring(s, c, abc, duty, bus);
+		} else {
+			s->sample[0].ab = adc_v0_tracking(s, c, abc, duty, bus);
+		}
+		if (UTILS_UNLIKELY(action == HFI_V0_READ)) {
+			return true;
+		}
+	} else {
+		if (!hfi_sat_active(s)) {
+			return false;
+		}
+		if (UTILS_UNLIKELY(action != HFI_V0_FILTER || s->next != SAMPLE)) {
+			s->status = HFI_BAD_SAMPLE;
+			return false;
+		}
 	}
 	s->next = VOLTAGE;
 	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
-		sample_acquiring(s, c, s->sample[0].ab);
-		return;
+		return sample_acquiring(s, c);
 	}
+	hfi_vec_t ab = s->sample[0].ab;
 	hfi_response_t mode = s->cal.mode;
 	if (UTILS_LIKELY(axis_mode(mode))) {
 		if (UTILS_UNLIKELY(HFI_PROBING(s))) {
-			s->current = s->sample[0].ab;
+			s->current = ab;
 		} else {
-			track_axis(s, c, s->sample[0].ab, hfi_sat_low_side(c) ? (hfi_vec_t){0} : s->sample[1].ab);
+			track_axis(s, c, ab, hfi_sat_low_side(c) ? (hfi_vec_t){0} : s->sample[1].ab);
 		}
-	} else if (!s->pending.volts && (mode == HFI_SLOTS || mode == HFI_ROTATING) &&
-			!HFI_PROBING(s) && s->status == HFI_TRACKING) {
+	} else if (mode == HFI_ECHO) {
+		echo_axis(s, ab.x, ab.y);
+	} else if (mode == HFI_CURVATURE) {
+		track_curvature(s, c, ab.x, ab.y);
+	} else if (!s->pending.volts && !HFI_PROBING(s) && s->status == HFI_TRACKING) {
 		s->carrier.fresh = false;
 		s->carrier.samples = 0;
-		s->current = s->sample[0].ab;
-	} else if (mode == HFI_ECHO) {
-		echo_axis(s, s->sample[0].ab);
-	} else if (mode == HFI_CURVATURE) {
-		track_curvature(s, c, s->sample[0].ab, hfi_sat_low_side(c) ? (hfi_vec_t){0} : s->sample[1].ab);
+		s->current = ab;
 	} else {
-		track_carrier(s, c, s->sample[0].ab, hfi_sat_low_side(c) ? (hfi_vec_t){0} : s->sample[1].ab);
+		track_carrier(s, c, ab.x, ab.y);
 	}
 	s->prev = s->pending;
-	if (s->carrier.ready) {
-		s->carrier.phase = s->angle;
-	}
+	// V7 uses the pre-prediction phase only when a sample is ready.
+	s->carrier.phase = s->angle;
 	float a = s->angle + c->dt * s->speed;
 	if (UTILS_UNLIKELY(fabsf(a) > (float)M_PI)) {
 		a += a > 0.f ? -2.f * (float)M_PI : 2.f * (float)M_PI;
@@ -2599,8 +2683,19 @@ HFI_ICODE HFI_FAST void hfi_sat_sample(hfi_sat_t *s, const hfi_settings_t *c) {
 			s->status = HFI_TRACKING;
 		} else if (++s->sweep.stage > 520) {
 			s->status = HFI_NO_RESPONSE;
+			return false;
 		}
 	}
+	return true;
+}
+
+HFI_COLD void hfi_sat_adc_v0(
+		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus) {
+	hfi_sat_process_v0(s, c, abc, duty, bus, HFI_V0_READ);
+}
+
+HFI_COLD void hfi_sat_sample(hfi_sat_t *s, const hfi_settings_t *c) {
+	hfi_sat_process_v0(s, c, NULL, NULL, 0.f, HFI_V0_FILTER);
 }
 
 HFI_COLD static float level(int h, int n) {
@@ -2635,6 +2730,15 @@ HFI_COLD bool hfi_sat_valid(const hfi_settings_t *c, hfi_cal_t cal) {
 			(unsigned)cal.mode <= HFI_AXIS_SIX;
 }
 
+// Idle damping also changes the speed between V0 and a pending V7.
+HFI_COLD static void damp_speed(hfi_sat_t *s, const hfi_settings_t *c, float rate) {
+	s->speed *= 1.f - min_c(rate * c->dt, 1.f);
+	if (s->carrier.ready) {
+		s->angle = s->carrier.phase + c->dt * s->speed;
+		utils_norm_angle_rad_call(&s->angle);
+	}
+}
+
 HFI_COLD static HFI_NOINLINE bool idle_trigger(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_carrier_t *t = &s->carrier;
 	if (!s->rest) {
@@ -2653,7 +2757,7 @@ HFI_COLD static HFI_NOINLINE bool idle_trigger(hfi_sat_t *s, const hfi_settings_
 		}
 	}
 	s->pending.volts = 0;
-	s->speed *= 1.f - min_c(20.f * c->dt, 1.f);
+	damp_speed(s, c, 20.f);
 	s->rest--;
 	return true;
 }
@@ -2663,7 +2767,7 @@ HFI_COLD static hfi_vec_t scan_dir(const hfi_sat_t *s, const hfi_settings_t *c) 
 	return (hfi_vec_t){utils_tab_cos_32_1[i], utils_tab_sin_32_1[i]};
 }
 
-HFI_COLD static void pulse_scan(
+HFI_INLINE void pulse_scan(
 		hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
 	hfi_pulse_t *p = &s->pending;
 	hfi_sweep_t *w = &s->scan;
@@ -2775,147 +2879,6 @@ HFI_COLD static void pulse_scan(
 	}
 }
 
-HFI_COLD static void pulse_axis_idle(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up) {
-	hfi_carrier_t *t = &s->carrier;
-	s->pending.volts = 0.f;
-	if (s->prev.volts) {
-		float last = s->prev.volts;
-		float residual = (long_pulse(s, c) ? -.85f : .5f) * last;
-		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
-			residual = 0.f;
-		} else if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR) {
-			residual = ((last > 0.f) == t->flip ? .7f : -.3f) * last;
-		}
-		*up = scale(s->prev.axis, clip(residual, -room, room));
-		for (unsigned i = 0; i < sizeof(t->pairs) / sizeof(t->pairs[0]); i++) {
-			t->pairs[i].volts = 0.f;
-		}
-	}
-	int quiet = (int)clip(.002f * s->inv_dt, 1.f, 32.f);
-	quiet -= (quiet * (int)(t->rand >> 29)) / 32;
-	if (t->index >= 8 + quiet) {
-		t->index = 0;
-	}
-	s->speed *= 1.f - min_c(8.f * c->dt, 1.f);
-}
-
-static HFI_FAST void pulse_axis(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
-	hfi_pulse_t *p = &s->pending;
-	hfi_carrier_t *t = &s->carrier;
-	int k = s->stage;
-	float scale_v = s->sweep.scale;
-	float v = min_f(UTILS_UNLIKELY(scale_v != 0.f) ? (c->run * scale_v) : c->run, room);
-#ifndef HFI_SAT_NO_PROBING
-	if (UTILS_UNLIKELY(HFI_WIND(s))) {
-		v = min_f(room, max_f(v, s->wind_voltage));
-	}
-#endif
-	if (UTILS_LIKELY(!HFI_WIND(s) && !HFI_PROBING(s))) {
-		float q = min_f(fabsf(s->target) * s->inv_current, 1.f);
-		float q2 = q * q;
-		if (s->slot_mode) {
-			v *= 1.f - .40f * q2 * q2;
-			if (long_pulse(s, c)) {
-				float move = clip_f((fabsf(s->speed) - 6.f) * .075f, 0.f, 1.f);
-				float load = clip_f((.195f - q) * 11.f, 0.f, 1.f);
-				v = min_f(v * (1.f + .59f * load * move), room);
-			}
-		} else if (long_pulse(s, c)) {
-			v = min_f(v, s->base_v * .198f) * (1.f - .38f * q2 * q2);
-		}
-		v *= running_level(s);
-		if (UTILS_LIKELY(fabsf(s->target) > .002f * c->current || fabsf(s->speed) > 5.f)) {
-			t->samples = 0;
-			t->index = 0;
-		} else if (t->samples < s->idle_ticks && ++t->samples < s->idle_ticks) {
-			t->index = 0;
-		} else if (t->index || k == 0) {
-			t->index++;
-			if (t->index > 8 && k == 0) {
-				pulse_axis_idle(s, c, room, up);
-				return;
-			}
-		}
-	}
-	s->stage = (k + 1) & 7;
-	bool low_pair = hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR;
-	p->axis = angle_offset(s, (low_pair ? 1.5f : 1.f) * c->dt * s->speed);
-	if (long_pulse(s, c)) {
-		if (!low_pair && (HFI_WIND(s) || ((k != 0 || !s->slot_mode || c->dt > 125e-6f) && ((k & 1) || (scramble(t) & 1u))))) {
-			t->flip = !t->flip;
-		}
-		float a = min_f((!low_pair && HFI_WIND(s)) ? v : .85f * v, room * (1.f / 1.85f));
-		p->volts = t->flip ? a : -a;
-		float prev = clip_f(s->prev.volts, -a, a);
-		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
-			*up = scale(p->axis, p->volts);
-			*down = scale(*up, -1.f);
-			return;
-		}
-		float carry = low_pair ? ((prev > 0.f) == t->flip ? -.7f : .3f) : .85f;
-		*up = sub(scale(p->axis, p->volts), scale(s->prev.axis, carry * prev));
-		*down = scale(p->axis, (low_pair ? -.7f : -.15f) * p->volts);
-	} else {
-		if (!k) {
-			t->count = HFI_WIND(s) ? 4 : 3 + ((scramble(t) >> 16) & 3);
-			t->flip = !t->flip;
-		}
-		s->stage = k + 1 == t->count ? 0 : k + 1;
-		if (!HFI_WIND(s)) {
-			v *= .82f;
-		}
-		float signed_v = t->flip ? v : -v;
-		p->volts = k ? signed_v : 0.f;
-		*up = scale(p->axis, !k && !s->prev.volts && !HFI_WIND(s) ? .5f * signed_v : p->volts);
-		*down = scale(p->axis, -signed_v);
-	}
-}
-
-static HFI_NOINLINE void pulse_echo(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up) {
-	hfi_pulse_t *p = &s->pending;
-	int k = s->stage;
-	if (HFI_PROBING(s) && s->carrier.samples >= 160) {
-		return;
-	}
-	if (k == 0) {
-		hfi_carrier_t *t = &s->carrier;
-		t->index = (t->index & 7) + 1;
-		float inv_cur = s->inv_current;
-		float q = fabsf(s->target) * inv_cur;
-		float cur_sq = dot(s->current, s->current) * (inv_cur * inv_cur);
-		if (cur_sq > q * q) {
-			q = cur_sq >= .96f * .96f ? .96f : sqrtf(cur_sq);
-		}
-		// The final chip of the previous group may still await V7.
-		int group = (t->count + (t->ready == 4)) & 3;
-		if (!group) {
-			float r = clip01((q - .24f) * (1.f / .39f));
-			t->reduction = r * r * (3.f - 2.f * r);
-		}
-		unsigned index = (unsigned)(t->index - 1) >> 2;
-		float x = (float)group - 1.5f;
-		float rb = (1.f - t->reduction) * x * ((float)M_PI * .25f);
-		// |rb| <= 1.5 * pi/4 = 1.178 < 1.2 always; small_rot uses 3-term Taylor.
-		hfi_vec_t tilt = tiny_rot3(rb);
-		if ((HFI_PROBING(s) ? index : scramble(t) >> 16) & 1u) {
-			tilt = scale(tilt, -1.f);
-		}
-		p->axis = mul(angle_offset(s, 2.5f * c->dt * s->speed), tilt);
-		t->direction = tilt;
-		float cq = q * tilt.x;
-		float sq = q * fabsf(tilt.y);
-		float maxr = sqrtf(max_c(0.f, 1.f - cq * cq)) - sq;
-		float sc = .56f + (.4f - .56f) * t->reduction;
-		float pick = max_c(.155f, min_c(sc * maxr, .75f * (1.f - q)));
-		p->volts = min_c(min_c(1.06f * c->run, room), pick * s->base_v) * running_level(s);
-	}
-	// Headroom can shrink mid-group after a current step. The
-	// demodulator regresses on actual applied volt-seconds.
-	float volts = min_f(p->volts, room);
-	*up = scale(p->axis, (k == 0 || k == 3) ? volts : -volts);
-	s->stage = (k + 1) & 3;
-}
-
 #ifndef HFI_SAT_NO_PROBING
 HFI_COLD static HFI_NOINLINE void pulse_curvature_probe(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
 	hfi_pulse_t *p = &s->pending;
@@ -2949,164 +2912,428 @@ HFI_COLD static HFI_NOINLINE void pulse_curvature_probe(hfi_sat_t *s, const hfi_
 }
 #endif
 
-static void pulse_curvature(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
+HFI_COLD static void pulse_axis_idle(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up) {
+	hfi_carrier_t *t = &s->carrier;
+	s->pending.volts = 0.f;
+	if (s->prev.volts) {
+		float last = s->prev.volts;
+		float residual = (long_pulse(s, c) ? -.85f : .5f) * last;
+		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
+			residual = 0.f;
+		} else if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR) {
+			residual = ((last > 0.f) == t->flip ? .7f : -.3f) * last;
+		}
+		*up = scale(s->prev.axis, clip(residual, -room, room));
+		for (unsigned i = 0; i < sizeof(t->pairs) / sizeof(t->pairs[0]); i++) {
+			t->pairs[i].volts = 0.f;
+		}
+	}
+	int quiet = (int)clip(.002f * s->inv_dt, 1.f, 32.f);
+	quiet -= (quiet * (int)(t->rand >> 29)) / 32;
+	if (t->index >= 8 + quiet) {
+		t->index = 0;
+	}
+	damp_speed(s, c, 8.f);
+}
+
+// A scan, curvature probe or idle tail can write only one half.
+// Start both at zero volts and apply the common modulation once.
+HFI_COLD static bool pulse_low_rate(
+		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
+		float room, float norm, float bx, float by) {
+	hfi_vec_t pu = {0}, pd = {0};
+	if (s->status == HFI_ACQUIRING) {
+		pulse_scan(s, c, room, &pu, &pd);
+#ifndef HFI_SAT_NO_PROBING
+	} else if (HFI_PROBING(s)) {
+		pulse_curvature_probe(s, c, room, &pu, &pd);
+#endif
+	} else {
+		pulse_axis_idle(s, c, room, &pu);
+	}
+	if (!hfi_sat_active(s)) {
+		*up = *down = (hfi_vec_t){0};
+		return false;
+	}
+	*up = (hfi_vec_t){bx + pu.x * norm, by + pu.y * norm};
+	*down = (hfi_vec_t){bx + pd.x * norm, by + pd.y * norm};
+	return true;
+}
+
+HFI_INLINE float pulse_level(const hfi_sat_t *s, float v) {
+	float trim = s->level.trim;
+	return trim <= 0.f ? v : v * (1.f - trim);
+}
+
+// The short phase-shunt pulse without a slot term has no load taper.
+HFI_INLINE float axis_level(const hfi_sat_t *s, bool use_long, float v, float room) {
+	if (!s->slot_mode && !use_long) {
+		return v;
+	}
+	float q = min_f(fabsf(s->target) * s->inv_current, 1.f);
+	float q2 = q * q;
+	if (!s->slot_mode) {
+		return min_f(v, s->base_v * .198f) * (1.f - .38f * q2 * q2);
+	}
+	v *= 1.f - .40f * q2 * q2;
+	// Outside the boost range at least one factor is zero. The
+	// taper above can only decrease the already limited voltage.
+	if (use_long && q < .195f && fabsf(s->speed) > 6.f) {
+		float move = min_f((fabsf(s->speed) - 6.f) * .075f, 1.f);
+		float load = min_f((.195f - q) * 11.f, 1.f);
+		v = min_f(v * (1.f + .59f * load * move), room);
+	}
+	return v;
+}
+
+static HFI_FAST bool pulse_axis(
+		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
+		float room, float norm, float bx, float by) {
+	hfi_pulse_t *p = &s->pending;
+	hfi_carrier_t *t = &s->carrier;
+	int k = s->stage;
+	bool use_long = long_pulse(s, c);
+	float scale_v = s->sweep.scale;
+	float v = min_f(UTILS_UNLIKELY(scale_v != 0.f) ? (c->run * scale_v) : c->run, room);
+#ifndef HFI_SAT_NO_PROBING
+	if (UTILS_UNLIKELY(HFI_WIND(s))) {
+		v = min_f(room, max_f(v, s->wind_voltage));
+	} else
+#endif
+	{
+		v = pulse_level(s, axis_level(s, use_long, v, room));
+		if (UTILS_LIKELY(fabsf(s->speed) > 5.f || fabsf(s->target) > .002f * c->current)) {
+			// The idle index only advances after the sample timeout.
+			if (UTILS_UNLIKELY(t->samples)) {
+				t->samples = 0;
+				t->index = 0;
+			}
+		} else if (t->samples < s->idle_ticks && ++t->samples < s->idle_ticks) {
+			t->index = 0;
+		} else if (t->index || k == 0) {
+			t->index++;
+			if (t->index > 8 && k == 0) {
+				return pulse_low_rate(s, c, up, down, room, norm, bx, by);
+			}
+		}
+	}
+	bool low_pair = hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR;
+	hfi_vec_t ax = unit_offset_inline(s, s->angle, (low_pair ? 1.5f : 1.f) * c->dt * s->speed);
+	p->axis = ax;
+	if (use_long) {
+		s->stage = (k + 1) & 7;
+		if (!low_pair && (HFI_WIND(s) || ((k != 0 || !s->slot_mode || c->dt > 125e-6f) && ((k & 1) || (scramble(t) & 1u))))) {
+			t->flip = !t->flip;
+		}
+		float a = min_f((!low_pair && HFI_WIND(s)) ? v : .85f * v, room * (1.f / 1.85f));
+		float pv = t->flip ? a : -a;
+		p->volts = pv;
+		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
+			float dx = ax.x * pv * norm, dy = ax.y * pv * norm;
+			*up = (hfi_vec_t){bx + dx, by + dy};
+			*down = (hfi_vec_t){bx - dx, by - dy};
+			return true;
+		}
+		float prev = clip_f(s->prev.volts, -a, a);
+		float carry = low_pair ? ((prev > 0.f) == t->flip ? -.7f : .3f) : .85f;
+		hfi_vec_t u = sub(scale(ax, pv), scale(s->prev.axis, carry * prev));
+		hfi_vec_t d = scale(ax, (low_pair ? -.7f : -.15f) * pv);
+		*up = add((hfi_vec_t){bx, by}, scale(u, norm));
+		*down = add((hfi_vec_t){bx, by}, scale(d, norm));
+		return true;
+	}
+	if (!k) {
+		t->count = HFI_WIND(s) ? 4 : 3 + ((scramble(t) >> 16) & 3);
+		t->flip = !t->flip;
+	}
+	s->stage = k + 1 == t->count ? 0 : k + 1;
+	if (!HFI_WIND(s)) {
+		v *= .82f;
+	}
+	float signed_v = t->flip ? v : -v;
+	p->volts = k ? signed_v : 0.f;
+	float dx = ax.x * signed_v * norm, dy = ax.y * signed_v * norm;
+	*down = (hfi_vec_t){bx - dx, by - dy};
+	if (UTILS_LIKELY(k != 0)) {
+		*up = (hfi_vec_t){bx + dx, by + dy};
+	} else if (!s->prev.volts && !HFI_WIND(s)) {
+		*up = add((hfi_vec_t){bx, by}, scale(scale(ax, .5f * signed_v), norm));
+	} else {
+		*up = (hfi_vec_t){bx, by};
+	}
+	return true;
+}
+
+static HFI_NOINLINE float pulse_echo_start(hfi_sat_t *s, const hfi_settings_t *c, float room) {
+	hfi_pulse_t *p = &s->pending;
+	hfi_carrier_t *t = &s->carrier;
+	t->index = (t->index & 7) + 1;
+	float inv_cur = s->inv_current;
+	float q = fabsf(s->target) * inv_cur;
+	float cur_sq = dot(s->current, s->current) * (inv_cur * inv_cur);
+	if (cur_sq > q * q) {
+		q = cur_sq >= .96f * .96f ? .96f : sqrtf(cur_sq);
+	}
+	// The final chip of the previous group may still await V7.
+	int group = (t->count + (t->ready == 4)) & 3;
+	if (!group) {
+		float r = clip_f((q - .24f) * (1.f / .39f), 0.f, 1.f);
+		t->reduction = r * r * (3.f - 2.f * r);
+	}
+	unsigned index = (unsigned)(t->index - 1) >> 2;
+	float x = (float)group - 1.5f;
+	float rb = (1.f - t->reduction) * x * ((float)M_PI * .25f);
+	// The largest tilt is 3*pi/8. Recompute from the current group
+	// and reduction, including after a missed response.
+	hfi_vec_t tilt = tiny_rot3(rb);
+	if ((HFI_PROBING(s) ? index : scramble(t) >> 16) & 1u) {
+		tilt = scale(tilt, -1.f);
+	}
+	p->axis = mul(angle_offset(s, 2.5f * c->dt * s->speed), tilt);
+	t->direction = tilt;
+	// If the load cap already reaches the floor, the radial limit
+	// cannot change the selected amplitude.
+	float cap_q = .75f * (1.f - q);
+	float pick;
+	if (cap_q <= .155f) {
+		pick = .155f;
+	} else {
+		float cq = q * tilt.x;
+		float sq = q * fabsf(tilt.y);
+		float maxr = sqrtf(max_f(0.f, 1.f - cq * cq)) - sq;
+		float sc = .56f + (.4f - .56f) * t->reduction;
+		pick = max_f(.155f, min_f(sc * maxr, cap_q));
+	}
+	float v = pulse_level(s, min_f(min_f(1.06f * c->run, room), pick * s->base_v));
+	p->volts = v;
+	return v;
+}
+
+static HFI_NOINLINE float pulse_curvature_start(hfi_sat_t *s, const hfi_settings_t *c, float room) {
+	hfi_pulse_t *p = &s->pending;
+	hfi_carrier_t *t = &s->carrier;
+	hfi_vec_t u = angle_offset(s, 3.f * c->dt * s->speed);
+	p->axis = (hfi_vec_t){-u.y, u.x};
+	float load = max_f(fabsf(t->operating.y), fabsf(s->target) * (.985f * s->inv_current));
+	float limit = max_f(.105f, .72f * (1.f - load));
+	float inv_norm = t->inv_g > 0.f ? t->inv_g : (2.f * s->lq_inv_dt);
+	float cap = limit * c->current * inv_norm;
+	float req = clip_f(1.f - cap * s->inv_run, 0.f, .70f);
+	t->reduction += .82f * (req - t->reduction);
+	float v = pulse_level(s, min_f(room, c->run * (1.f - t->reduction)));
+	p->volts = v;
+	t->flip = scramble(t) & 1;
+	t->index = load > .43f ? 2 : 4;
+	return v;
+}
+
+static bool pulse_curvature(
+		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
+		float room, float norm, float bx, float by) {
 #ifndef HFI_SAT_NO_PROBING
 	if (UTILS_UNLIKELY(HFI_PROBING(s))) {
-		pulse_curvature_probe(s, c, room, up, down);
-		return;
+		return pulse_low_rate(s, c, up, down, room, norm, bx, by);
 	}
 #endif
 	hfi_pulse_t *p = &s->pending;
 	hfi_carrier_t *t = &s->carrier;
 	int k = s->stage;
-	// Redistribute equal volt-seconds between halves. With a long
-	// blanking interval put the larger part before the hidden sample.
-	float fraction = hfi_sat_long_deadtime(c) ? .80f : .20f;
-	if (!k) {
-		hfi_vec_t u = angle_offset(s, 3.f * c->dt * s->speed);
-		p->axis = (hfi_vec_t){-u.y, u.x};
-		float load = max_c(fabsf(t->operating.y), fabsf(s->target) * (.985f * s->inv_current));
-		float limit = max_c(.105f, .72f * (1.f - load));
-		float inv_norm = t->inv_g > 0.f ? t->inv_g : (2.f * s->lq_inv_dt);
-		float cap = limit * c->current * inv_norm;
-		float req = clip(1.f - cap * s->inv_run, 0.f, .70f);
-		t->reduction += .82f * (req - t->reduction);
-		p->volts = min_c(room, c->run * (1.f - t->reduction)) * running_level(s);
-		t->flip = scramble(t) & 1;
-		t->index = load > .43f ? 2 : 4;
+	if (k >= 5) {
+		s->stage = k + 1 >= 4 + t->index ? 0 : k + 1;
+		*up = *down = (hfi_vec_t){bx, by};
+		return true;
 	}
-	if (k < 5) {
-		// max(fraction, 1 - fraction) is always 0.8 -> 1/0.8 = 1.25.
-		float volts = min_f(p->volts, room * 1.25f);
-		float z = t->flip ? -volts : volts;
-		// Even steps split one excursion across the two ends.
-		// Odd steps apply equal and opposite halves.
-		float a = (k & 1 ? 1.f - fraction : fraction) * z;
-		if (k & 2) {
-			a = -a;
-		}
-		*up = scale(p->axis, k == 0 ? 0.f : a);
-		*down = scale(p->axis, k == 4 ? 0.f : (k & 1 ? -a : a));
+	// The larger half holds .8 of the excursion. Setup already caps
+	// the voltage at room, and later halves must respect fresh room.
+	float volts = k ? min_f(p->volts, room * 1.25f) : pulse_curvature_start(s, c, room);
+	float fraction = hfi_sat_low_side(c) && s->wide_deadtime ? .80f : .20f;
+	float z = t->flip ? -volts : volts;
+	float a = (k & 1 ? 1.f - fraction : fraction) * z;
+	if (k & 2) {
+		a = -a;
 	}
-	s->stage = k + 1 >= 4 + t->index ? 0 : k + 1;
+	hfi_vec_t pulse = scale(scale(p->axis, a), norm);
+	hfi_vec_t base = {bx, by};
+	hfi_vec_t high = add(base, pulse);
+	*up = k == 0 ? base : high;
+	*down = k == 4 ? base : (k & 1 ? sub(base, pulse) : high);
+	s->stage = k + 1;
+	return true;
 }
 
-static void pulse_carrier(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
+static bool pulse_carrier(
+		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
+		float room, float norm, float bx, float by) {
 	hfi_pulse_t *p = &s->pending;
-	float v = min_f(c->run, room);
-	int i = s->carrier.index;
+	hfi_carrier_t *t = &s->carrier;
+	int i = t->index;
 	// The coded edge advances by one vertex, or by zero or two
 	// every other chip. Use the same xorshift bit as the +/-1 jitter.
 	int step = 1;
-	if (!HFI_PROBING(s) && ++s->carrier.chip == 2) {
-		s->carrier.chip = 0;
-		step = (scramble(&s->carrier) >> 15) & 2u;
+	if (UTILS_LIKELY(!HFI_PROBING(s))) {
+		uint8_t chip = t->chip ^ 1u;
+		t->chip = chip;
+		if (!chip) {
+			step = (scramble(t) >> 15) & 2u;
+		}
 	}
-	int j = i == 6 ? 0 : i + 1;
-	int k = (hfi_sat_low_side(c) ? i : j) + step;
+	int k = i + step + (hfi_sat_low_side(c) ? 0 : 1);
 	if (k >= 7) {
 		k -= 7;
 	}
-	s->carrier.index = k;
+	t->index = k;
+	float v;
 	if (s->cal.mode == HFI_SLOTS && !HFI_PROBING(s)) {
-		hfi_carrier_t *t = &s->carrier;
 		float load = max_f(fabsf(t->operating.y), fabsf(s->target) * s->inv_current);
-		float drive = c->run;
-		float vmax = s->base_v *
-				max_f(.13f, (hfi_sat_low_side(c) ? .86f : .74f) * (1.f - load));
-		float ratio = vmax * s->inv_run;
-		if (hfi_sat_low_side(c)) {
-			float boost = 1.f + .68f * clip_f((.55f - load) * 3.f, 0.f, 1.f);
-			if (boost > 1.f) {
+		// The drive and taper depend on load and fixed settings.
+		// Filter the reduction and clip to the live room every tick.
+		float drive = t->slot_drive;
+		float factor = t->slot_factor;
+		if (UTILS_UNLIKELY(drive == 0.f || load != t->slot_load)) {
+			drive = c->run;
+			float vmax = s->base_v *
+					max_f(.13f, (hfi_sat_low_side(c) ? .86f : .74f) * (1.f - load));
+			float ratio = vmax * s->inv_run;
+			if (hfi_sat_low_side(c) && load < .55f) {
+				float boost = 1.f + .68f * min_f((.55f - load) * 3.f, 1.f);
 				drive *= boost;
-				ratio = ratio >= boost ? 1.f : (ratio <= .25f * boost ? .25f : ratio / boost);
+				// Only the interior of the taper needs a division.
+				factor = ratio >= boost ? 0.f : (ratio <= .25f * boost ? .75f : 1.f - ratio / boost);
+			} else {
+				factor = clip_f(1.f - ratio, 0.f, .75f);
 			}
+			t->slot_load = load;
+			t->slot_drive = drive;
+			t->slot_factor = factor;
 		}
-		float factor = clip_f(1.f - ratio, 0.f, .75f);
 		t->reduction += .32f * (factor - t->reduction);
 		v = min_f(room, drive * (1.f - t->reduction));
+	} else {
+		v = min_f(c->run, room);
 	}
-	v *= running_level(s);
-	p->axis = polygon[i];
+	v = pulse_level(s, v);
+	hfi_vec_t pi = polygon[i];
+	p->axis = pi;
 	p->volts = v;
 	float mag = v * .639524004f; // 1 / (2 sin(2 pi / 7))
 	if (hfi_sat_low_side(c)) {
-		*up = scale(polygon[i], mag);
-		*down = scale(polygon[i], -mag);
+		float dx = pi.x * mag * norm, dy = pi.y * mag * norm;
+		*up = (hfi_vec_t){bx + dx, by + dy};
+		*down = (hfi_vec_t){bx - dx, by - dy};
+		return true;
+	}
+	int j = i == 6 ? 0 : i + 1;
+	hfi_vec_t pj = polygon[j];
+	*up = (hfi_vec_t){bx + (pj.x - pi.x) * mag * norm, by + (pj.y - pi.y) * mag * norm};
+	if (step == 0) {
+		*down = (hfi_vec_t){bx, by};
 	} else {
-		*up = scale(sub(polygon[j], polygon[i]), mag);
-		hfi_vec_t dx = sub(polygon[k], polygon[j]);
 		// Squared chord length is 0, 2.445 or 3.802. Only the
 		// two-step advance exceeds the 2.6 headroom threshold.
 		if (step == 2 && mag * 1.95f > room) {
 			mag = room * (1.f / 1.95f);
 		}
-		*down = scale(dx, mag);
+		hfi_vec_t pk = polygon[k];
+		*down = (hfi_vec_t){bx + (pk.x - pj.x) * mag * norm, by + (pk.y - pj.y) * mag * norm};
 	}
+	return true;
 }
 
-static HFI_NOINLINE void pulse_non_axis(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
-	if (UTILS_LIKELY(!HFI_PROBING(s) && !HFI_WIND(s) && s->status == HFI_TRACKING)) {
+static HFI_NOINLINE bool pulse_non_axis(
+		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
+		float room, float norm, float bx, float by) {
+	if (UTILS_LIKELY(s->status == HFI_TRACKING && !HFI_PROBING(s) && !HFI_WIND(s))) {
 		s->pace += (80.f * c->dt) * (s->speed - s->pace);
 		if (UTILS_LIKELY(fabsf(s->target) > .002f * c->current || fabsf(s->pace) > 5.f ||
 				fabsf(s->speed) > 38.f)) {
-			s->idle = s->burst = s->rest = 0;
+			// A burst or rest can only start after idle reaches its timeout.
+			if (UTILS_UNLIKELY(s->idle)) {
+				s->idle = s->burst = s->rest = 0;
+			}
 		} else if (s->idle < s->idle_ticks) {
 			s->idle++;
 		} else if (idle_trigger(s, c)) {
-			return;
+			*up = *down = (hfi_vec_t){bx, by};
+			return true;
 		}
 	}
-	if (s->cal.mode == HFI_ECHO) {
-		pulse_echo(s, c, room, up);
-	} else if (s->cal.mode == HFI_CURVATURE) {
-		pulse_curvature(s, c, room, up, down);
-	} else {
-		pulse_carrier(s, c, room, up, down);
+	hfi_response_t mode = s->cal.mode;
+	if (mode == HFI_ECHO) {
+		if (UTILS_UNLIKELY(HFI_PROBING(s) && s->carrier.samples >= 160)) {
+			*up = *down = (hfi_vec_t){bx, by};
+			return true;
+		}
+		int k = s->stage;
+		// Headroom can shrink mid-group after a current step. The
+		// demodulator regresses on actual applied volt-seconds.
+		float volts = UTILS_UNLIKELY(k == 0) ? pulse_echo_start(s, c, room)
+				: min_f(s->pending.volts, room);
+		float sv = (k == 0 || k == 3) ? volts : -volts;
+		s->stage = (k + 1) & 3;
+		*up = (hfi_vec_t){bx + s->pending.axis.x * sv * norm, by + s->pending.axis.y * sv * norm};
+		*down = (hfi_vec_t){bx, by};
+		return true;
 	}
+	if (mode == HFI_CURVATURE) {
+		return pulse_curvature(s, c, up, down, room, norm, bx, by);
+	}
+	return pulse_carrier(s, c, up, down, room, norm, bx, by);
 }
 
-HFI_ICODE void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
+HFI_ICODE bool hfi_sat_pulse_mod(
+		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
+		float room, float norm, float bx, float by) {
 	if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
-		*up = *down = (hfi_vec_t){0};
-		return;
+		goto error;
 	}
 	if (UTILS_UNLIKELY(s->next != VOLTAGE || !finite_f(s->target))) {
-		*up = *down = (hfi_vec_t){0};
 		s->status = HFI_BAD_SAMPLE;
-		return;
+		goto error;
 	}
 	s->next = ADC_SEVEN;
-	if (UTILS_UNLIKELY((bits(room) - 1u) >= 0x7f7fffffu)) {
-		*up = *down = (hfi_vec_t){0};
+	// The positive finite encodings are 1..0x7f7fffff. Bias the upper
+	// endpoint to INT32_MAX for a single signed range check.
+	if (UTILS_UNLIKELY((int32_t)(bits(room) + 0x00800000u) <= 0x00800000)) {
 		s->status = HFI_NO_ROOM;
-		return;
+		goto error;
 	}
-	if (UTILS_LIKELY(s->status != HFI_ACQUIRING && axis_mode(s->cal.mode) && !HFI_PROBING(s))) {
-		hfi_carrier_t *t = &s->carrier;
+	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
+		return pulse_low_rate(s, c, up, down, room, norm, bx, by);
+	}
+	if (axis_mode(s->cal.mode)) {
+		if (UTILS_UNLIKELY(HFI_PROBING(s))) {
+			*up = *down = (hfi_vec_t){bx, by};
+			return true;
+		}
 		int k = s->stage;
-		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR && (k & 1)) {
+		if (hfi_sat_low_side(c) && (k & 1) && s->carrier.shape == HFI_PULSE_PAIR) {
+			hfi_carrier_t *t = &s->carrier;
 			hfi_pulse_t *p = &s->pending;
 			s->stage = (k + 1) & 7;
-			p->axis = s->prev.axis;
+			hfi_vec_t ax = s->prev.axis;
+			p->axis = ax;
 			float limit = room * (1.f / 1.7f);
-			p->volts = clip_f(-s->prev.volts, -limit, limit);
+			float v = clip_f(-s->prev.volts, -limit, limit);
+			p->volts = v;
 			bool change = (s->stage || !s->slot_mode) && (scramble(t) & 1u);
-			t->flip = (p->volts > 0.f) != change;
-			*up = scale(p->axis, 1.3f * p->volts);
-			*down = scale(p->axis, (change ? -.7f : -1.7f) * p->volts);
-			return;
+			t->flip = (v > 0.f) != change;
+			hfi_vec_t u = scale(ax, 1.3f * v);
+			hfi_vec_t d = scale(ax, (change ? -.7f : -1.7f) * v);
+			*up = add((hfi_vec_t){bx, by}, scale(u, norm));
+			*down = add((hfi_vec_t){bx, by}, scale(d, norm));
+			return true;
 		}
-		*up = *down = (hfi_vec_t){0};
-		pulse_axis(s, c, room, up, down);
-		return;
+		return pulse_axis(s, c, up, down, room, norm, bx, by);
 	}
+	return pulse_non_axis(s, c, up, down, room, norm, bx, by);
+
+error:
 	*up = *down = (hfi_vec_t){0};
-	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
-		pulse_scan(s, c, room, up, down);
-	} else if (!axis_mode(s->cal.mode)) {
-		pulse_non_axis(s, c, room, up, down);
-	}
+	return false;
+}
+
+HFI_COLD void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
+	hfi_sat_pulse_mod(s, c, up, down, room, 1.f, 0.f, 0.f);
 }
 
 float hfi_sat_rotating_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
