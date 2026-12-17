@@ -190,7 +190,7 @@ typedef struct {
 typedef struct {
 	float trim, moving, extra, inv_sal;
 	float noise, speed, target, age;
-	float spread;
+	float spread, elapsed;
 	bool center, releasing, precise;
 } hfi_level_t;
 
@@ -287,7 +287,7 @@ typedef struct {
 
 	hfi_sample_t sample[2];
 	hfi_vec_t artifact[2], last_delta[2], last_dv;
-	float last_i[3], down_duty[3], down_areas[3];
+	float last_i[3], down_duty[3], down_bus;
 	hfi_vec_t peak, end;
 	union {
 		hfi_evidence_t prior;
@@ -416,17 +416,15 @@ static inline float hfi_sat_pulse_lq(const hfi_settings_t *c, float q, float tar
 	return l > floor ? l : floor;
 }
 
-// A short probe may see the line begin to turn before the fitted
-// angle crosses zero. Its slope at q = 1 is a + 5b/9. Require a
-// positive bend and (Lq - Ld) Iref above the magnet flux. If the
-// reference already reaches the damping region, keep the stronger
-// requirement on the fitted angle itself.
+// The bend at the reference current matters even when the fitted angle
+// is still small. For q * (a + b*q^2 / (1 + 2*q^2)), the slope there is
+// a + 5b/9. Require a stronger slope if the reference is already in the
+// region where we reduce the current-loop gain.
 static inline bool hfi_sat_large_tilt(const hfi_sat_t *s) {
-	float a = s->cal.a;
-	float b = s->cal.b;
 	float x = s->lq_i_over_flux;
-	return b > 0.f && (x > 2.5f ? a + b * (1.f / 3.f) > .35f :
-			a + b * (5.f / 9.f) > 0.f && s->saliency * x > 1.f);
+	float slope = s->cal.a + (5.f / 9.f) * s->cal.b;
+	return s->cal.b > 0.f && (x > 2.5f ? slope > .35f :
+			slope > 0.f && s->saliency * x > 1.f);
 }
 
 // The rotating carrier uses several currents to suppress ripple. With a

@@ -591,10 +591,59 @@ static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
 // One copy of foc_svm and the settling window for both halves of the PWM period.
 HFI_ICODE static __attribute__((noinline)) bool svm_and_window(
 		const hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3], hfi_vec_t mod, bool up) {
+#if defined(HFI_SAT_LOW_SIDE) && HFI_SAT_LOW_SIDE
+	// Work in line-to-line ticks with phase C at a positive origin.
+	// Even at full modulation every count fits between zero and 4*top.
+	uint32_t top = m->p_svm_top;
+	uint32_t origin = 2u * top;
+	float scale = 2.f * m->p_svm_half_top;
+	float base = 2.f * scale + .5f;
+	float x = mod.x * scale;
+	float half_y = mod.y * m->p_svm_beta_gain;
+	if (UTILS_UNLIKELY(!(mod.x * mod.x + mod.y * mod.y <= 1.f))) {
+		return false;
+	}
+	uint32_t b = (uint32_t)(base + (half_y + half_y));
+	// Round B - C first so its error stays on beta.
+	uint32_t a = (uint32_t)(base + (x + .5f * ((float)b - 2.f * scale)));
+	uint32_t lo = a < b ? a : b;
+	uint32_t hi = a > b ? a : b;
+	if (lo > origin) {
+		lo = origin;
+	}
+	if (hi < origin) {
+		hi = origin;
+	}
+	uint32_t span = hi - lo;
+	if (UTILS_UNLIKELY(!hfi_sat_active(&h->sat) || top > UINT16_MAX || span > top)) {
+		return false;
+	}
+	uint32_t mid = (top - span) / 2;
+	uint32_t c = origin;
+	uint32_t ceiling = lo + m->p_svm_t_max - mid;
+	if (UTILS_UNLIKELY(hi > ceiling)) {
+		a = a > ceiling ? ceiling : a;
+		b = b > ceiling ? ceiling : b;
+		c = origin > ceiling ? ceiling : origin;
+		span = ceiling - lo;
+	}
+	uint32_t margin = HFI_SAT_SETTLE_TICKS;
+	uint32_t target;
+	if (UTILS_UNLIKELY(span + margin > top ||
+			!hfi_sat_window_start(&h->sat, top, margin, mid, span, up, &target))) {
+		return false;
+	}
+	uint32_t shift = target - lo;
+	duty[0] = a + shift;
+	duty[1] = b + shift;
+	duty[2] = c + shift;
+	return true;
+#else
 	foc_svm(mod.x, mod.y, m, duty, duty + 1, duty + 2);
 	uint32_t top = m->p_svm_top;
 	uint32_t margin = hfi_sat_margin(&h->sat, &h->cfg, top);
 	return !margin || hfi_sat_place(&h->sat, duty, top, margin, up);
+#endif
 }
 
 #ifdef HFI_FOC_SPLIT

@@ -95,6 +95,19 @@ HFI_COLD_OS void foc_flux_stop(motor_all_state_t *motor) {
 	f->tracking = false;
 }
 
+// Share one reciprocal between the dead-time soft sign and the two
+// saturation terms, 1/s_sat and 1/(bias+s_sat).
+static inline float saturation_reciprocals(float ld, float d_dead, float s_sat, float bias,
+		float *t, float *inv_sum) {
+	float s1 = bias + s_sat;
+	float s_s1 = s_sat * s1;
+	float inv_p1 = 1.f / (d_dead * s_s1);
+	float inv_ss1 = inv_p1 * d_dead;
+	*t = inv_ss1 * s1;
+	*inv_sum = inv_ss1 * s_sat;
+	return ld * (inv_p1 * s_s1);
+}
+
 void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase,
 		float i_alpha, float i_beta, float dt) {
 	const mc_configuration *conf = motor->m_conf;
@@ -124,8 +137,9 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float id = c * i_alpha + s * i_beta;
 	float iq = c * i_beta - s * i_alpha;
 
-	// Share one reciprocal between the dead-time soft sign and the
-	// two saturation terms, 1/s_sat and 1/(bias+s_sat).
+	// At fixed stationary current, (Id, Iq)' = (Iq, -Id). Write
+	// psi_q = sec * Iq and Ldq = -cross_slope * Iq, including at Iq = 0.
+	// Keep the local q slope separately for the current controller.
 	float dead = f->dead;
 	float vbus_dt = st->v_bus * dt;
 	float d_dead = max_f(1e-12f, vbus_dt * dead);
@@ -138,60 +152,59 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float cross_lq = f->cross * lq0;
 	float iron0 = lq0 - leak;
 	float path = iron0 - cross_lq * id;
-	// On strongly saturated IPMs bound the shared d-axis saturation
-	// inside the q-axis square root. The second inequality keeps
-	// bias above half of the zero-current iron inductance for all Id.
-	bool curved = leak < .5f * ld && knee * k * iron0 > cross_lq * cross_lq;
-	float bias = 1.f, z = 0.f;
-	float q_load = knee * iq2;
-	if (curved) {
-		float load_d = id * ld * motor->p_flux_linkage_inv;
-		z = .25f * load_d * load_d;
-		bias = path + .5f * (knee * k * id) * id * (1.f + z);
-		q_load *= path * path;
-	}
-	float s_sat = knee > 0.f ? sqrtf(bias * bias + q_load) : 1.f;
-	float s1 = bias + s_sat;
-	float s_s1 = s_sat * s1;
-	float inv_p1 = 1.f / (d_dead * s_s1);
-	float inv = ld * (inv_p1 * s_s1);
-	float inv_ss1 = inv_p1 * d_dead;
-	float t = inv_ss1 * s1;
-	float inv_sum = inv_ss1 * s_sat;
+	float inv, psi_d, sec, lqq, cross_slope;
 
-	// Differentiate one co-energy surface with respect to Id and Iq.
-	// The q iron term is W = path^2 Iq^2 / (s_sat + bias), with
-	// s_sat = sqrt(bias^2 + knee path^2 Iq^2) and bias = path + knee F(Id).
-	// It agrees with the linear expansion at small Id and prevents
-	// negative incremental Lq near the d axis at large current.
-	float ldq, lqq, psi_d, psi_q;
-	if (curved) {
-		// F = K Id^2 (1+z)/2. Its two derivatives are K Id (1+2z)
-		// and K (1+6z). Include both for the full angle derivative.
+	// Bound d-axis saturation inside the q-axis square root on IPMs.
+	// The second inequality keeps bias above half the unloaded iron
+	// inductance. Test the live coefficients even during a model change.
+	if (leak < .5f * ld && knee * k * iron0 > cross_lq * cross_lq) {
+		float load_d = id * ld * motor->p_flux_linkage_inv;
+		float z = .25f * load_d * load_d;
+		float kd = knee * k * id;
+		float bend = .5f * kd * id * (1.f + z);
+		float bias = path + bend;
+		float s_sat = sqrtf(bias * bias + knee * iq2 * (path * path));
+		float t, inv_sum;
+		inv = saturation_reciprocals(ld, d_dead, s_sat, bias, &t, &inv_sum);
+
+		// Wq = path^2 Iq^2 / (s_sat + bias). In the derivatives
+		// the path and bias slopes enter as (path * bend' -
+		// path' * bend) / s_sat. Reuse bend instead of expanding it.
 		float ratio = bias * t;
 		float proj = path * t;
 		float iron = path * proj;
-		float k1 = k * (1.f + 2.f * z);
-		float mixed = (knee * id * t) * (path * k1 + .5f * cross_lq * id * k * (1.f + z));
-		psi_d = obs->lambda_est + (ld - k1 * (1.f - ratio)) * id -
+		float k_drop = k * (1.f - ratio);
+		float slope = 1.f + 2.f * z;
+		float bend_slope = (path * (kd * slope) + cross_lq * bend) * t;
+		psi_d = obs->lambda_est + (ld - slope * k_drop) * id -
 				cross_lq * iq2 * proj * (1.f - path * inv_sum);
-		psi_q = (leak + iron) * iq;
-		ldq = -iq * proj * (cross_lq + ratio * mixed);
+		sec = leak + iron;
+		cross_slope = proj * (cross_lq + ratio * bend_slope);
 		lqq = leak + iron * ratio * ratio;
-		ld += iq2 * t * mixed * mixed - k * (1.f + 6.f * z) * (1.f - ratio);
+		ld += iq2 * t * bend_slope * bend_slope - (1.f + 6.f * z) * k_drop;
 	} else {
-		// Linear expansion of the iron term with F = K Id^2 / 2.
+		// Linear expansion with F = coupling * Id^2 / 2.
+		float s_sat = knee > 0.f ? sqrtf(1.f + knee * iq2) : 1.f;
+		float t, inv_sum;
+		inv = saturation_reciprocals(ld, d_dead, s_sat, 1.f, &t, &inv_sum);
 		float iron = path * t;
 		ld -= k * (1.f - t);
 		float t2 = t * t;
 		float cs = (k * id) * (knee * t2 * t);
 		float id_cs = id * cs;
 		float half_id_cs = .5f * id_cs;
-		ldq = -(cross_lq * t + cs) * iq;
+		cross_slope = cross_lq * t + cs;
 		psi_d = obs->lambda_est + ld * id - cross_lq * (iq2 * inv_sum);
-		psi_q = (leak + iron - half_id_cs) * iq;
+		sec = leak + iron - half_id_cs;
 		lqq = (leak + id_cs) + (iron - (id_cs + half_id_cs)) * t2;
 	}
+
+	// Contract the Hessian with (Iq, -Id) before rotating to the
+	// stationary frame. Use the unclamped slope for this derivative.
+	float psi_q = sec * iq;
+	float gd = iq * (ld - sec + cross_slope * id);
+	float gq = psi_d - cross_slope * iq2 - lqq * id;
+	f->lqq = max_f(leak, lqq);
 	f->psi_d = psi_d;
 	f->psi_q = psi_q;
 
@@ -266,11 +279,6 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	x += da;
 	y += db;
 
-	// g is the angle derivative at fixed stationary current. Rotate it
-	// once into the stationary frame shared by the two residuals.
-	float gd = -psi_q + ld * iq - ldq * id;
-	float gq = psi_d + ldq * iq - lqq * id;
-	f->lqq = max_f(leak, lqq);
 	float inv_pm = motor->p_flux_linkage_inv;
 	float r_iq = r * iq;
 	float copper = fabsf(r_iq) * inv_pm;
@@ -349,9 +357,12 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 		float inv_load = inv_lr * d_rbias;
 		float pm_lim = .16f * pm;
 		// At high Iq most of the residual can be uncertainty in iron saturation.
-		obs->lambda_est = clip_f(
-				obs->lambda_est + (.5f * rate) * gq_n * radial * inv_load,
-				pm - pm_lim, pm + pm_lim);
+		// Most estimates are interior. Form only the bound we reach.
+		float estimate = obs->lambda_est + (.5f * rate) * gq_n * radial * inv_load;
+		if (UTILS_UNLIKELY(fabsf(estimate - pm) > pm_lim)) {
+			estimate = estimate > pm ? pm + pm_lim : pm - pm_lim;
+		}
+		obs->lambda_est = estimate;
 	}
 	float delta = clip_f(4.f * sensitivity * radial * inv_pm, -.4f, .4f);
 	// At steady speed sensitivity follows Iq / omega. Slow adaptation

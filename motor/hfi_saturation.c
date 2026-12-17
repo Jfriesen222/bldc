@@ -368,6 +368,7 @@ HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 		moving = max_c(0.f, 1.f - (1.f - moving) * inv);
 		trim = max_c(0.f, 1.f - (1.f - trim) * inv);
 	}
+	s->level.elapsed = 0.f;
 	s->level.trim = -.23f;
 	s->level.moving = moving;
 	s->level.extra = trim - moving;
@@ -497,22 +498,75 @@ HFI_INLINE hfi_vec_t edge_areas(float d0, float d1, float d2, float *a0, float *
 	return (hfi_vec_t){e0, v};
 }
 
-// On low-side hardware only the estimate of diode conduction needs
-// the hidden V7 current. Interpolate it between two actual V0 readings
-// with an allowance for the unequal volt-seconds of the two halves.
+// On low-side shunts each voltage observation spans two half-periods.
+// The current at V7 cancels when the edge equations are expanded. For
+// one leg, e = 3 * duty - sum(duty), w = sum of its two absolute duty
+// differences. The two edge currents share one slope and one midpoint.
+// Clamp each diode transition separately before summing in phase space.
+HFI_INLINE float edge_pair(float old, float now, float d, float down,
+		float e, float f, float span, float down_span, float step, float gain) {
+	float gradient = now - old - step * (e + f);
+	float sum = old + now;
+	float up = sum + gradient * d + step * (f + span);
+	float dn = sum - gradient * down - step * (e + down_span);
+	return clip_f(up * gain, -1.f, 1.f) + clip_f(dn * gain, -1.f, 1.f);
+}
+
+HFI_INLINE hfi_vec_t phase_vector(float a, float b, float c) {
+	return (hfi_vec_t){(2.f * a - b - c) * (1.f / 3.f), (b - c) * (float)ONE_BY_SQRT3};
+}
+
+HFI_INLINE hfi_vec_t pulse_voltage(const hfi_carrier_t *t, const hfi_settings_t *c) {
+	return hfi_sat_low_side(c) ? t->voltage[0] : add(t->voltage[0], t->voltage[1]);
+}
+
+HFI_INLINE void measured_pair(hfi_sat_t *s, const float abc[3], const float duty[3], float bus) {
+	float step = bus * (s->half_dt_inv_l * (1.f / 3.f));
+	float gain = .5f * s->inv_band;
+	float a = duty[0], b = duty[1], c = duty[2];
+	float d = s->down_duty[0], e = s->down_duty[1], f = s->down_duty[2];
+	float u = a - b, v = b - c, w = c - a;
+	float x = d - e, y = e - f, z = f - d;
+	float k0 = edge_pair(s->last_i[0], abc[0], a, d, u-w, x-z,
+			fabsf(u) + fabsf(w), fabsf(x) + fabsf(z), step, gain);
+	float k1 = edge_pair(s->last_i[1], abc[1], b, e, v-u, y-x,
+			fabsf(v) + fabsf(u), fabsf(y) + fabsf(x), step, gain);
+	float k2 = edge_pair(s->last_i[2], abc[2], c, f, w-v, z-y,
+			fabsf(w) + fabsf(v), fabsf(z) + fabsf(y), step, gain);
+	s->last_i[0] = abc[0];
+	s->last_i[1] = abc[1];
+	s->last_i[2] = abc[2];
+
+	float p = s->down_bus;
+	float a0 = a * bus + d * p;
+	float a1 = b * bus + e * p;
+	float a2 = c * bus + f * p;
+	float h = .5f * bus + .7f;
+	if (UTILS_UNLIKELY(s->cal.mode == HFI_ROTATING || s->cal.mode == HFI_SLOTS)) {
+		float factor = -h * s->dead_inv_l;
+		if (s->cal.mode == HFI_SLOTS) {
+			factor *= .80f;
+		}
+		hfi_vec_t dv = scale(phase_vector(k0, k1, k2), factor);
+		s->artifact[0] = scale(sub(s->last_delta[0], dv), .25f);
+		s->last_delta[0] = dv;
+		s->carrier.voltage[0] = phase_vector(a0, a1, a2);
+	} else {
+		float nd = h * s->dv;
+		s->carrier.voltage[0] = phase_vector(a0 + nd*k0, a1 + nd*k1, a2 + nd*k2);
+	}
+}
+
 HFI_ICODE static HFI_FAST void distortion(
 		hfi_sat_t *s, const hfi_settings_t *c, bool v7, const float abc[3], const float duty[3], float bus) {
-	// A low-side board never supplies a V7 current.
 	if (hfi_sat_low_side(c)) {
-		v7 = false;
+		measured_pair(s, abc, duty, bus);
+		return;
 	}
 	float step = bus * s->half_dt_inv_l;
 	hfi_response_t mode = s->cal.mode;
 	bool compensate = mode != HFI_ROTATING && mode != HFI_SLOTS;
 	float nd = (.5f * bus + .7f) * (UTILS_LIKELY(compensate) ? s->dv : -s->dead_inv_l);
-	if (UTILS_UNLIKELY(!compensate && hfi_sat_low_side(c) && mode == HFI_SLOTS)) {
-		nd *= .80f;
-	}
 	float inv_band = s->inv_band;
 	float step3 = (v7 ? (-1.f / 3.f) : (1.f / 3.f)) * step;
 
@@ -525,28 +579,12 @@ HFI_ICODE static HFI_FAST void distortion(
 
 	float nd_third = nd * (1.f / 3.f);
 	float nd_s3 = nd * (float)ONE_BY_SQRT3;
-	float r0 = 0.f, r1 = 0.f, r2 = 0.f;
-	if (hfi_sat_low_side(c)) {
-		float dd0 = s->down_duty[0], dd1 = s->down_duty[1], dd2 = s->down_duty[2];
-		float df0 = dd0 - d0, df1 = dd1 - d1, df2 = dd2 - d2;
-		float mean = (df0 + df1 + df2) * (1.f / 3.f);
-		float hs = .5f * step;
-		float m0 = .5f * (s0 + c0) + hs * (df0 - mean);
-		float m1 = .5f * (s1 + c1) + hs * (df1 - mean);
-		float m2 = .5f * (s2 + c2) + hs * (df2 - mean);
-		// down_areas stores three times the edge areas.
-		r0 = clip_f((m0 + (s0 - m0) * dd0 - step3 * s->down_areas[0]) * inv_band, -1.f, 1.f);
-		r1 = clip_f((m1 + (s1 - m1) * dd1 - step3 * s->down_areas[1]) * inv_band, -1.f, 1.f);
-		r2 = clip_f((m2 + (s2 - m2) * dd2 - step3 * s->down_areas[2]) * inv_band, -1.f, 1.f);
-		s0 = m0;
-		s1 = m1;
-		s2 = m2;
-	}
+	hfi_vec_t previous = s->last_dv;
 
 	float a0, a1, a2;
 	hfi_vec_t u = edge_areas(d0, d1, d2, &a0, &a1, &a2);
 
-	if (!hfi_sat_low_side(c) && v7) {
+	if (v7) {
 		float tmp;
 		tmp = s0; s0 = c0; c0 = tmp;
 		tmp = s1; s1 = c1; c1 = tmp;
@@ -556,31 +594,18 @@ HFI_ICODE static HFI_FAST void distortion(
 	float k1 = clip_f((s1 + (c1 - s1) * d1 + step3 * a1) * inv_band, -1.f, 1.f);
 	float k2 = clip_f((s2 + (c2 - s2) * d2 + step3 * a2) * inv_band, -1.f, 1.f);
 
-	if (hfi_sat_low_side(c)) {
-		// Low-side reducers use only the sum of the two half-period voltages.
-		// Project both edge corrections once, with the V0 voltage.
-		k0 += r0;
-		k1 += r1;
-		k2 += r2;
-	}
-
 	if (UTILS_LIKELY(compensate)) {
 		// Apply the diode drop in phase coordinates before taking differences.
 		float f0 = bus * d0 + nd * k0;
 		float f1 = bus * d1 + nd * k1;
 		float f2 = bus * d2 + nd * k2;
-		s->carrier.voltage[v7] = (hfi_vec_t){
-			(2.f * f0 - f1 - f2) * (1.f / 3.f),
-			(f1 - f2) * (float)ONE_BY_SQRT3
-		};
+		s->carrier.voltage[v7] = phase_vector(f0, f1, f2);
 	} else {
 		float ex = (2.f * k0 - k1 - k2) * nd_third;
 		float ey = (k1 - k2) * nd_s3;
-		hfi_vec_t delta = {ex, ey};
-		if (!hfi_sat_low_side(c)) {
-			delta = add(s->last_dv, delta);
-			s->last_dv = (hfi_vec_t){ex, ey};
-		}
+		hfi_vec_t edge = {ex, ey};
+		s->last_dv = edge;
+		hfi_vec_t delta = add(previous, edge);
 		s->artifact[v7] = scale(sub(s->last_delta[v7], delta), .25f);
 		s->last_delta[v7] = delta;
 		s->carrier.voltage[v7] = (hfi_vec_t){
@@ -754,7 +779,6 @@ HFI_ICODE_SINGLE static HFI_FAST void regulate_level(hfi_sat_t *s, float dt) {
 		l->trim = min_f(l->trim, 0.f);
 	}
 	l->target += min_f(1.f, 275.f * dt) * step;
-	l->age += dt;
 	float speed = fabsf(l->speed);
 	float limit = l->moving;
 	// The hold allowance vanishes at 18 rad/s. It can only raise
@@ -872,7 +896,19 @@ HFI_INLINE bool adc_v7_work(hfi_sat_t *s, const hfi_settings_t *c) {
 			return true;
 		}
 		float dt = pair ? 2.f * c->dt : c->dt;
-		regulate_level(s, dt);
+		hfi_level_t *l = &s->level;
+		l->age += dt;
+		float step = s->target - l->target;
+		// Amplitude adapts over milliseconds. Keep the angle, current and
+		// fault checks at full rate and restore the probe at a load step.
+		float elapsed = l->elapsed + dt;
+		if (elapsed >= 196e-6f || s->missing ||
+				fabsf(step) * s->inv_current > .25f) {
+			l->elapsed = 0.f;
+			regulate_level(s, elapsed);
+		} else {
+			l->elapsed = elapsed;
+		}
 		hfi_response_t mode = s->cal.mode;
 		if (mode == HFI_AXIS_SIX || s->slot_mode || (axis_mode(mode) && c->ld > .90f * c->lq)) {
 			adc_v7_bias(s, c, dt, pair, reduced);
@@ -1000,14 +1036,10 @@ HFI_INLINE hfi_vec_t adc_v0_tracking(hfi_sat_t *s, const hfi_settings_t *c,
 }
 
 HFI_INLINE void low_side_v7_voltage(hfi_sat_t *s, const float duty[3], float bus) {
-	float d0 = duty[0], d1 = duty[1], d2 = duty[2];
-	s->down_duty[0] = d0;
-	s->down_duty[1] = d1;
-	s->down_duty[2] = d2;
-	hfi_vec_t u = edge_areas(d0, d1, d2, s->down_areas, s->down_areas + 1, s->down_areas + 2);
-	float b3 = bus * (1.f / 3.f);
-	s->carrier.voltage[1] = (hfi_vec_t){u.x * b3, u.y * ((3.f * (float)ONE_BY_SQRT3) * b3)};
-}
+	s->down_duty[0] = duty[0];
+	s->down_duty[1] = duty[1];
+	s->down_duty[2] = duty[2];
+	s->down_bus = bus;}
 
 HFI_ICODE HFI_HOT bool hfi_sat_v7(
 		hfi_sat_t *s, const hfi_settings_t *c, const float abc[3], const float duty[3], float bus) {
@@ -1827,7 +1859,7 @@ static HFI_NOINLINE void echo_group(hfi_sat_t *s, const hfi_settings_t *c, hfi_v
 static HFI_NOINLINE void reduce_echo(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_carrier_t *t = &s->carrier;
 	int i = t->ready - 1;
-	hfi_vec_t voltage = scale(add(t->voltage[0], t->voltage[1]), .25f);
+	hfi_vec_t voltage = scale(pulse_voltage(t, c), .25f);
 	if (i < 3) {
 		t->echo_v[i] = voltage;
 	} else {
@@ -2096,7 +2128,7 @@ static HFI_FAST bool reduce_axis_pair(
 HFI_ICODE static HFI_FAST bool reduce_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_carrier_t *t = &s->carrier;
 	bool low = long_pulse(s, c);
-	hfi_vec_t voltage = low ? add(t->voltage[0], t->voltage[1]) : t->voltage[1];
+	hfi_vec_t voltage = low ? pulse_voltage(t, c) : t->voltage[1];
 	t->input.duty = scale(sub(t->base, voltage), .5f);
 	t->base = low ? voltage : t->voltage[0];
 	float in_volts = t->input.volts;
@@ -2146,14 +2178,14 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 		// Preserve the observed tilt near the upper calibration knot.
 		// A reversed slope can cross through zero and continue beyond
 		// the reference current. A small cubic on a short probe range
-		// needs a later knee. For a clear rising response, scale the
-		// knee with the measured cubic down to the shortest probe.
+		// needs a later knee. Include the signed linear term when the
+		// response is rising. The slope test keeps a + 3b/4 positive.
 		float b = s->cal.b;
 		float k = 2.f;
 		bool rising = hfi_sat_large_tilt(s);
 		if (rising || (s->cal.a < 0.f && b > 0.f)) {
 			q = clip(t->operating.y, -3.5f, 3.5f);
-			k = min_c(2.f, (rising ? 0.f : .18f) + .75f * b);
+			k = min_c(2.f, (rising ? s->cal.a : .18f) + .75f * b);
 			b *= (1.f + .35f * k) * (1.f / 1.7f);
 		}
 		float q2 = q * q;
@@ -2357,7 +2389,7 @@ static HFI_FAST void reduce_carrier(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_vec_t v0 = s->sample[0].ab;
 	hfi_vec_t v7 = s->sample[1].ab;
 	t->fresh = false;
-	hfi_vec_t x = add(t->voltage[0], t->voltage[1]);
+	hfi_vec_t x = pulse_voltage(t, c);
 	reg0 = scale(sub(t->div[0], x), .25f);
 	t->div[0] = x;
 	if (!hfi_sat_low_side(c)) {
@@ -2449,7 +2481,7 @@ static HFI_NOINLINE void reduce_curvature(hfi_sat_t *s, const hfi_settings_t *c)
 	hfi_vec_t v7 = t->seven[0];
 	hfi_vec_t v = t->voltage[0];
 	if (hfi_sat_low_side(c) || !HFI_PROBING(s)) {
-		v = add(v, t->voltage[1]);
+		v = pulse_voltage(t, c);
 	}
 	int gap = HFI_PROBING(s) ? 0 : t->index;
 	int stage = t->ready;
