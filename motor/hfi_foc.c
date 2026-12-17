@@ -109,7 +109,7 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 		h->crossover = min_f(h->crossover, max_f(30.f, cap));
 	}
 	h->r_inv_pm = (flux_active(m) ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
-	h->emf_dead_scale = foc_deadtime_fundamental(c);
+	h->emf_dead_scale = foc_deadtime_fundamental(foc_deadtime_fraction(c));
 }
 
 // Compare with the running carrier. The configuration may have been

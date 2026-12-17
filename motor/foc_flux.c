@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Flux observer for a salient machine with magnetic saturation.
 #include "foc_math.h"
-#ifdef USE_STDPERIPH_DRIVER
-#include "hw.h" // V0/V7 sample timing depends on the shunt layout.
-#endif
 #include <math.h>
 #include "hfi_math.h"
 
@@ -17,6 +14,7 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, const foc_flux_state_t *
 	live->cross = model->cross;
 	live->coupling = model->coupling;
 	live->gain = model->gain;
+	live->dead = model->dead;
 }
 
 HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
@@ -50,6 +48,7 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 	// of the pulse inductance can otherwise reverse the apparent
 	// saliency of a nearly round rotor at zero current.
 	f->ld = motor->p_ld * min_f(correction, 1.f);
+	f->dead = foc_deadtime_fraction(c);
 	f->gain = clip_f(1750.f * pm * sqrtf(max_f(0.f, .001f * c->foc_observer_gain)), 300.f, 4000.f);
 	if (c->foc_sat_comp > 0.f && (c->foc_sat_comp_mode == SAT_COMP_FACTOR ||
 			c->foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR)) {
@@ -127,7 +126,7 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 
 	// Share one reciprocal between the dead-time soft sign and the
 	// two saturation terms, 1/s_sat and 1/(bias+s_sat).
-	float dead = conf->foc_dt_us * (1e-6f * conf->foc_f_zv);
+	float dead = f->dead;
 	float vbus_dt = st->v_bus * dt;
 	float d_dead = max_f(1e-12f, vbus_dt * dead);
 	float knee = f->knee;
@@ -371,35 +370,4 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	// This estimate already refers to the sample instant. Cancel the
 	// normal half-sample lag adjustment, preserving a user offset trim.
 	*phase = f->angle + dt * (.5f * motor->m_pll_speed);
-}
-
-// The ADC samples at a zero vector and the new compares latch at the
-// following zero vector. Lead only the voltage by the time to its centre.
-// The Park transform must keep the angle at which current was sampled.
-void foc_flux_advance(motor_all_state_t *motor) {
-	motor_state_t *st = &motor->m_motor_state;
-	foc_flux_state_t *f = &motor->m_flux;
-	mc_foc_control_sample_mode mode = motor->m_conf->foc_control_sample_mode;
-	float lead = f->speed * motor->p_dt;
-#ifdef HW_HAS_PHASE_SHUNTS
-	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7) {
-		lead *= 1.5f;
-	}
-#endif
-	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
-		lead *= .75f;
-	}
-	if (UTILS_UNLIKELY(fabsf(lead) > .7f)) {
-		lead = lead > 0.f ? .7f : -.7f;
-	}
-	float u = lead * lead;
-	float s = lead * (1.f + u * (u * (1.f / 120.f) - 1.f / 6.f));
-	float c = 1.f + u * (u * (1.f / 24.f) - .5f);
-	float a = st->mod_alpha_raw, b = st->mod_beta_raw;
-	st->mod_alpha_raw = c * a - s * b;
-	st->mod_beta_raw = c * b + s * a;
-	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
-		f->first_alpha = st->mod_alpha_raw;
-		f->first_beta = st->mod_beta_raw;
-	}
 }
