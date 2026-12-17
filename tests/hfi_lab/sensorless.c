@@ -235,7 +235,7 @@ static void identify(bool standard, bool paired, float probe_scale) {
 		assembly_t a = {.job = {.method = "encoder", .profile = "warm_hold", .gain = .3, .volts = 1.}};
 		job_t *j = &a.job;
 		if (sscanf(line, "%31s %31s %d %d %lf %lf %lf %lf", j->motor, j->env, &j->seed, &j->board,
-				&j->angle, &j->freq, &a.loss, &a.margin) != 8) {
+				&j->angle, &j->freq, &a.loss, &a.margin) != 8 || !valid_rate(j->freq)) {
 			fprintf(stderr, "Invalid assembly %s", line);
 			exit(2);
 		}
@@ -611,7 +611,7 @@ static void run(int recipe, bool trace, bool fast, const setting_t *setting) {
 				&a->loss, &a->margin, &a->resistance, &a->current, &j->ld, &j->lq, &a->result, &a->measured,
 				&a->r_fit, &a->dead, &a->percent, &a->drop, &a->peak, &a->elapsed, command,
 				&u.sampling, &u.fraction, &u.speed, &u.initial_angle, &u.initial_speed, &u.heat, &u.seconds);
-		bool valid = fields == (recipe == CURVE ? 20 : 28) && !a->result && a->resistance > 0. &&
+		bool valid = fields == (recipe == CURVE ? 20 : 28) && valid_rate(j->freq) && !a->result && a->resistance > 0. &&
 				a->r_fit > 0. && j->ld > 0. && j->lq > 0. && a->margin > 0.;
 		if (recipe == CURVE && valid) {
 			curve(&u);

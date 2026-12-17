@@ -313,7 +313,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 			.pm = drift ? .00416 : m->pm, // Preserve the original measurement after remanence changes.
 			.max_current = m->rated,
 			.bus = cfg->bus,
-			.f_zv = cfg->zv * j->freq,
+			.f_zv = drive_rate(cfg->zv, j->freq),
 			.samples = 16,
 			.start_count = 0,
 			.ambiguity = FOC_AMB_MODE_SIX_VECTOR};
@@ -384,7 +384,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 			unknown(board);
 		}
 		s->bus = inv->bus = 23.5;
-		s->f_zv = 23000.f;
+		s->f_zv = j->freq > 2. ? j->freq : 23000.f;
 		s->max_current = fminf(60.f, s->max_current);
 	} else if (bench) {
 		board = "60_mk3";
@@ -392,7 +392,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		if (!(s->bus >= 22. && s->bus <= 25.8 && cfg->bus <= 100.)) {
 			unknown(bench);
 		}
-		s->f_zv = 30000.f * j->freq;
+		s->f_zv = drive_rate(30000., j->freq);
 		s->max_current = fminf(120.f, s->max_current);
 	}
 	double lsb = cfg->adc;

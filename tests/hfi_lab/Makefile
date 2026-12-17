@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := all
 ROOT := ../..
-BUILD ?= $(ROOT)/build/hfi_lab/native
+BUILD ?= $(ROOT)/build/hfi_lab/native$(if $(ZV),-$(ZV))
 AWK ?= awk
 CPPFLAGS := -I$(BUILD) -I../virtual_motor -I$(ROOT) -I$(ROOT)/motor -I$(ROOT)/util \
 	-DNO_STM32 -DHW_HAS_3_SHUNTS
@@ -120,7 +120,7 @@ OBS_FILES := $(addprefix observer-,$(addsuffix .csv,$(OBS_ORDER)))
 
 $(BUILD)/observer.plan: $(BUILD)/lab sensorless.awk Makefile
 	$(BUILD)/lab limits >$(BUILD)/observer-limits.csv
-	$(AWK) $(OBS_PLAN) -f sensorless.awk $(BUILD)/observer-limits.csv >$@.tmp
+	$(AWK) $(OBS_PLAN) -v fixed="$(ZV)" -f sensorless.awk $(BUILD)/observer-limits.csv >$@.tmp
 	mv $@.tmp $@
 
 $(BUILD)/observer.in: $(BUILD)/observer.plan $(BUILD)/sensorless
@@ -324,8 +324,8 @@ margin: margin-phase margin-low
 $(BUILD)/margin.plan: $(BUILD)/lab study.awk Makefile
 	$(BUILD)/lab limits >$(BUILD)/limits.csv
 	@set -e; motors=$$($(AWK) -F, 'NR > 1 {print $$1}' $(BUILD)/limits.csv | paste -sd ' ' -); \
-	for rate in 30000 40000; do \
-		$(AWK) -v motors="$$motors lrk_hy skate_hy drift" -v hz=$$rate -v shared=1 -f study.awk; \
+	for rate in $(or $(ZV),30000 40000); do \
+		$(AWK) -v motors="$$motors lrk_hy skate_hy drift" -v hz=$$rate -v fixed="$(ZV)" -v shared=1 -f study.awk; \
 	done >$@.tmp
 	mv $@.tmp $@
 

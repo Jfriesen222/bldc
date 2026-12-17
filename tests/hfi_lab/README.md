@@ -25,6 +25,8 @@ make -C tests/hfi_lab -j3 test
 
 The first target builds phase and three-low-side shunt variants. It checks physics, fault handling, observer handover and configuration persistence, replays MK3 ADC scans and a saved field trajectory, fits the dispersive model, analyzes idle current records and runs a small paired regression. A fresh build takes its stock HFI functions from the local firmware sources using [extract.awk](extract.awk).
 
+For a fixed zero-vector frequency, use `make -C tests/hfi_lab ZV=30000 margin` for HFI or `make -C tests/hfi_lab ZV=30000 observer` for the flux estimator. Both calibrate and drive at the requested rate. With `ZV` omitted they test each motor at its nominal frequency and at 4/3 of that frequency. Some high-voltage models normally run at 8 or 16 kHz. In the plans, a rate of 2 or less is a multiplier, and values from 4000 to 60000 are in Hz. Each fixed rate has its own default output directory.
+
 | Additional target | Work |
 | --- | --- |
 | `hairpin` and `hairpin-verify` | Five SIA155 scenarios at two rates, plus independent winding and energy checks. |

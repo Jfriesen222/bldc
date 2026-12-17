@@ -10,10 +10,10 @@ BEGIN {
 function assembly(name,    b, v, id, a) {
 	if (motors && name !~ ("^(" motors ")$")) return
 	serial++
-	for (b = 1; b <= n; b++) for (v = 0; v <= 1; v++) {
+	for (b = 1; b <= n; b++) for (v = 0; v <= (fixed ? 0 : 1); v++) {
 		id = seed + 10000 * serial + 1000 * b + 100 * v
 		a = (id * .01732 + 237.508 * serial + 113.89 * b + 163.64 * v) % 360
-		printf "%s %s %d %d %.7f %.12g %s %s\n",name,env[b],id+2,id,a,1+v/3,$3,$6
+		printf "%s %s %d %d %.7f %.12g %s %s\n",name,env[b],id+2,id,a,(fixed ? fixed : 1+v/3),$3,$6
 	}
 }
 

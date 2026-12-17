@@ -103,7 +103,7 @@ static void margin_trial(job_t j, unsigned i, int code) {
 
 int campaign(bool margin) {
 	if (margin) {
-		puts("shunts,motor,env,profile,seed,rate_factor,angle,load,cal_error,mode,invert,a,b,ld,lq,"
+		puts("shunts,motor,env,profile,seed,rate,angle,load,cal_error,mode,invert,a,b,ld,lq,"
 			 "ready_ms,rms_deg,peak_deg,peak_pu,ripple_pu,loss_w,copper_w,iq,iq_error,torque,request,reference,"
 			 "aborted,outside,early,clipped,pass");
 	} else {
@@ -118,7 +118,7 @@ int campaign(bool margin) {
 		if (n == EOF) {
 			return count && feof(stdin) ? 0 : 2;
 		}
-		if (n != 6 || j.board < 0 || j.board > 1000000000 || !(j.freq > 0 && j.freq <= 2) ||
+		if (n != 6 || j.board < 0 || j.board > 1000000000 || !valid_rate(j.freq) ||
 				!isfinite(j.angle) || !isfinite(angle)) {
 			return 2;
 		}

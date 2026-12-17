@@ -604,7 +604,7 @@ int main(int argc, char **argv) {
 		if ((fields != 11 && fields != 15 && fields != 17 && fields != 21 && fields != 24) || mode < 0 ||
 				mode > HFI_AXIS_SIX || j.ambiguity < 0 || j.ambiguity > 2 ||
 				(j.samples && j.samples != 8 && j.samples != 16 && j.samples != 32) ||
-				!(j.freq > 0 && j.freq <= 2) || !isfinite(j.angle) || !isfinite(j.amps) || !isfinite(j.erpm)) {
+				!valid_rate(j.freq) || !isfinite(j.angle) || !isfinite(j.amps) || !isfinite(j.erpm)) {
 			fprintf(stderr, "Expected a job with optional calibration, got %s", line);
 			return 2;
 		}

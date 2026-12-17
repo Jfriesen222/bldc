@@ -13,6 +13,16 @@ typedef struct {
 	hfi_cal_t cal;
 } job_t;
 
+// Older plans use a multiplier of the motor's nominal rate. For a fixed-rate
+// comparison supply the zero-vector frequency in Hz, including on HV machines.
+static inline bool valid_rate(double rate) {
+	return (rate > 0. && rate <= 2.) || (rate >= 4000. && rate <= 60000.);
+}
+
+static inline double drive_rate(double nominal, double rate) {
+	return rate > 2. ? rate : nominal * rate;
+}
+
 typedef struct {
 	machine_t motor;
 	double bus, adc, zv, loss;

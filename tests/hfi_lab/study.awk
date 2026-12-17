@@ -10,7 +10,7 @@ BEGIN {
 		variant = shared ? 0 : a
 		seed = base + 10*hz + 10000*variant + 1000*b + 100*r
 		t = (137.508*(shared ? 1 : a) + 47.02*b + 177.24*r + .0015*hz) % 360
-		printf "%s %s %d %.17g %.6f %.6f", m[a], env[b], seed, hz/30000, t, (t+73.31)%360
+		printf "%s %s %d %.17g %.6f %.6f", m[a], env[b], seed, (fixed ? hz : hz/30000), t, (t+73.31)%360
 		s = r ? -1 : 1
 		printf " %.6f %d 0", (t+123)%360, s
 		printf " %.6f %.1f 0", (t+43)%360, .8*s
