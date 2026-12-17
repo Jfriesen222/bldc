@@ -29,7 +29,7 @@ The `i`, `t` and `p` columns use A, N·m and dimensionless linkage squared. For 
 
 Swapping the two excursions of a diameter leaves its endpoint, even harmonics and number of samples unchanged in the memoryless limit. Dynamic effects still matter. Each pair of identical bytes in `0x4d4d7e7e` preserves opposite directions eight samples apart. The mask distributes the largest Fourier components of the two rotating scan sequences across frequencies. Only the shortest phase and V0 sweeps use the change. They also use 92% of the original voltage to limit the extra peak that can occur when successive excursions approach the same pole. Longer voltage-limited sweeps, calibration and the already coded slot scan keep their ordering and level.
 
-The original sweep can still be replayed from the saved MK3 calibration logs. A reordered sweep requires new currents. The adapter test uses the switching model for a standalone scan and keeps the measured samples for the original commissioning order. The geared capture follows the same convention.
+The original sweep can still be replayed from the saved MK3 calibration logs. A reordered sweep requires new currents. The adapter test uses the switching model for a complete calibration and keeps the measured samples for the original commissioning order. The geared capture follows the same convention.
 
 On 317 stationary assembly replays per layout, the new order and voltage changed 245 low-side and 226 phase sweeps. Mean paired changes in the strongest 250 Hz current band were −6.89 and −7.12 dB on those sweeps. Integrated main-band current changed by −0.74 and −0.76 dB. The strongest torque band changed by −6.11 and −5.78 dB. Neither peak current nor time to decision increased on those 634 replays.
 

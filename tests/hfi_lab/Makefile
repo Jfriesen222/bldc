@@ -37,6 +37,7 @@ compact:
 
 check: both settings adapter normal geared flux-check
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal
+	$(MAKE) LOW=1 BUILD=$(BUILD)/low adapter
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
 ifneq ($(COMPACT),1)
@@ -224,12 +225,16 @@ observer-grid: grid-layout
 		$(addprefix $(BUILD)/low/,$(OBS_FILES) $(GRID_FILES)) >$(BUILD)/observer-grid.csv.tmp
 	mv $(BUILD)/observer-grid.csv.tmp $(BUILD)/observer-grid.csv
 
+# Phase shunts are the single-motor MK3 with its recorded scans. Low-side
+# shunts are the dual-motor DUET XS60.
+ADAPTER_BOARD := $(if $(filter 1,$(LOW)),-DHFI_SAT_LOW_SIDE=1 -DHW_HAS_DUAL_MOTORS,-DHFI_SAT_LOW_SIDE=0)
 adapter: $(BUILD)/production.inc $(BOARD_PLANT)
 	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >$(BUILD)/adapter.inc
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_LOW_SIDE=0 \
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
 		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
+		$(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(ROOT)/util/buffer.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/adapter
-	gzip -dc data/mk3_scans.txt.gz | $(BUILD)/adapter
+	$(if $(filter 1,$(LOW)),$(BUILD)/adapter </dev/null,gzip -dc data/mk3_scans.txt.gz | $(BUILD)/adapter)
 
 $(BUILD):
 	mkdir -p $@
@@ -258,7 +263,7 @@ clean:
 	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/paired_conf
 	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal $(BUILD)/geared
 	rm -f $(addprefix $(BUILD)/,adapter.d normal.d geared.d stock_conf.d paired_conf.d)
-	rm -f $(BUILD)/low/normal $(BUILD)/low/normal.d
+	rm -f $(BUILD)/low/normal $(BUILD)/low/normal.d $(BUILD)/low/adapter $(BUILD)/low/adapter.inc $(BUILD)/low/adapter.d
 	rm -f $(BUILD)/flux-check $(BUILD)/flux-check.d
 	rm -f $(BUILD)/sensorless $(BUILD)/low/sensorless $(BUILD)/sensorless.d $(BUILD)/low/sensorless.d
 	rm -f $(BUILD)/grid-*.csv $(BUILD)/low/grid-*.csv

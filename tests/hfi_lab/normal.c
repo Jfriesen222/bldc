@@ -5,7 +5,7 @@
 #include <assert.h>
 #include "hfi_foc.h"
 static hfi_foc_t m_sat;
-static bool hfi_lab_active, stopped;
+static bool stopped;
 static float deadtime = 360e-9f;
 static void mcpwm_foc_stop_pwm(bool second) {
 	(void)second;
