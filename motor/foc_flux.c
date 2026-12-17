@@ -58,7 +58,11 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 		// Estimate leakage from the d-axis path. Only the remaining
 		// iron-dependent inductance rolls off. Solve for the knee
 		// that gives the requested drop of the full secant at PM/Lq.
-		f->leak = min_f(.5f * motor->p_ld, f->lq * min_f(.5f, .875f * one_m_drop));
+		float g = min_f(1.1f, motor->p_ld / f->lq);
+		float salient = clip_f((.48f - g) * 5.f, 0.f, 1.f);
+		float deep = salient * clip_f((drop - .08f) * 12.f, 0.f, 1.f);
+		float floor = (.5f - .22f * deep) * motor->p_ld;
+		f->leak = min_f(floor, f->lq * min_f(.5f, .875f * one_m_drop));
 		float part = f->leak / f->lq;
 		float ratio = (1.f - part) / (1.f - part - drop);
 		f->knee = (ratio * ratio - 1.f) * (scale * scale);
@@ -67,10 +71,12 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 		// shoulder. Use a bounded fit to the measured ratio. Both axes
 		// below share these coefficients to preserve reciprocity.
 		float shoulder = clip_f(correction - 1.20f, 0.f, .40f);
-		float g = min_f(1.1f, motor->p_ld / f->lq);
+		// A large drop together with strong saliency indicates that q
+		// loading also displaces magnet flux on the d axis.
 		float mixed = g * g + 3.5f * shoulder * g * (1.f - g);
 		f->cross = .22f * scale * mixed * (.35f + min_f(.65f, 2.f * strength));
-		f->coupling = max_f(-1.f, .23f - 4.f * shoulder) * motor->p_ld;
+		f->cross *= 1.f + 1.75f * deep;
+		f->coupling = max_f(-1.f, .23f - 4.f * shoulder + .10f * deep) * motor->p_ld;
 	}
 	publish(&motor->m_flux, f);
 }

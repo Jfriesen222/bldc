@@ -4,7 +4,7 @@
 #include "utils_math.h"
 #include <math.h>
 
-enum { ALIGN, LOW_CURRENT, RELEASE, SETTLE, AXES, SWING };
+enum { ALIGN, LOW_CURRENT, CHECK_SLOPE, RELEASE, SETTLE, AXES, SWING };
 
 // Out of line: calibration code is built for size.
 static __attribute__((noinline)) float min_f(float a, float b) {
@@ -61,7 +61,8 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 		float u = min_f(1.f, (float)n / t->ramp);
 		t->level = u * u * t->high;
 	} else {
-		float goal = t->stage == RELEASE ? 0.f : .38f * t->high;
+		float goal = t->stage == RELEASE ? 0.f :
+				(t->stage == CHECK_SLOPE ? .69f : .38f) * t->high;
 		t->level += clamp_abs(goal - t->level, t->high / ((t->stage == RELEASE ? 30 : 56) * ms));
 	}
 
@@ -83,6 +84,7 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 
 	float i = t->sum_i / samples;
 	float v = t->sum_v / samples;
+	int next = t->stage + 1;
 	if (t->stage == ALIGN) {
 		t->high_i = i;
 		t->high_v = v;
@@ -92,11 +94,24 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 		}
 		float r = (t->high_v - v) / (t->high_i - i);
 		float dead = (v - r * i) * .5625e6f * t->dt / bus;
-		if (!(r > .25f * t->initial_r && r < 1.25f * t->initial_r && dead > 0.f && dead < 2.f)) {
+		if (!(r > .125f * t->initial_r && r < 1.25f * t->initial_r && dead > 0.f && dead < 2.f)) {
 			return FLUX_INCONCLUSIVE;
 		}
 		t->resistance = r;
 		t->dead_us = dead;
+		// On high-voltage drives the switching loss can dominate the
+		// original V/I reading. Confirm a large correction at the midpoint
+		// before replacing R and the current controller's integral gain.
+		if (r > .25f * t->initial_r) {
+			next = RELEASE;
+		}
+	} else if (t->stage == CHECK_SLOPE) {
+		float di = t->high_i - i;
+		float expected = t->resistance * di;
+		if (!(di > .20f * t->high && di < .42f * t->high &&
+				fabsf(t->high_v - v - expected) < .12f * expected)) {
+			return FLUX_INCONCLUSIVE;
+		}
 	} else if (t->stage == RELEASE) {
 		bool small = small_response(t);
 		if (small) {
@@ -111,7 +126,7 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 	}
 	t->sum_i = t->sum_v = 0.f;
 	t->tick = 0;
-	t->stage++;
+	t->stage = next;
 	return FLUX_MEASURING;
 }
 
@@ -166,7 +181,8 @@ static __attribute__((noinline)) foc_flux_result swing(foc_flux_test_t *t, float
 	}
 	float i = (q - t->initial) * t->sign;
 	float di = i - t->prev;
-	float peak = .84f * t->current;
+	bool salient = (t->lq - t->ld) * t->current > 1.2f * t->pm;
+	float peak = (salient ? .82f : .84f) * t->current;
 	if (n) {
 		float step = t->dt * (voltage - .5f * t->resistance * (i + t->prev));
 		for (;;) {
@@ -207,17 +223,25 @@ static __attribute__((noinline)) foc_flux_result swing(foc_flux_test_t *t, float
 		t->flux += step;
 		t->prev = i;
 	}
-	float lead = small_response(t) ? .65f : .96f;
+	float lead = salient ? .8f : (small_response(t) ? .65f : .96f);
 	if (!t->turn && (i + max_f(0.f, lead * di) > peak || n >= 84)) {
 		t->turn = n;
 	}
 	if (n > 192 || (t->turn && i < 0.f) || (t->turn && t->edge < 2 && di < 0.f)) {
 		return FLUX_INCONCLUSIVE;
 	}
-	float v = t->turn ? -t->probe : t->probe;
-	if (!t->turn && i > .4f * t->current && di > .045f * t->current) {
+	// A highly salient rotor can lose most of its differential Lq in
+	// one ramp. Limit the next current step using the last measured
+	// slope. Start tapering before the first crossing on those motors.
+	float v = salient ? .83f * t->probe : t->probe;
+	if (t->turn) {
+		v = -v;
+	} else if (i > (salient ? .2f : .4f) * t->current &&
+			di > (salient ? .032f : .045f) * t->current) {
 		float slope = min_f(t->lq / t->dt, (voltage - t->resistance * i) / di);
-		v = min_f(v, i * t->resistance + max_f(.32f * v, (peak - i) * slope * (1.f / 3.f)));
+		float step = salient ? min_f(.085f * t->current, .35f * (peak - i)) : (peak - i) * (1.f / 3.f);
+		float floor = (salient ? .2f : .32f) * v;
+		v = min_f(v, i * t->resistance + max_f(floor, step * slope));
 	}
 	*alpha = -t->sign * v * t->sine;
 	*beta = t->sign * v * t->cosine;
@@ -263,7 +287,12 @@ __attribute__((cold)) bool foc_flux_fit(const foc_flux_test_t *t, float *percent
 	float motion = min_f(t->motion, .25f * t->lq);
 	a += max_f(.02f * a, .625f * motion);
 	b += max_f(.02f * b, .50f * motion);
-	float leak = .5f * min_f(t->ld, a);
+	// Most of the excess q inductance on a deeply saturating IPM comes
+	// from iron. Reduce the assumed unsaturated floor only if both the
+	// measured curvature and the saliency support it.
+	float salient = clip_f((.48f - t->ld / a) * 5.f, 0.f, 1.f);
+	float bend = clip_f((.90f - b / a) * 8.f, 0.f, 1.f);
+	float leak = (.5f - .2f * salient * bend) * min_f(t->ld, a);
 	float ratio = (a - leak) / (b - leak);
 	float x = clip_f(ratio * ratio, 1.f, 4.f);
 	float k = (x - 1.f) / (.49f - .09f * x);
