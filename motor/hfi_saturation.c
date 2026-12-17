@@ -1457,8 +1457,8 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	float required = line_amp > .04f * w->mean ? 6.f : 8.f;
 	if (contaminated || !resolved || !finite_f(s->snr) || s->confidence < .001f || s->snr < required) {
 		// The same line used to align two fits can support a single
-		// repeat at rest after commissioning. Keep both pole checks.
-		bool still = !HFI_PROBING(s) && fabsf(s->sweep.delta) < .01f && line_amp > .025f * w->mean;
+		// repeat at rest, including during commissioning. Keep both pole checks.
+		bool still = fabsf(s->sweep.delta) < .01f && line_amp > .025f * w->mean;
 		bool retry = !n && s->snr >= 2.5f && s->lag > 1.f && (s->sweep.width <= 2 || still) &&
 				fabsf(s->sweep.delta) < .2f;
 		bool repeat = retry || (steady && n < (wide ? 1u : 7u));

@@ -236,6 +236,21 @@ static bool output(bool v7, hfi_vec_t volts, float bus) {
 	float norm = 1.5f / bus;
 	compare_t p;
 	foc_svm(norm * volts.x, norm * volts.y, drive.motor, p.v, p.v + 1, p.v + 2);
+	// On low-side shunts each amplifier starts to settle at its own
+	// falling edge. Place those edges early during the direction scan.
+	// Otherwise their unequal tails look like a second spatial harmonic.
+	if (hfi_sat_low_side(drive.cfg) && operation == LAB_CALIBRATE && drive.est->sat.status == HFI_ACQUIRING) {
+		uint32_t first = p.v[0] < p.v[1] ? p.v[0] : p.v[1];
+		if (p.v[2] < first) {
+			first = p.v[2];
+		}
+		if (first > HFI_SAT_SETTLE_TICKS) {
+			uint32_t shift = first - HFI_SAT_SETTLE_TICKS;
+			p.v[0] -= shift;
+			p.v[1] -= shift;
+			p.v[2] -= shift;
+		}
+	}
 	// Unsigned subtraction checks both ends of the sampling window.
 	uint32_t span = drive.top - 2U * HFI_SAT_SETTLE_TICKS;
 	if (p.v[0] - HFI_SAT_SETTLE_TICKS > span ||
@@ -331,7 +346,8 @@ void hfi_lab_adc(bool v7, const float *sample) {
 	hfi_drive_t p = d->ticks >= d->settle ? d->command : (hfi_drive_t){.mode = HFI_FORCE};
 	bool probe = p.mode == HFI_PROBE || p.mode == HFI_PROBE_FAST || p.mode == HFI_WIND;
 	bool flux = operation == LAB_FLUX;
-	float limit = (flux ? .96f : probe ? .90f : .49f) * cfg->current;
+	// Braking starts with the last probe current still in the winding.
+	float limit = (flux ? .96f : probe || p.mode == HFI_END ? .90f : .49f) * cfg->current;
 	bool safe = bus > LAB_BUS_SAG * d->bus && bus < LAB_BUS_RISE * d->bus &&
 			st->v_bus > LAB_BUS_SAG * d->bus && st->v_bus < LAB_BUS_RISE * d->bus &&
 			bus > c->l_min_vin && bus < c->l_max_vin &&

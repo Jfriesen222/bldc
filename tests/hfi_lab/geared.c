@@ -44,7 +44,9 @@ static void replay(int index) {
 		assert(s.status == HFI_ACQUIRING);
 		sample(&s, k, abc, duty, bus);
 		if (k == 24) {
-			assert(s.sweep.scale > .61f && s.sweep.scale < .63f);
+			// The pilot measured a 61.2% excursion. A new scan would
+			// scale it down to 35%. Continue feeding the recorded duties.
+			assert(fabsf(s.sweep.scale - .35f / .612f) < .002f);
 		}
 	}
 	double deg = s.angle * 180. / M_PI;
