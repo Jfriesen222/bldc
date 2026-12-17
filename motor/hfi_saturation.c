@@ -339,11 +339,11 @@ HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 		trim = clip(.16f + 1.6f * gap, .20f, .38f);
 	}
 	if (hfi_sat_low_side(c) && s->carrier.shape == HFI_PULSE_PAIR) {
-		// Paired V0 samples cancel the common current. Reserve twice
-		// the angular signal while moving as at a steady hold.
+		// Paired V0 samples cancel the common current. At a steady
+		// hold we can average longer and use a quarter of the signal.
 		float reserve = .06f / max_c(.02f, gap);
 		moving = max_c(moving, clip(1.f - reserve, 0.f, .8f));
-		trim = max_c(trim, clip(1.f - .5f * reserve, 0.f, .9f));
+		trim = max_c(trim, clip(1.f - .25f * reserve, 0.f, .9f));
 	}
 	// A lower manual ceiling already accounts for some or all of the
 	// desired reduction. Never compound it with the full automatic cut.
