@@ -504,6 +504,24 @@ static void check_interface(bool low) {
 	CHECK(!s.carrier.ready && !s.v0.bus);
 	hfi_sat_seed(&s, &test, cal, .3f, -100.f, false);
 	CHECK(s.saliency == .5f && s.cross == cal.a && s.saturation == 0.f);
+	for (int i = 0; i < 2; i++) {
+		hfi_cal_t profile = {.mode = i ? HFI_CURVATURE : HFI_SLOTS};
+		int samples = i ? 16 : 10;
+		hfi_sat_seed(&s, &test, profile, .3f, -100.f, false);
+		CHECK(s.status == HFI_SETTLING && !s.carrier.ng);
+		s.status = HFI_TRACKING;
+		s.carrier.ng = samples;
+		s.carrier.tref = .25f;
+		s.carrier.inv_tref = 4.f;
+		s.carrier.ready = 1;
+		hfi_sat_seed(&s, &test, profile, .5f, 100.f, true);
+		CHECK(s.status == HFI_TRACKING && s.carrier.ng == samples);
+		CHECK(s.carrier.tref == .25f && s.carrier.inv_tref == 4.f);
+		CHECK(!s.carrier.ready && s.carrier.reduction == (i ? 0.f : .75f));
+		s.carrier.ng--;
+		hfi_sat_seed(&s, &test, profile, .3f, -100.f, true);
+		CHECK(s.status == HFI_SETTLING && !s.carrier.ng);
+	}
 	hfi_sat_seed(&s, NULL, cal, .3f, 0.f, false);
 	assert_stopped(&s, &test, HFI_BAD_CONFIG);
 
