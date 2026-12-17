@@ -305,7 +305,7 @@ static void job(int op, int test, int result, int expected_starts) {
 	kill = timed_out = drv[0] = drv[1] = reply_locked = false;
 	fault = FAULT_CODE_NONE;
 	starts = stops = drv_reads[0] = drv_reads[1] = 0;
-	supply = 24.4f;
+	supply = test == MODEL ? plant.inv.bus : 24.4f;
 	event = test;
 	// Without recorded scans, low-side faults are injected on the plant.
 	simulated = test == MODEL || (MOTORS > 1 && test != NO_SIGNAL);
@@ -482,12 +482,28 @@ static void flux_test(int rate, int level) {
 		m->lq = 29e-6;
 		m->pm = .0032;
 		initialize(&plant, .95, 0.);
-	} else if (level == 2) {
+	} else if (level == 2 || level == 4) {
 		// Raise Lq * I / PM enough to expose the knee.
 		m->rated = 60.;
 		m->ld = 24e-6;
 		m->lq = 68e-6;
 		m->pm = .004;
+		if (level == 4) {
+			// An electrically similar high-voltage drive. Keep the L/R
+			// time constants and torque per unit inertia unchanged.
+			double scale = 400. / plant.inv.bus;
+			plant.inv.bus = 400.;
+			// Rebuild the switch-charge curve at the higher DC link.
+			init_poles(&plant.inv, .25);
+			plant.inv.ron *= scale;
+			m->r *= scale;
+			m->ld *= scale;
+			m->lq *= scale;
+			m->pm *= scale;
+			m->inertia *= scale;
+			plant.friction *= scale;
+			plant.coulomb *= scale;
+		}
 		initialize(&plant, 1.9, 0.);
 	} else if (level == 3) {
 		// Large Lq relative to the 24 V DC link. At 40 kHz it takes
@@ -504,7 +520,10 @@ static void flux_test(int rate, int level) {
 	}
 	float limit = level == 3 ? 76.f : m->rated;
 	setup_board((setup_t){.algo = RESEARCH, .r = m->r, .ld = m->ld, .lq = m->lq, .pm = m->pm,
-			.max_current = limit, .bus = 24.4f, .f_zv = rate, .bandwidth = 1000});
+			.max_current = limit, .bus = plant.inv.bus, .f_zv = rate, .bandwidth = 1000});
+	if (level == 4) {
+		board->conf.l_max_vin = 450.f;
+	}
 	mc_foc_sensor_mode mode = level == 1 ? FOC_SENSOR_MODE_HALL :
 			(level == 2 ? FOC_SENSOR_MODE_ENCODER : FOC_SENSOR_MODE_SENSORLESS);
 	board->conf.foc_sensor_mode = mode;
@@ -592,7 +611,7 @@ int main(void) {
 	for (thread = 1; thread <= 2; thread++) {
 		const int rates[] = {23000, 30000};
 		for (int k = 0; k < 2; k++) {
-			for (int level = 0; level <= 3; level++) {
+			for (int level = 0; level <= 4; level++) {
 				flux_test(rates[k], level);
 			}
 			calibrate_plant(rates[k], 3);
@@ -705,7 +724,7 @@ int main(void) {
 			job(LAB_CALIBRATE, ORDER, LAB_TIMING, 1);
 			job(LAB_CALIBRATE, NO_ISR, LAB_TIMEOUT, 0);
 		}
-		for (int k = 0; k <= 3; k++) {
+		for (int k = 0; k <= 4; k++) {
 			flux_test(rate, k);
 		}
 		const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};

@@ -89,11 +89,6 @@ motor_all_state_t *volatile hfi_lab_motor;
 #define LAB_DRV_FAULT() IS_DRV_FAULT()
 #endif
 
-// Out of line: calibration code is built for size.
-static __attribute__((noinline)) float min_f(float a, float b) {
-	return a < b ? a : b;
-}
-
 // The flux measurement drives its own field and leaves the sensor selection alone.
 static bool supported(const volatile mc_configuration *c) {
 	return hfi_foc_supported(c) && (operation == LAB_FLUX ||
@@ -231,7 +226,8 @@ static inline uint32_t ticks_left(bool v7) {
 // The compares written now are preloaded, not the duty that produced
 // the current sample. Keep the two banks separate, including at start.
 static bool output(bool v7, hfi_vec_t volts, float bus) {
-	if (!(volts.x * volts.x + volts.y * volts.y < 9.1f * 9.1f)) {
+	float limit = drive.span * bus;
+	if (!(volts.x * volts.x + volts.y * volts.y < limit * limit)) {
 		finish(LAB_LIMIT);
 		return false;
 	}
@@ -445,10 +441,8 @@ void hfi_lab_adc(bool v7, const float *sample) {
 		}
 		hfi_vec_t up = {0}, down = {0};
 		if (probe) {
-			float room = d->span * st->v_bus;
-			if (room > 9.f) {
-				room = 9.f;
-			}
+			// Allow for the fast sine/cosine norm and compare rounding.
+			float room = .998f * d->span * st->v_bus;
 			room -= sqrtf(base.x * base.x + base.y * base.y);
 			s->target = iq;
 			hfi_sat_pulse(s, cfg, room, &up, &down);
@@ -593,7 +587,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	// The wire format stores tenths of an amp. Quantize before we fit
 	// the profile. A change in available current must never rescale it.
 	float limit = hfi_foc_current_limit(c);
-	float room = min_f(9.f, d->span * bus);
+	float room = d->span * bus;
 	float ref_a = 10.f * hfi_sat_reference(d->cfg, limit, .805f * room);
 	float current = operation == LAB_FLUX ? limit : (ref_a >= 0.f ? (float)(int)ref_a : 0.f) * .1f;
 	if (!(current >= 32.f * FAC_CURRENT && c->lo_current_max >= current && -c->lo_current_min >= current)) {
@@ -613,8 +607,6 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	// running carrier.
 	hfi_cal_t cal = {0};
 	hfi_sat_defaults(d->cfg, bus, cal);
-	d->cfg->startup = min_f(d->cfg->startup, 7.9f);
-	d->cfg->run = min_f(7.9f, d->cfg->run);
 	hfi_sat_init(&d->est->sat, cal);
 	if (!hfi_sat_valid(d->cfg, cal) ||
 			!hfi_sat_tuning_valid(c->foc_hfi_sat_gain, c->foc_hfi_sat_scale)) {
