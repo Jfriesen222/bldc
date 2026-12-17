@@ -314,7 +314,7 @@ static bool report(const axis_t *a, int i, fit_t f, int dir, trial_kind test) {
 	double neg = a->n[1] ? a->torque[1] / a->n[1] : 0.;
 	double rms = a->samples ? sqrt(a->sum / a->samples) : NAN;
 	double iq_error = a->p.wave.duration ? sqrt(a->p.wave.iq_err / a->p.wave.duration) : NAN;
-	bool ok = !a->fault && a->kick < .5 && a->starts == a->locks && a->lock_ms < 35 && a->samples &&
+	bool ok = !a->fault && !a->short_dt && !a->long_dt && a->kick < .5 && a->starts == a->locks && a->lock_ms < 35 && a->samples &&
 			rms < 20. && a->worst < 45. && pos > .60 && neg > .60 && a->p.max_current < 1.5 * f.current &&
 			!a->p.inv.early && !a->p.inv.clipped && !a->p.outside &&
 			(test == COAST ? a->up == 1 && !a->down : test == HOLD ? !a->up && !a->down :

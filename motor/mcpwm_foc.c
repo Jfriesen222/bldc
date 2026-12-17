@@ -54,12 +54,14 @@ typedef struct {
 	uint16_t pwm[3];
 	bool staged;
 	bool odd;
+	bool skipped;
 } hfi_subrate_t;
 static hfi_subrate_t m_sat_sub[2];
 
 static inline void hfi_subrate_clear(hfi_subrate_t *sub) {
 	sub->odd = false;
 	sub->staged = false;
+	sub->skipped = false;
 }
 #else
 FOC_CCMRAM static hfi_foc_t m_sat;
@@ -3514,6 +3516,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		hfi_subrate_t *sub_now = &m_sat_sub[is_second_motor ? 1 : 0];
 		if (sat_now->injecting && hfi_foc_is_subrate(motor_now) && sub_now->odd) {
 			sub_now->odd = false;
+			sub_now->skipped = true;
 			hfi_sat_dual_subrate_odd(sat_now, motor_now, is_second_motor, sub_now);
 			m_isr_motor = 0;
 			return;
@@ -3649,6 +3652,16 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	float fs = motor_now->p_fs;
 	float dt = motor_now->p_dt;
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+	// Integrate over the interval that actually elapsed. The first PI
+	// step after a handover can still follow a skipped V0, or vice versa.
+	hfi_subrate_t *sub = &m_sat_sub[is_second_motor ? 1 : 0];
+	if (sub->skipped) {
+		dt *= 2.0f;
+		fs *= 0.5f;
+		sub->skipped = false;
+	}
+#endif
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -4064,11 +4077,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				hfi_foc_reset(sat_now);
 			}
 #ifdef HW_HAS_DUAL_MOTORS
-			if (sat_now->injecting && hfi_foc_is_subrate(motor_now)) {
-				dt = 2.0f * motor_now->p_dt;
-				fs = 0.5f * motor_now->p_fs;
-			} else if (!sat_now->injecting) {
-				hfi_subrate_clear(&m_sat_sub[is_second_motor ? 1 : 0]);
+			if (!sat_now->injecting) {
+				hfi_subrate_clear(sub);
 			}
 #endif
 			bool use_observer = !sat_now->injecting && !motor_now->m_phase_override;
