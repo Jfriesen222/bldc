@@ -255,16 +255,22 @@ HFI_COLD hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, h
 }
 
 // Use the detected phase-current limit as the unit for calibration.
-// Even the widest scan pulse should reach 40% of that unit. Reserve
-// the full IR drop and keep Ld * I below the measured PM linkage.
+// Reserve the full IR drop and keep Ld * I below the PM linkage.
 // This is a commissioning calculation. Keep the result with the fit.
 HFI_COLD float hfi_sat_reference(const hfi_settings_t *c, float limit, float volts) {
 	if (!(limit > 0.f && volts > 0.f && c->ld > 0.f && c->dt > 0.f &&
 			c->flux > 0.f && c->resistance >= 0.f)) {
 		return 0.f;
 	}
-	float width = hfi_sat_low_side(c) ? (c->ld < .45f * c->lq ? 4.f : 6.f) : 5.f;
-	float slope = .40f * c->ld / (.5f * c->dt * width);
+	// On highly salient machines a smaller excursion resolves the
+	// axis. Keep enough current range to measure the tilt under load.
+	bool salient = c->ld < .45f * c->lq;
+	float width = hfi_sat_low_side(c) ? (salient ? 4.f : 6.f) : 5.f;
+	float step = .40f * c->ld;
+	if (salient) {
+		step = min_c(step, max_c(.10f * c->ld, .035f * c->lq));
+	}
+	float slope = step / (.5f * c->dt * width);
 	return min_c(limit, min_c(c->flux / c->ld, volts / (c->resistance + slope)));
 }
 
@@ -1477,12 +1483,15 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	}
 	float required = line_amp > .04f * w->mean ? 6.f : 8.f;
 	if (contaminated || !resolved || !finite_f(s->snr) || s->confidence < .001f || s->snr < required) {
-		// The same line used to align two fits can support a single
-		// repeat at rest, including during commissioning. Keep both pole checks.
+		// A stationary line can align repeated scans. On highly salient
+		// machines the pole signal can be much weaker than the line.
+		// Keep commissioning to one wide repeat and retain both pole checks.
 		bool still = fabsf(s->sweep.delta) < .01f && line_amp > .025f * w->mean;
 		bool retry = !n && s->snr >= 2.5f && s->lag > 1.f && (s->sweep.width <= 2 || still) &&
 				fabsf(s->sweep.delta) < .2f;
-		bool repeat = retry || (steady && n < (wide ? 1u : 7u));
+		bool rotating = !HFI_PROBING(s) && s->cal.mode == HFI_ROTATING;
+		unsigned repeats = wide ? (rotating ? 3u : 1u) : 7u;
+		bool repeat = retry || (steady && n < repeats);
 		if (repeat && finite_f(s->snr) && (!contaminated || (wide && steady && !HFI_PROBING(s)))) {
 			float boost = 1.f;
 			float peak_amp = sqrtf(w->peak_squared);
@@ -2178,12 +2187,28 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 			// Some IPMs rotate beyond 60 degrees under load. Let the
 			// measured response pass the original cap gradually.
 			float x = fabsf(t->operating.y) * s->lq_i_over_flux;
-			limit = clip_f(1.5f * x / (2.1f + x), limit, 1.27f);
+			float excess = max_f(0.f, x * s->ld_over_lq - 1.f);
+			limit = clip_f(1.5f * x / (2.1f + x) + .2f * excess, limit, 1.45f);
+		} else if (s->cal.a < 0.f && b < 0.f) {
+			// Past the measured range the two axes may exchange. Fade
+			// the negative fit instead of holding it at its largest value.
+			float excess = max_f(0.f, fabsf(t->operating.y) - 1.f);
+			tilt *= clip_f(1.f - .9f * excess, -.5f, 1.f);
 		}
 		tilt = clip_f(tilt, -limit, limit);
 		hfi_vec_t r1 = small_rot(-tilt);
 		hfi_vec_t err = mul(t->rho, mul(r1, r1));
 		float mag = length(err);
+		// The saliency ratio |Ld - Lq| / (Ld + Lq) cannot exceed one.
+		// A torque step can contaminate a carrier block. Coast through
+		// that block, but stop on persistent distortion.
+		if (mag > 1.f) {
+			if (++t->ng >= 15) {
+				s->status = HFI_NO_RESPONSE;
+			}
+			return;
+		}
+		t->ng = 0;
 		float line = max_f(mag, .05f);
 		// A strong negative tilt can carry the incremental line
 		// across quadrature. If the observed line is now more than
@@ -2220,6 +2245,10 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 				e -= 4.f * tilt * r * (1.f - r);
 			}
 		}
+		// The seven samples straddle a changing operating point. Reduce
+		// their weight in proportion to the unsettled q flux.
+		float change = fabsf(t->operating.y - s->target * s->inv_current) * s->lq_i_over_flux;
+		e *= clip_f(1.2f - 1.4f * change, .025f, 1.f);
 	}
 	adjust(s, c, e, 7.f, 1.f / 7.f);
 }
@@ -3141,7 +3170,7 @@ float hfi_sat_rotating_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp)
 		float load = target > q ? target : q;
 		float x = load * s->lq_i_over_flux;
 		if (x > 2.5f) {
-			float gain = .46f / (1.f + x);
+			float gain = .88f / (1.f + x);
 			float bound = (gain > .065f ? gain : .065f) * (c->ld * s->inv_dt);
 			if (bound < limit) {
 				limit = bound;

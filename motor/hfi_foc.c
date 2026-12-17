@@ -58,6 +58,18 @@ HFI_COLD_OS void hfi_foc_reset(hfi_foc_t *h) {
 HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *m) {
 	const mc_configuration *c = m->m_conf;
 	h->crossover = clip_f(RPM2RADPS_f(c->foc_sl_erpm_hfi), 30.f, 340.f);
+	bool fitted = flux_active(m) && c->foc_flux_lq > 0.f;
+	if (fitted) {
+		// Hand over while the bridge still has voltage for the probe.
+		// For a rotating probe, allow for the q-axis flux at the
+		// calibration current as well as the permanent magnets.
+		float cap = .12f * m->m_motor_state.v_bus * m->p_flux_linkage_inv;
+		if (c->foc_hfi_sat_mode == HFI_ROTATING + 1) {
+			float q = c->foc_hfi_sat_current * m->p_lq * m->p_flux_linkage_inv;
+			cap /= max_f(1.f, q);
+		}
+		h->crossover = min_f(h->crossover, max_f(30.f, cap));
+	}
 	h->r_inv_pm = (flux_active(m) ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
 	h->emf_dead_scale = foc_deadtime_fundamental(c);
 }

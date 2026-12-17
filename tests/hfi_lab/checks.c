@@ -441,6 +441,10 @@ static void check_interface(bool low) {
 	CHECK(fabsf(hfi_sat_reference(&cfg, 600.f, 90.f) - 400.f) < .001f);
 	float ramp = .4f * cfg.ld / ((low ? 3.f : 2.5f) * cfg.dt) + cfg.resistance;
 	CHECK(fabsf(hfi_sat_reference(&cfg, 150.f, 1.f) * ramp - 1.f) < 1e-6f);
+	hfi_settings_t ipm = cfg;
+	ipm.lq = 4.f * ipm.ld;
+	ramp = .035f * ipm.lq / ((low ? 2.f : 2.5f) * ipm.dt) + ipm.resistance;
+	CHECK(fabsf(hfi_sat_reference(&ipm, 150.f, 1.f) * ramp - 1.f) < 1e-6f);
 	CHECK(!hfi_sat_reference(&cfg, 0.f, 12.f));
 	CHECK(!hfi_sat_reference(&cfg, 150.f, NAN));
 	CHECK(!hfi_sat_valid(NULL, cal));
@@ -456,7 +460,7 @@ static void check_interface(bool low) {
 	CHECK(hfi_sat_current_kp(&s, &cfg, .05f) == .05f);
 	s.target = -1.6f * cfg.current;
 	float bounded = hfi_sat_current_kp(&s, &cfg, .05f);
-	CHECK(bounded > .02f && bounded < .03f);
+	CHECK(fabsf(bounded - .88f * cfg.ld / (cfg.dt * (1.f + 1.6f * 1.7f))) < 1e-6f);
 	s.target = 0.f;
 	s.carrier.operating.y = 1.6f;
 	CHECK(fabsf(hfi_sat_current_kp(&s, &cfg, .05f) - bounded) < 1.e-6f);
