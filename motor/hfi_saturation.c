@@ -502,7 +502,11 @@ HFI_ICODE HFI_HOT bool hfi_sat_window3(
 		switch (s->cal.mode) {
 		case HFI_AXIS:
 		case HFI_AXIS_SIX:
-			if (low && s->carrier.shape != HFI_PULSE_NORMAL) {
+			if (low && s->wide_deadtime) {
+				// Put the short pulses away from the sample so their
+				// dead interval cannot dominate a small current step.
+				target = floor;
+			} else if (low && s->carrier.shape != HFI_PULSE_NORMAL) {
 				// Move the edges 72% toward V0 within the available
 				// window, after reserving the shunt settling time.
 				target = (limit * 184u) >> 8;
@@ -597,7 +601,8 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	t->min_run = .25f * c->run;
 	// Leave the slower loop in place if load can cancel much of the
 	// measured saliency or there are too few samples per settling time.
-	t->fast = c->dt <= 75e-6f && s->cal.a >= 0.f && s->saliency - s->cal.a > .17f;
+	t->fast = !s->wide_deadtime && c->dt <= 75e-6f &&
+			s->cal.a >= 0.f && s->saliency - s->cal.a > .17f;
 	bool inverted = s->cal.mode == HFI_AXIS_SIX && s->saliency < -.018f && s->cal.a > .024f;
 	t->slot_inv = inverted;
 	t->slot_b1 = (inverted ? 1.65f : .95f) * s->cal.b;
@@ -635,6 +640,11 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 		if (a < -.005f || (a < 0.f && s->cal.b)) {
 			t->load_shape = -r;
 		} else if (a > .03f) {
+			// A steep transverse slope at low q flux indicates that
+			// the mixed response can flatten beyond the probe range.
+			if (s->cal.mode == HFI_AXIS && a * a > .035f * s->lq_i_over_flux) {
+				t->armature = 9.f * a * a * s->ld_over_lq;
+			}
 			float g = clip(s->saliency, .02f, .6f);
 			float h = s->saturation / (a * (1.f - g));
 			if (a >= .299f) {
@@ -676,6 +686,7 @@ HFI_COLD static void configure_carrier(hfi_sat_t *s, const hfi_settings_t *c) {
 	float ticks = .015f * s->inv_dt;
 	s->idle_ticks = ticks > 65000.f ? 65000u : (uint16_t)ticks + (ticks > (float)(uint16_t)ticks ? 1u : 0u);
 	s->v0_only = hfi_sat_low_side(c);
+	s->wide_deadtime = hfi_sat_wide_deadtime(c);
 	s->configured = true;
 }
 
@@ -1581,7 +1592,10 @@ HFI_ICODE_SINGLE static HFI_NOINLINE void adjust(hfi_sat_t *s, const hfi_setting
 			wn = min_f(wn, .067f * inv_dt);
 		}
 	}
-	if (axis_mode(s->cal.mode) && s->cal.a < -.005f && s->saliency < .29f) {
+	// A long dead interval can look like sustained lag during a
+	// current reversal. Do not widen the angle loop on that error.
+	if (axis_mode(s->cal.mode) && (s->wide_deadtime ||
+			(s->cal.a < -.005f && s->saliency < .29f))) {
 		wn = min_f(wn, 290.f);
 	}
 	// Frequent clipping reduces the slope of the phase detector. A
@@ -1893,7 +1907,12 @@ HFI_INLINE float axis_cross(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) 
 			harmonic = reduce_axis_neg(s, c, long_pulse(s, c), i.y, &k);
 		} else {
 			k += t->load_shape * (q2 - .17f);
-			k += t->tilt * clip_f(fabsf(i.y) - .55f, 0.f, .45f);
+			if (s->cal.mode == HFI_AXIS_SIX) {
+				k += t->tilt * clip_f(fabsf(i.y) - .55f, 0.f, .45f);
+			} else if (t->armature > 0.f && fabsf(i.y) > 1.f) {
+				// Match the calibrated slope at the reference current.
+				k /= 1.f + t->armature * (i.y * i.y - 1.f);
+			}
 		}
 	} else {
 		k *= 1.f + .18f * q2;

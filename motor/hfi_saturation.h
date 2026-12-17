@@ -100,11 +100,15 @@ static inline bool hfi_sat_low_side(const hfi_settings_t *c) {
 #endif
 }
 
+static inline bool hfi_sat_wide_deadtime(const hfi_settings_t *c) {
+	return c->deadtime > .01f * c->dt;
+}
+
 // When the dead interval spans more than 2% of a half-period,
 // small pulses on either side of the unobserved V7 are unreliable.
 // Use the same test in calibration and tracking, independent of board ID.
 static inline bool hfi_sat_long_deadtime(const hfi_settings_t *c) {
-	return hfi_sat_low_side(c) && c->deadtime > .01f * c->dt;
+	return hfi_sat_low_side(c) && hfi_sat_wide_deadtime(c);
 }
 
 typedef enum {
@@ -246,7 +250,7 @@ typedef struct {
 	uint16_t idle_ticks;
 	int16_t missing, stage, idle, burst, rest;
 	uint8_t next, steer_ticks;
-	bool v0_only, configured, angle_unit_valid;
+	bool v0_only, configured, angle_unit_valid, wide_deadtime;
 	bool hold_pi; // V0 still samples and injects, with the previous PI voltage.
 #ifndef HFI_SAT_NO_PROBING
 	bool probing, wind, follow_axis;
