@@ -712,6 +712,13 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			// A large spatial harmonic can overstate the mean saliency.
 			// Require the measured inductances to confirm it before the tilt fit.
 			code = settle_sign(d, &found, false);
+			// Once q flux rivals PM flux, a small-signal cross term
+			// can reverse under load. Use the same balanced tilt fit
+			// on a clear line after the free rotor confirms polarity.
+			if (code == HFI_CAL_OK && found.a > 0.f && d->state->saliency >= .35f &&
+					d->cfg->lq * d->cfg->current > d->cfg->flux) {
+				code = measure_tilt(d, &found);
+			}
 		} else {
 			code = motion_sign(d, &found);
 			if (code == HFI_CAL_OK) {

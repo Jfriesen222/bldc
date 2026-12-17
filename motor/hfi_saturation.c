@@ -1302,6 +1302,15 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 				float goal = hfi_sat_low_side(c) ? .71f : .78f;
 				float gain = goal * c->current / peak_amp;
 				boost = clip(gain * span * (1.f / .60f), span * (1.f / .60f), 1.17f);
+				// A strong pole with a collapsed axial component may be
+				// overdriven. Retry once at the .40 reference span.
+				if (hfi_sat_low_side(c) && !contaminated && s->snr >= required &&
+						s->lag >= 4.f && s->axial < .20f * s->lag && span > .40f) {
+					boost = .40f / .60f;
+					// Keep the prior for direction agreement. Give it
+					// zero weight in the harmonic combination above.
+					avg = 0.f;
+				}
 			} else if (hfi_sat_low_side(c)) {
 				float limit = max_c(avg * (1.f / .65f), peak_amp * (1.f / .78f));
 				boost = clip(c->current / limit, 1.f, 1.20f);
@@ -1902,7 +1911,18 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 		tilt = clip_f(tilt, -limit, limit);
 		hfi_vec_t r1 = small_rot(-tilt);
 		hfi_vec_t err = mul(t->rho, mul(r1, r1));
-		e = .5f * err.y / max_f(length(err), .05f);
+		float line = max_f(length(err), .05f);
+		// A strong negative tilt can carry the incremental line
+		// across quadrature. If the observed line is now more than
+		// 45 degrees from the fit, steer toward negative d current
+		// to restore saliency. Keep the original norm and PLL bound.
+		if (!HFI_PROBING(s) && q * tilt < 0.f && fabsf(tilt) > .35f && err.x < 0.f) {
+			// Blend over the same uncertainty floor as the PLL.
+			float w = min_f(1.f, -err.x * (1.f / .05f));
+			float y = q > 0.f ? -err.x : err.x;
+			err.y += w * (y - err.y);
+		}
+		e = .5f * err.y / line;
 	}
 	adjust(s, c, e, 7.f, 1.f / 7.f);
 }
@@ -2423,6 +2443,14 @@ HFI_COLD static void pulse_scan(
 		}
 		float loss = c->resistance * c->dt / c->ld;
 		float span = .60f - (c->ld > .87f * c->lq ? .07f * clip((loss - .235f) * 9.f, 0, 1) : 0.f);
+		// Wide low-side pulses round up to a full V0 pair. In the
+		// moderate saliency range, use the .40 reference span first
+		// if q flux can reach the PM flux. A larger pulse can drive
+		// the first harmonic through zero before the pole is fitted.
+		if (hfi_sat_low_side(c) && !s->prior.count && s->sweep.width > 2 &&
+				c->ld >= .45f * c->lq && c->ld < .75f * c->lq && c->lq * c->current > c->flux) {
+			span = .40f;
+		}
 		if (s->prior.count) {
 			span *= s->prior.boost;
 			if (s->sweep.width > 1 && s->prior.boost != 1.f &&
