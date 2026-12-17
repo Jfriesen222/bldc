@@ -118,6 +118,13 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 	}
 	h->inv_top = 1.f / m->p_svm_top;
 	h->ceiling = cfg->low_side ? .96f - HFI_SAT_SETTLE_TICKS * h->inv_top : .95f;
+#ifdef HW_HAS_DUAL_MOTORS
+	if (sub && cfg->low_side) {
+		// Reserve both ends before limiting the pulse. One count
+		// covers rounding the two bounding SVM comparisons.
+		h->ceiling = 1.f - (HFI_SAT_SETTLE_TICKS + HFI_SUBRATE_EDGE_TICKS + 1u) * h->inv_top;
+	}
+#endif
 	h->ceiling_s3 = h->ceiling * (float)SQRT3_BY_2;
 	h->inv_vbus = 1.f / st->v_bus;
 	h->reserve_base = .5f * cfg->run * (2.f * (float)SQRT3_BY_2);

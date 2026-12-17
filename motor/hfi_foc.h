@@ -27,7 +27,6 @@
 // cannot both run HFI in every interrupt. Each motor then runs the
 // estimator on alternate V0 interrupts, which gives 10 kHz samples at
 // 40 kHz. The flux observer above the handover speed keeps the full rate.
-#define HFI_SUBRATE_TOP_LIM 5500u
 static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
 	return m->p_svm_top < HFI_SUBRATE_TOP_LIM;
 }

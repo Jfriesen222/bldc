@@ -241,6 +241,14 @@ static void verify(axis_t *x, int i, bool v7, bool observer, pwm_t active, pwm_t
 		if (sub) x->staged = loop_dt ? 1 : 2;
 		else half = v7;
 	}
+	// Each new compare also bounds the other motor's V0 aperture.
+	if (half >= 0 || (x->follow && h->injecting && !observer)) {
+		uint32_t low = sub ? HFI_SUBRATE_EDGE_TICKS : 0;
+		uint32_t high = m->p_svm_top - HFI_SAT_SETTLE_TICKS;
+		assert(written.a >= low && written.a <= high);
+		assert(written.b >= low && written.b <= high);
+		assert(written.c >= low && written.c <= high);
+	}
 	if (x->follow) {
 		assert(!v7 && !memcmp(&active, &x->first, sizeof(active)));
 		x->follow = false;
@@ -416,10 +424,28 @@ static bool run(fit_t f[2], int sign, trial_kind test) {
 
 #include "trip.h"
 
+// At 40 kHz the longest possible line voltage uses both window limits.
+// A larger span cannot protect both bridges, even after a common shift.
+static void window_limits(void) {
+	hfi_sat_t s = {.status = HFI_TRACKING, .v0_only = true};
+	const uint32_t last = 4200 - HFI_SAT_SETTLE_TICKS;
+	const uint32_t span = last - HFI_SUBRATE_EDGE_TICKS;
+	for (int mode = 0; mode <= HFI_AXIS_SIX; mode++) {
+		s.cal.mode = mode;
+		uint32_t d[3] = {0, 1300, span};
+		assert(hfi_sat_window3(&s, d, 4200, HFI_SAT_SETTLE_TICKS));
+		assert(d[0] == HFI_SUBRATE_EDGE_TICKS && d[2] == last);
+		assert(d[1] == d[0] + 1300);
+		d[2]++;
+		assert(!hfi_sat_window3(&s, d, 4200, HFI_SAT_SETTLE_TICKS));
+	}
+}
+
 int main(int argc, char **argv) {
 	bool trip = argc == 2 && !strcmp(argv[1], "trip");
 	if (argc != 1 && !trip) return 2;
 	(void)hfi_update;
+	window_limits();
 	load_noise();
 	load_map("data/lrk.bin");
 	fit_t f[2];

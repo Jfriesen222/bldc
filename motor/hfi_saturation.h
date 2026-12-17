@@ -34,6 +34,13 @@ static inline bool hfi_sat_tuning_valid(float gain, float scale) {
 // a switching edge. Pulses keep this far from both ends of a half period.
 #define HFI_SAT_SETTLE_TICKS 960U
 
+#ifdef HW_HAS_DUAL_MOTORS
+#define HFI_SUBRATE_TOP_LIM 5500u
+// At the V7 end the other motor is sampling V0. Keep both bridges
+// quiet for 2 us from the extremum at a 168 MHz timer clock.
+#define HFI_SUBRATE_EDGE_TICKS 336u
+#endif
+
 // Electrical rad/s. The acquisition limit comes from the back-EMF
 // sampling interval. A locked tracker can follow faster reversals.
 #define HFI_SAT_SCAN_SPEED 400.f

@@ -543,6 +543,19 @@ HFI_ICODE HFI_HOT bool hfi_sat_window3(
 			break;
 		}
 	}
+#ifdef HW_HAS_DUAL_MOTORS
+	if (top < HFI_SUBRATE_TOP_LIM && s_v0_only(s)) {
+		if (UTILS_UNLIKELY(limit < HFI_SUBRATE_EDGE_TICKS)) {
+			return false;
+		}
+		if (st == HFI_ACQUIRING) {
+			target = (limit * 184u) >> 8;
+		}
+		if (target < HFI_SUBRATE_EDGE_TICKS) {
+			target = HFI_SUBRATE_EDGE_TICKS;
+		}
+	}
+#endif
 	if (target > limit) {
 		target = limit;
 	}
