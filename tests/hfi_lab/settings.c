@@ -57,6 +57,20 @@ int main(int argc, char **argv) {
 	mc_configuration copy = {0};
 	assert(confgenerator_deserialize_mcconf(wire, &copy));
 	assert(HFI_MCCONF_LEN + 3 == sizeof(wire) && wire[508] == 121);
+	mc_configuration detected = copy;
+	hfi_reset_profile(&detected);
+	assert(detected.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS &&
+			detected.foc_observer_type == MCCONF_FOC_OBSERVER_TYPE &&
+			detected.foc_sat_comp_mode == MCCONF_FOC_SAT_COMP_MODE &&
+			detected.foc_sat_comp == MCCONF_FOC_SAT_COMP && detected.foc_flux_lq == HFI_FLUX_LQ_DEFAULT);
+	assert(!detected.foc_hfi_sat_mode && !detected.foc_hfi_sat_invert && !detected.foc_hfi_sat_current &&
+			!detected.foc_hfi_sat_a && !detected.foc_hfi_sat_b && detected.l_current_max == copy.l_current_max);
+	detected.foc_sensor_mode = FOC_SENSOR_MODE_HALL;
+	detected.foc_observer_type = FOC_OBSERVER_MXV;
+	detected.foc_sat_comp_mode = SAT_COMP_FACTOR;
+	hfi_reset_profile(&detected);
+	assert(detected.foc_sensor_mode == FOC_SENSOR_MODE_HALL && detected.foc_observer_type == FOC_OBSERVER_MXV &&
+			detected.foc_sat_comp_mode == SAT_COMP_FACTOR);
 	assert(copy.foc_flux_lq == 121 && copy.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX &&
 			copy.foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR && fabsf(copy.foc_sat_comp - .337f) < 1e-5f);
 	wire[508] = 1;

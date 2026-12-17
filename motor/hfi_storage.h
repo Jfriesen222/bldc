@@ -16,6 +16,20 @@
 #define HFI_BASE_SIZE offsetof(mc_configuration, foc_hfi_sat_a)
 #define HFI_STORAGE_FORMAT 2
 
+// A new R, L and flux measurement may describe a different motor.
+// Preserve other sensor and observer choices while dropping both fits.
+static inline void hfi_reset_profile(mc_configuration *c) {
+	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+		c->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
+	}
+	if (c->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
+		c->foc_observer_type = MCCONF_FOC_OBSERVER_TYPE;
+		c->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
+		c->foc_sat_comp = MCCONF_FOC_SAT_COMP;
+	}
+	confgenerator_set_hfi_defaults(c);
+}
+
 static inline void hfi_storage_restore(mc_configuration *c) {
 	if (c->hfi_selected) {
 		c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;

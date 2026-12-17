@@ -1805,6 +1805,11 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 	mc_interface_select_motor_thread(1);
 #endif
 
+#ifdef HFI_SAT_FOC
+	// Use an uncalibrated observer during detection. Retain the original
+	// profiles in mcconf_old until the electrical measurements succeed.
+	hfi_reset_profile(mcconf);
+#endif
 	mcconf->motor_type = MOTOR_TYPE_FOC;
 	mcconf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	mcconf->foc_f_zv = 10000.0; // Lower f_zv => less dead-time distortion
@@ -1822,6 +1827,9 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 	mc_interface_set_configuration(mcconf);
 
 #ifdef HW_HAS_DUAL_MOTORS
+#ifdef HFI_SAT_FOC
+	hfi_reset_profile(mcconf_second);
+#endif
 	mcconf_second->motor_type = MOTOR_TYPE_FOC;
 	mcconf_second->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	mcconf_second->foc_f_zv = 10000.0; // Lower f_zv => less dead-time distortion
@@ -2015,6 +2023,9 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 		mcconf_old->foc_motor_l = l;
 		mcconf_old->foc_motor_ld_lq_diff = ld_lq_diff;
 		mcconf_old->foc_motor_flux_linkage = lambda;
+#ifdef HFI_SAT_FOC
+		hfi_reset_profile(mcconf_old);
+#endif
 
 		if (enc_offset >= 0.0 && enc_ratio >= 0.0) {
 			mcconf_old->foc_encoder_offset = enc_offset;
@@ -2043,6 +2054,9 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 		mcconf_old_second->foc_motor_l = r_l_imax_args.l;
 		mcconf_old_second->foc_motor_ld_lq_diff = r_l_imax_args.ld_lq_diff;
 		mcconf_old_second->foc_motor_flux_linkage = linkage_args.linkage;
+#ifdef HFI_SAT_FOC
+		hfi_reset_profile(mcconf_old_second);
+#endif
 		conf_general_calc_apply_foc_cc_kp_ki_gain(mcconf_old_second, 1000);
 		mc_interface_select_motor_thread(2);
 
