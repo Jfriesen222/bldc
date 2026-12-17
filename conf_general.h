@@ -260,6 +260,7 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 void conf_general_calc_apply_foc_cc_kp_ki_gain(mc_configuration *mcconf, float tc);
 int conf_general_detect_apply_all_foc(float max_power_loss,
 									  bool store_mcconf_on_success, bool send_mcconf_on_success);
+void conf_general_detect_can_estop(int time_ms);
 int conf_general_detect_apply_all_foc_can(bool detect_can, float max_power_loss,
 										  float min_current_in, float max_current_in,
 										  float openloop_rpm, float sl_erpm,

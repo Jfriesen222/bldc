@@ -38,6 +38,7 @@ void mc_interface_lock(void);
 void mc_interface_unlock(void);
 void mc_interface_lock_override_once(void);
 mc_fault_code mc_interface_get_fault(void);
+mc_fault_code mc_interface_get_fault_or_estop(void);
 const char* mc_interface_fault_to_string(mc_fault_code fault);
 mc_state mc_interface_get_state(void);
 mc_control_mode mc_interface_get_control_mode(void);
@@ -113,6 +114,7 @@ void mc_interface_override_temp_motor(float temp);
 
 void mc_interface_ignore_input_both(int time_ms);
 void mc_interface_release_motor_override_both(void);
+void mc_interface_estop(int time_ms);
 bool mc_interface_wait_for_motor_release_both(float timeout);
 
 // Statistics

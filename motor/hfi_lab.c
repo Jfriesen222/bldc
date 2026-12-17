@@ -262,7 +262,7 @@ static bool output(bool v7, hfi_vec_t volts, float bus) {
 // samples, so that the two instants of a period cover both bridges.
 static bool live(const drive_t *d) {
 	const motor_all_state_t *m = d->motor;
-	if (mc_interface_get_fault() != FAULT_CODE_NONE || LAB_DRV_FAULT() ||
+	if (mc_interface_get_fault_or_estop() != FAULT_CODE_NONE || LAB_DRV_FAULT() ||
 			timeout_kill_sw_active() || timeout_has_timeout() || LAB_TIM->ARR != d->top ||
 			m->p_svm_top != d->top || m->m_conf->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 ||
 			(d->peer && d->peer->m_state != MC_STATE_OFF)) {
@@ -476,10 +476,11 @@ check_time:
 }
 
 static unsigned guard(void) {
-	if (cancelled) {
+	mc_fault_code fault = mc_interface_get_fault_or_estop();
+	if (cancelled || fault == FAULT_CODE_ESTOP) {
 		return HFI_CAL_ABORTED;
 	}
-	if (mc_interface_get_fault() != FAULT_CODE_NONE || timeout_kill_sw_active() || LAB_DRV_FAULT()) {
+	if (fault != FAULT_CODE_NONE || timeout_kill_sw_active() || LAB_DRV_FAULT()) {
 		return LAB_FAULT;
 	}
 	if (timeout_has_timeout() || chVTTimeElapsedSinceX(heartbeat) > MS2ST(350)) {

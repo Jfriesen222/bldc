@@ -1275,6 +1275,36 @@ void comm_can_send_status6(uint8_t id, bool replace) {
 }
 
 #if CAN_ENABLE
+/**
+ * Act on emergency stops as soon as they are received. The process thread is busy
+ * for as long as detection that was started over CAN runs, and its buffer
+ * overflows in that time.
+ */
+static void check_estop(CANRxFrame *rxmsg) {
+	const app_configuration *appconf = app_get_configuration();
+
+	if (appconf->can_mode != CAN_MODE_VESC && appconf->can_mode != CAN_MODE_VESC_UAVCAN) {
+		return;
+	}
+
+	// Byte 1 is how to handle the reply, where 1 means that this is a reply
+	if (rxmsg->IDE != CAN_IDE_EXT || rxmsg->RTR != CAN_RTR_DATA ||
+			(rxmsg->EID >> 8) != CAN_PACKET_PROCESS_SHORT_BUFFER ||
+			rxmsg->DLC < 5 || rxmsg->data8[1] == 1 || rxmsg->data8[2] != COMM_MOTOR_ESTOP) {
+		return;
+	}
+
+	uint8_t id = rxmsg->EID & 0xFF;
+	if (id == 255 || id == appconf->controller_id
+#ifdef HW_HAS_DUAL_MOTORS
+			|| id == utils_second_motor_id()
+#endif
+	) {
+		int32_t ind = 3;
+		mc_interface_estop(buffer_get_uint16(rxmsg->data8, &ind));
+	}
+}
+
 static THD_FUNCTION(cancom_read_thread, arg) {
 	(void)arg;
 	chRegSetThreadName("CAN read");
@@ -1299,6 +1329,8 @@ static THD_FUNCTION(cancom_read_thread, arg) {
 		msg_t result = canReceive(&HW_CAN_DEV, CAN_ANY_MAILBOX, &rxmsg, TIME_IMMEDIATE);
 
 		while (result == MSG_OK) {
+			check_estop(&rxmsg);
+
 			chMtxLock(&can_rx_mtx);
 			m_rx_state.rx_frames[m_rx_state.frame_write++] = rxmsg;
 			if (m_rx_state.frame_write == RX_FRAMES_SIZE) {
@@ -1315,6 +1347,8 @@ static THD_FUNCTION(cancom_read_thread, arg) {
 		result = canReceive(&HW_CAN2_DEV, CAN_ANY_MAILBOX, &rxmsg, TIME_IMMEDIATE);
 
 		while (result == MSG_OK) {
+			check_estop(&rxmsg);
+
 			chMtxLock(&can_rx_mtx);
 			m_rx_state2.rx_frames[m_rx_state2.frame_write++] = rxmsg;
 			if (m_rx_state2.frame_write == RX_FRAMES_SIZE) {

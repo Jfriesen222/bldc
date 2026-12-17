@@ -37,6 +37,7 @@
 #include "mempools.h"
 #include "worker.h"
 #include "crc.h"
+#include "buffer.h"
 #include "terminal.h"
 #include "firmware_metadata.h"
 
@@ -60,6 +61,9 @@
 // Global variables
 bool conf_general_permanent_nrf_found = false;
 __attribute__((section(".ram4"))) volatile backup_data g_backup;
+
+// Private variables
+static volatile bool detect_can_running = false;
 
 // Private functions
 static bool read_eeprom_var(eeprom_var *v, int address, uint16_t base);
@@ -1052,13 +1056,14 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
 
 	// Wait maximum 5s for fault code to disappear
 	for (int i = 0;i < 500;i++) {
-		if (mc_interface_get_fault() == FAULT_CODE_NONE) {
+		fault = mc_interface_get_fault_or_estop();
+		if (fault == FAULT_CODE_NONE || fault == FAULT_CODE_ESTOP) {
 			break;
 		}
 		chThdSleepMilliseconds(10);
 	}
 
-	fault = mc_interface_get_fault();
+	fault = mc_interface_get_fault_or_estop();
 	if (fault != FAULT_CODE_NONE) {
 		mc_interface_set_configuration(mcconf_old);
 		mempools_free_mcconf(mcconf);
@@ -1087,7 +1092,7 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
 		for (int i = 0;i < 200;i++) {
 			mc_interface_lock_override_once();
 			mc_interface_set_openloop_current((float)i * current / 200.0, rpm_now);
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				timeout_configure(tout, tout_c, tout_ksw);
 				mc_interface_unlock();
@@ -1109,7 +1114,7 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
 			chThdSleepMilliseconds(1);
 		}
 
-		fault = mc_interface_get_fault();
+		fault = mc_interface_get_fault_or_estop();
 		if (fault != FAULT_CODE_NONE) {
 			timeout_configure(tout, tout_c, tout_ksw);
 			mc_interface_unlock();
@@ -1130,7 +1135,7 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
 			mc_interface_lock_override_once();
 			mc_interface_set_openloop_current(current, mcconf->m_invert_direction ? -rpm_now : rpm_now);
 
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				timeout_configure(tout, tout_c, tout_ksw);
 				mc_interface_unlock();
@@ -1191,7 +1196,7 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
 				samples2 += 1.0;
 				chThdSleep(1);
 
-				fault = mc_interface_get_fault();
+				fault = mc_interface_get_fault_or_estop();
 				if (fault != FAULT_CODE_NONE) {
 					break;
 				}
@@ -1309,7 +1314,7 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
 			linkage_samples += 1.0;
 			chThdSleep(1);
 
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				break;
 			}
@@ -1327,6 +1332,12 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
 		if (*linkage > 0.0) {
 			*result = true;
 		}
+	}
+
+	// The motor might have been stopped without getting to a check, e.g. while the
+	// observer settled
+	if (fault == FAULT_CODE_NONE) {
+		fault = mc_interface_get_fault_or_estop();
 	}
 
 	// Some functions use 0 to detect a failure
@@ -1389,12 +1400,13 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 
 	// Wait maximum 5s for fault code to disappear
 	for (int i = 0;i < 500;i++) {
-		if (mc_interface_get_fault() == FAULT_CODE_NONE) {
+		fault = mc_interface_get_fault_or_estop();
+		if (fault == FAULT_CODE_NONE || fault == FAULT_CODE_ESTOP) {
 			break;
 		}
 		chThdSleepMilliseconds(10);
 	}
-	fault = mc_interface_get_fault();
+	fault = mc_interface_get_fault_or_estop();
 	if (fault != FAULT_CODE_NONE) {
 		mc_interface_set_configuration(mcconf_old);
 		mempools_free_mcconf(mcconf);
@@ -1454,7 +1466,7 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 		for (int i = 0;i < 1000;i++) {
 			mc_interface_lock_override_once();
 			mc_interface_set_openloop_phase((float)i * current / 1000.0, 0.0);
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				timeout_configure(tout, tout_c, tout_ksw);
 				mc_interface_unlock();
@@ -1475,7 +1487,7 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 		for (int i = 0;i < 180.0;i++) {
 			mc_interface_lock_override_once();
 			mc_interface_set_openloop_phase(current, i);
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				timeout_configure(tout, tout_c, tout_ksw);
 				mc_interface_unlock();
@@ -1498,10 +1510,29 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 		float diff = fabsf(utils_angle_difference(phase_start, phase_end));
 		float diff_mid = fabsf(utils_angle_difference(phase_mid, phase_end));
 
-		if (diff > 2.0 && (diff_mid - diff / 2.0) < (diff / 4)) {
-			float offset, ratio;
-			bool inverted;
-			mcpwm_foc_encoder_detect(current, false, &offset, &ratio, &inverted);
+		bool enc_found = diff > 2.0 && (diff_mid - diff / 2.0) < (diff / 4);
+		float offset, ratio;
+		bool inverted;
+
+		// An encoder that did not turn because the motor was stopped does not mean sensorless
+		if (enc_found) {
+			fault = mcpwm_foc_encoder_detect(current, false, &offset, &ratio, &inverted);
+		} else {
+			fault = mc_interface_get_fault_or_estop();
+		}
+
+		if (fault != FAULT_CODE_NONE) {
+			timeout_configure(tout, tout_c, tout_ksw);
+			mc_interface_unlock();
+			mc_interface_release_motor();
+			mc_interface_wait_for_motor_release(1.0);
+			mc_interface_set_configuration(mcconf_old);
+			mempools_free_mcconf(mcconf);
+			mempools_free_mcconf(mcconf_old);
+			return fault;
+		}
+
+		if (enc_found) {
 			mcconf_old->m_sensor_port_mode = SENSOR_PORT_MODE_AS5047_SPI;
 			mcconf_old->foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
 			mcconf_old->foc_encoder_offset = offset;
@@ -1622,11 +1653,11 @@ static bool wait_fault(int timeout_ms) {
 
 	for (int i = 0;i < (timeout_ms / 10);i++) {
 		mc_interface_select_motor_thread(1);
-		mc_fault_code fault1 = mc_interface_get_fault();
+		mc_fault_code fault1 = mc_interface_get_fault_or_estop();
 		mc_interface_select_motor_thread(2);
 		mc_fault_code fault2 = mc_interface_get_fault();
 
-		if (fault1 == FAULT_CODE_NONE && fault2 == FAULT_CODE_NONE) {
+		if (fault1 == FAULT_CODE_ESTOP || (fault1 == FAULT_CODE_NONE && fault2 == FAULT_CODE_NONE)) {
 			break;
 		}
 
@@ -1634,7 +1665,7 @@ static bool wait_fault(int timeout_ms) {
 	}
 
 	mc_interface_select_motor_thread(1);
-	mc_fault_code fault1 = mc_interface_get_fault();
+	mc_fault_code fault1 = mc_interface_get_fault_or_estop();
 	mc_interface_select_motor_thread(2);
 	mc_fault_code fault2 = mc_interface_get_fault();
 
@@ -1652,7 +1683,8 @@ static bool wait_motor_stop(int timeout_ms) {
 		mc_interface_select_motor_thread(2);
 		float rpm2 = mc_interface_get_rpm();
 
-		if (fabsf(rpm1) < 100.0 && fabsf(rpm2) < 100.0) {
+		if ((fabsf(rpm1) < 100.0 && fabsf(rpm2) < 100.0) ||
+				mc_interface_get_fault_or_estop() == FAULT_CODE_ESTOP) {
 			break;
 		}
 		chThdSleepMilliseconds(10);
@@ -1783,8 +1815,8 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 
 	// Measure DC offsets
 	// Needs to be done before getting the motor configuration
-	if(mcpwm_foc_dc_cal(false) == -1) {
-		return mc_interface_get_fault() - 100; // Offset fault by -100
+	if(mc_interface_get_fault_or_estop() == FAULT_CODE_ESTOP || mcpwm_foc_dc_cal(false) == -1) {
+		return mc_interface_get_fault_or_estop() - 100; // Offset fault by -100
 	}
 
 	int motor_last = mc_interface_get_motor_thread();
@@ -1863,7 +1895,7 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 		mempools_free_mcconf(mcconf_old_second);
 #endif
 		mc_interface_select_motor_thread(motor_last);
-		return mc_interface_get_fault() - 100; // Offset fault by -100
+		return mc_interface_get_fault_or_estop() - 100; // Offset fault by -100
 	}
 
 	// Wait one second for things to get ready after
@@ -2011,6 +2043,12 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 	}
 
 	if (res && res_linkage_m2) {
+		// Keep the old configuration to go back to it if the sensor detection fails
+		*mcconf = *mcconf_old;
+#ifdef HW_HAS_DUAL_MOTORS
+		*mcconf_second = *mcconf_old_second;
+#endif
+
 		mcconf_old->l_current_max = i_max;
 		mcconf_old->l_current_min = -i_max;
 #ifndef HW_NO_ABS_MAX_CALC
@@ -2097,6 +2135,10 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 		}
 
 		if (faultM1 != FAULT_CODE_NONE || faultM2 != FAULT_CODE_NONE) {
+			*mcconf_old = *mcconf;
+#ifdef HW_HAS_DUAL_MOTORS
+			*mcconf_old_second = *mcconf_second;
+#endif
 			timeout_configure(tout, tout_c, tout_ksw);
 			mc_interface_unlock();
 			mc_interface_release_motor();
@@ -2150,6 +2192,23 @@ int conf_general_detect_apply_all_foc(float max_power_loss,
 	mc_interface_select_motor_thread(motor_last);
 
 	return result;
+}
+
+/**
+ * Also send an emergency stop to the CAN-bus while detection that was started from
+ * here is running on other VESCs.
+ *
+ * @param time_ms
+ * The time to ignore motor control commands.
+ */
+void conf_general_detect_can_estop(int time_ms) {
+	if (detect_can_running) {
+		int32_t ind = 0;
+		uint8_t buffer[3];
+		buffer[ind++] = COMM_MOTOR_ESTOP;
+		buffer_append_uint16(buffer, time_ms, &ind);
+		comm_can_send_buffer(255, buffer, ind, 2);
+	}
 }
 
 /**
@@ -2241,6 +2300,7 @@ int conf_general_detect_apply_all_foc_can(bool detect_can, float max_power_loss,
 
 	int can_devs = 0;
 	comm_can_detect_all_foc_res_clear();
+	detect_can_running = detect_can;
 
 	if (detect_can) {
 		for (int i = 0;i < 255;i++) {
@@ -2250,7 +2310,12 @@ int conf_general_detect_apply_all_foc_can(bool detect_can, float max_power_loss,
 			}
 #endif
 			HW_TYPE hw_type;
-			if (comm_can_ping(i, &hw_type)) {
+			bool found = comm_can_ping(i, &hw_type);
+			// Older firmwares would still start detection after a stop
+			if (mc_interface_get_fault_or_estop() == FAULT_CODE_ESTOP) {
+				break;
+			}
+			if (found) {
 				if (hw_type != HW_TYPE_VESC) {
 					continue;
 				}
@@ -2278,19 +2343,24 @@ int conf_general_detect_apply_all_foc_can(bool detect_can, float max_power_loss,
 
 	int res = conf_general_detect_apply_all_foc(max_power_loss, false, false);
 
-	// Wait for all VESCs on the CAN-bus to finish detection
+	// Wait for all VESCs on the CAN-bus to finish detection. Older firmwares
+	// do not stop before that.
 	int timeout = true;
 	for (int i = 0;i < 18000;i++) {
 		if (comm_can_detect_all_foc_res_size() >= can_devs) {
 			timeout = false;
 			break;
 		}
+		if (mc_interface_get_fault_or_estop() == FAULT_CODE_ESTOP) {
+			res = FAULT_CODE_ESTOP - 100;
+		}
 		chThdSleepMilliseconds(10);
 	}
+	detect_can_running = false;
 
 	if (timeout) {
 		res = -50;
-	} else {
+	} else if (res >= 0) {
 		for (int i = 0;i < can_devs;i++) {
 			if (comm_can_detect_all_foc_res(i) < 0) {
 				res = -51;

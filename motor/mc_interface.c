@@ -147,6 +147,7 @@ FOC_CCMRAM static volatile bool m_sample_is_second_motor;
 static volatile gnss_data m_gnss = {0};
 static volatile bool m_wheel_speed_override = false;
 static volatile float m_wheel_speed_override_value = 0.0;
+static volatile int m_estop_ms = 0;
 
 typedef struct {
 	bool is_second_motor;
@@ -512,6 +513,16 @@ mc_fault_code mc_interface_get_fault(void) {
 	return motor_now()->m_fault_now;
 }
 
+/**
+ * Same as mc_interface_get_fault, but also fails during an emergency stop.
+ * Detection has to use this, as it would otherwise continue and drive the motor
+ * again when the stop time is over, or right away when it writes to the motor
+ * state directly.
+ */
+mc_fault_code mc_interface_get_fault_or_estop(void) {
+	return m_estop_ms > 0 ? FAULT_CODE_ESTOP : mc_interface_get_fault();
+}
+
 const char* mc_interface_fault_to_string(mc_fault_code fault) {
 	switch (fault) {
 	case FAULT_CODE_NONE: return "FAULT_CODE_NONE"; break;
@@ -550,6 +561,7 @@ const char* mc_interface_fault_to_string(mc_fault_code fault) {
 	case FAULT_CODE_ABS_OVERSPEED: return "FAULT_CODE_ABS_OVERSPEED";
 	case FAULT_CODE_THROTTLE_RANGE: return "FAULT_CODE_THROTTLE_RANGE";
 	case FAULT_CODE_HFI: return "FAULT_CODE_HFI";
+	case FAULT_CODE_ESTOP: return "FAULT_CODE_ESTOP";
 	}
 
 	return "Unknown fault";
@@ -1810,6 +1822,22 @@ void mc_interface_release_motor_override_both(void) {
 #endif
 }
 
+/**
+ * Emergency stop. Release both motors, ignore motor control commands for this
+ * amount of time and end all running detections.
+ */
+void mc_interface_estop(int time_ms) {
+	// Detection can run for more than one second between its checks, so hold short
+	// stops long enough to not be missed.
+	int hold_ms = time_ms > 3000 ? time_ms : 3000;
+	if (m_estop_ms < hold_ms) {
+		m_estop_ms = hold_ms;
+	}
+
+	mc_interface_ignore_input_both(time_ms);
+	mc_interface_release_motor_override_both();
+}
+
 bool mc_interface_wait_for_motor_release_both(float timeout) {
 	int motor_last = mc_interface_get_motor_thread();
 
@@ -2680,6 +2708,9 @@ static void run_timer_tasks(volatile motor_if_state_t *motor) {
 		if (!drv_fault) {
 			motor->m_fault_now = FAULT_CODE_NONE;
 		}
+	}
+	if (is_motor_1 && m_estop_ms) {
+		m_estop_ms--;
 	}
 	utils_sys_unlock_cnt();
 

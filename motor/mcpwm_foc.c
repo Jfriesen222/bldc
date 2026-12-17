@@ -1826,7 +1826,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	while(!encoder_index_found()) {
 		for (float i = 0.0;i < 2.0 * M_PI;i += (2.0 * M_PI) / 500.0) {
 			motor->m_phase_now_override = i;
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				goto exit_encoder_detect;
 			}
@@ -1847,7 +1847,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	// Rotate
 	for (float i = 0.0;i < 2.0 * M_PI;i += (2.0 * M_PI) / 500.0) {
 		motor->m_phase_now_override = i;
-		fault = mc_interface_get_fault();
+		fault = mc_interface_get_fault_or_estop();
 		if (fault != FAULT_CODE_NONE) {
 			goto exit_encoder_detect;
 		}
@@ -1872,7 +1872,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 		for (float j = phase_ovr_tmp; j < phase_ovr_tmp + (2.0 / 3.0) * M_PI;
 			 j += (2.0 * M_PI) / 500.0) {
 			motor->m_phase_now_override = j;
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				goto exit_encoder_detect;
 			}
@@ -1905,7 +1905,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 		float phase_ovr_tmp = motor->m_phase_now_override;
 		for (float j = phase_ovr_tmp; j > phase_ovr_tmp - (2.0 / 3.0) * M_PI; j -= (2.0 * M_PI) / 500.0) {
 			motor->m_phase_now_override = j;
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				goto exit_encoder_detect;
 			}
@@ -1945,7 +1945,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	// Rotate
 	for (float i = motor->m_phase_now_override;i < 2.0 * M_PI;i += (2.0 * M_PI) / 500.0) {
 		motor->m_phase_now_override = i;
-		fault = mc_interface_get_fault();
+		fault = mc_interface_get_fault_or_estop();
 		if (fault != FAULT_CODE_NONE) {
 			goto exit_encoder_detect;
 		}
@@ -1967,7 +1967,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 
 		while (motor->m_phase_now_override != override) {
 			utils_step_towards((float*)&motor->m_phase_now_override, override, step / 100.0);
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				goto exit_encoder_detect;
 			}
@@ -1994,7 +1994,7 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 
 		while (motor->m_phase_now_override != override) {
 			utils_step_towards((float*)&motor->m_phase_now_override, override, step / 100.0);
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				goto exit_encoder_detect;
 			}
@@ -2013,6 +2013,12 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 		if (print) {
 			commands_printf("Ovr: %.2f/%.2f Diff: %.2f", (double)override, (double)(it_ofs * step), (double)RAD2DEG_f(angle_diff));
 		}
+	}
+
+	// The last sample is no good if the motor was stopped while waiting for it
+	fault = mc_interface_get_fault_or_estop();
+	if (fault != FAULT_CODE_NONE) {
+		goto exit_encoder_detect;
 	}
 
 	*offset = RAD2DEG_f(atan2f(s_sum, c_sum));
@@ -2092,7 +2098,7 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 	// Ramp up the current slowly
 	while (fabsf(motor->m_iq_set - current) > 0.001) {
 		utils_step_towards((float*)&motor->m_iq_set, current, fabsf(current) / 200.0);
-		fault = mc_interface_get_fault();
+		fault = mc_interface_get_fault_or_estop();
 		if (fault != FAULT_CODE_NONE) {
 			motor->m_id_set = 0.0;
 			motor->m_iq_set = 0.0;
@@ -2125,7 +2131,7 @@ int mcpwm_foc_measure_resistance(float current, int samples, bool stop_after, fl
 		if (cnt > 10000) {
 			break;
 		}
-		fault = mc_interface_get_fault();
+		fault = mc_interface_get_fault_or_estop();
 		if (fault != FAULT_CODE_NONE) {
 			motor->m_id_set = 0.0;
 			motor->m_iq_set = 0.0;
@@ -2220,7 +2226,10 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 	chThdSleepMilliseconds(1);
 
 	timeout_reset();
-	mcpwm_foc_set_duty(0.0);
+	// The motor might have been stopped during the sleep. The check below ends the measurement then.
+	if (mc_interface_get_fault_or_estop() == FAULT_CODE_NONE) {
+		mcpwm_foc_set_duty(0.0);
+	}
 	chThdSleepMilliseconds(1);
 
 	int ready_cnt = 0;
@@ -2243,9 +2252,8 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 
 	for (int i = 0;i < (samples / 10);i++) {
 		timeout_reset();
-		mcpwm_foc_set_duty(0.0);
 
-		fault = mc_interface_get_fault();
+		fault = mc_interface_get_fault_or_estop();
 		if (fault != FAULT_CODE_NONE) {
 			motor->m_id_set = 0.0;
 			motor->m_iq_set = 0.0;
@@ -2271,6 +2279,7 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 			return fault;
 		}
 
+		mcpwm_foc_set_duty(0.0);
 		chThdSleepMilliseconds(10);
 
 		float real_bin0, imag_bin0;
@@ -2300,6 +2309,9 @@ int mcpwm_foc_measure_inductance(float duty, int samples, float *curr, float *ld
 
 		iterations++;
 	}
+
+	// The last samples are no good if the motor was stopped while waiting for them
+	fault = mc_interface_get_fault_or_estop();
 
 	mcpwm_foc_set_current(0.0);
 
@@ -2688,7 +2700,7 @@ int mcpwm_foc_hall_detect(float current, uint8_t *hall_table, bool *result) {
 
 	for (int i = 0;i < 1000;i++) {
 		motor->m_id_set = (float)i * current / 1000.0;
-		fault = mc_interface_get_fault();
+		fault = mc_interface_get_fault_or_estop();
 		if (fault != FAULT_CODE_NONE) {
 			goto exit_hall_detect;
 		}
@@ -2706,7 +2718,7 @@ int mcpwm_foc_hall_detect(float current, uint8_t *hall_table, bool *result) {
 	for (int i = 0;i < 3;i++) {
 		for (int j = 0;j < 360;j++) {
 			motor->m_phase_now_override = DEG2RAD_f(j);
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				goto exit_hall_detect;
 			}
@@ -2725,7 +2737,7 @@ int mcpwm_foc_hall_detect(float current, uint8_t *hall_table, bool *result) {
 	for (int i = 0;i < 3;i++) {
 		for (int j = 360;j >= 0;j--) {
 			motor->m_phase_now_override = DEG2RAD_f(j);
-			fault = mc_interface_get_fault();
+			fault = mc_interface_get_fault_or_estop();
 			if (fault != FAULT_CODE_NONE) {
 				goto exit_hall_detect;
 			}
@@ -2738,6 +2750,11 @@ int mcpwm_foc_hall_detect(float current, uint8_t *hall_table, bool *result) {
 			cos_hall[hall] += c;
 			hall_iterations[hall]++;
 		}
+	}
+
+	fault = mc_interface_get_fault_or_estop();
+	if (fault != FAULT_CODE_NONE) {
+		goto exit_hall_detect;
 	}
 
 	int fails = 0;
@@ -2778,7 +2795,7 @@ int mcpwm_foc_hall_detect(float current, uint8_t *hall_table, bool *result) {
  * Calibrate undriven voltages too. This requires the motor to stand still.
  *
  * return:
- * -1: Timed out while waiting for fault code to go away.
+ * -1: Timed out while waiting for fault code to go away, or emergency stop.
  * 1: Success
  *
  */
@@ -2789,7 +2806,7 @@ int mcpwm_foc_dc_cal(bool cal_undriven) {
 	while(IS_DRV_FAULT()){
 		chThdSleepMilliseconds(1);
 		cnt++;
-		if (cnt > 5000) {
+		if (cnt > 5000 || mc_interface_get_fault_or_estop() == FAULT_CODE_ESTOP) {
 			return -1;
 		}
 	};
@@ -3002,7 +3019,7 @@ int mcpwm_foc_dc_cal(bool cal_undriven) {
 	while(IS_DRV_FAULT()){
 		chThdSleepMilliseconds(1);
 		cnt++;
-		if (cnt > 5000) {
+		if (cnt > 5000 || mc_interface_get_fault_or_estop() == FAULT_CODE_ESTOP) {
 			return -1;
 		}
 	};

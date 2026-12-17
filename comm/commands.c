@@ -1722,8 +1722,12 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 	case COMM_MOTOR_ESTOP: {
 		int32_t ind = 0;
-		mc_interface_ignore_input_both(buffer_get_uint16(data, &ind));
-		mc_interface_release_motor_override_both();
+		int time_ms = len >= 2 ? buffer_get_uint16(data, &ind) : 0;
+		mc_interface_estop(time_ms);
+		// Without a reply function it comes from another controller, which sent it to all
+		if (reply_func != send_func_dummy) {
+			conf_general_detect_can_estop(time_ms);
+		}
 	} break;
 
 	// Blocking commands. Only one of them runs at any given time, in their
@@ -2308,7 +2312,9 @@ static THD_FUNCTION(blocking_thread, arg) {
 //				mcconf->foc_current_ki = 10.0;
 				mc_interface_set_configuration(mcconf);
 
-				float offset = 0.0;
+				// Detection only sets the offset if it succeeds. VESC Tool treats
+				// offsets above 1000 as a failure.
+				float offset = 1002.0;
 				float ratio = 0.0;
 				bool inverted = false;
 				mcpwm_foc_encoder_detect(current, false, &offset, &ratio, &inverted);
