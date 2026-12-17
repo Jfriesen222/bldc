@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Host substitutes for an interleaved dual low-side board.
+_Static_assert(sizeof(1.0) == sizeof(float), "Use firmware precision");
+
+typedef struct {
+	uint32_t CR1, CCR1, CCR2, CCR3, ARR;
+	bool pending, enabled;
+} TIM_TypeDef;
+
+static TIM_TypeDef timers[2];
+#define TIM1 (&timers[0])
+#define TIM8 (&timers[1])
+#define TIM_CR1_DIR 16u
+#define TIM_CR1_UDIS 2u
+#define TIM_OCMode_PWM1 true
+#define TIM_ForcedAction_InActive false
+#define TIM_SelectOCxM(t, ch, mode) ((t)->pending = (mode))
+#define TIM_CCxCmd(...) ((void)0)
+#define TIM_CCxNCmd(...) ((void)0)
+#define TIM_GenerateEvent(t, ev) ((t)->enabled = (t)->pending)
+
+static controller_t drive[2];
+#define m_motor_1 drive[0].motor
+#define m_motor_2 drive[1].motor
+static int m_isr_motor, selected;
+#define get_motor_now() (&drive[selected].motor)
+#define m_init_done true
+static float ADC_curr_norm_value[6], ADC_curr_raw[6];
+static float adc[2][3], phase[2][3], bus;
+#define GET_CURRENT1() adc[0][0]
+#define GET_CURRENT2() adc[0][1]
+#define GET_CURRENT3() adc[0][2]
+#define GET_CURRENT1_M2() adc[1][0]
+#define GET_CURRENT2_M2() adc[1][1]
+#define GET_CURRENT3_M2() adc[1][2]
+#define FAC_CURRENT1 (3.3f / 4095.f / .005f)
+#define FAC_CURRENT2 FAC_CURRENT1
+#define FAC_CURRENT3 FAC_CURRENT1
+#define FAC_CURRENT1_M2 FAC_CURRENT1
+#define FAC_CURRENT2_M2 FAC_CURRENT1
+#define FAC_CURRENT3_M2 FAC_CURRENT1
+#define GET_INPUT_VOLTAGE() bus
+#define ADC_V_L1_VOLTS phase[0][0]
+#define ADC_V_L2_VOLTS phase[0][1]
+#define ADC_V_L3_VOLTS phase[0][2]
+#define ADC_V_L4_VOLTS phase[1][0]
+#define ADC_V_L5_VOLTS phase[1][1]
+#define ADC_V_L6_VOLTS phase[1][2]
+#define ADC_VOLTS_PH_FACTOR 1
+#define VIN_R1 0
+#define VIN_R2 1
+#define HW_DEAD_TIME_NSEC 300.f
+#define FOC_ICODERAM
+#define FOC_CCMRAM
+#define FOC_PROFILE_BEGIN() ((void)0)
+#define FOC_PROFILE_LINE() ((void)0)
+#define FOC_PROFILE_LINE_FINE() ((void)0)
+#define PHASE_FILTER_ON() ((void)0)
+#define PHASE_FILTER_ON_M2() ((void)0)
+#define PHASE_FILTER_OFF() ((void)0)
+#define PHASE_FILTER_OFF_M2() ((void)0)
+#define CURRENT_FILTER_ON() ((void)0)
+#define CURRENT_FILTER_ON_M2() ((void)0)
+#define CURRENT_FILTER_OFF() ((void)0)
+#define CURRENT_FILTER_OFF_M2() ((void)0)
+#define utils_sys_lock_cnt() ((void)0)
+#define utils_sys_unlock_cnt() ((void)0)
+#define timeout_feed_WDT(...) ((void)0)
+#define virtual_motor_is_connected() false
+#define virtual_motor_int_handler(...) ((void)0)
+#define encoder_is_configured() false
+#define read_encoder_phase(...) abort()
+#define encoder_read_deg_multiturn() (abort(), 0.f)
+#define update_pos_pid_div(...) abort()
+#define foc_correct_hall(...) (abort(), 0.f)
+#define sensor_mode_other(...) (abort(), 0.f)
+#define control_mode_other(...) (abort(), 0.f)
+#define sensor_openloop_assist(...) (abort(), 0.f)
+#define foc_run_fw(...) abort()
+#define full_brake_hw(...) abort()
+#define audio_inject(...) abort()
+static void commands_plot_set_graph(int n) { (void)n; }
+static void commands_send_plot_points(float x, float y) { (void)x; (void)y; }
+
+#define mc_interface_set_fault_info(...) abort()
+static int posted;
+static void mc_interface_fault_stop(mc_fault_code code, bool second, bool isr) {
+	assert(code == FAULT_CODE_ABS_OVER_CURRENT && isr);
+	posted = 1 + second;
+}
+static float loop_dt;
+static void mc_interface_mc_timer_isr(bool second, float dt) {
+	assert(!loop_dt && dt > 0.f && m_isr_motor == 1 + second);
+	assert(timers[second].CR1 & TIM_CR1_DIR);
+	loop_dt = dt;
+}
+static void control_loop(motor_all_state_t *, bool, bool);
+static void control_current(motor_all_state_t *, float);
+static void control_loop_off(motor_all_state_t *, float, bool);
+static void stop_pwm_hw(motor_all_state_t *);
+static void update_hfi_samples(foc_hfi_samples, volatile motor_all_state_t *);
+#include "dual.inc"
+#include "dual-production.inc"

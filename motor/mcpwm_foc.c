@@ -3130,6 +3130,22 @@ void mcpwm_foc_tim_sample_int_handler(void) {
 
 #ifdef HFI_SAT_FOC
 #ifdef HW_HAS_DUAL_MOTORS
+// A skipped PI still has a physical V0 sample. Preserve the fast
+// vector-current trip without advancing the filtered PI currents.
+// The squared Clarke norm below is multiplied by nine on both sides.
+static inline bool hfi_sat_v0_trip(const mc_configuration *c, bool second, const float curr[3]) {
+	if (c->l_slow_abs_current) {
+		return false;
+	}
+	float a = 2.f * curr[0] - curr[1] - curr[2];
+	float b = curr[1] - curr[2];
+	if (UTILS_UNLIKELY(a * a + 3.f * b * b > 9.f * SQ(c->l_abs_current_max))) {
+		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, second, true);
+		return true;
+	}
+	return false;
+}
+
 static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_second_motor, hfi_subrate_t *sub) {
 	const mc_configuration *c = m->m_conf;
@@ -3149,7 +3165,6 @@ static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
 	sub->pwm[1] = (uint16_t)pwm[1];
 	sub->pwm[2] = (uint16_t)pwm[2];
 	sub->staged = true;
-#ifdef HW_HAS_PHASE_SHUNTS
 	float curr[3];
 	if (is_second_motor) {
 		curr[0] = (GET_CURRENT1_M2() - c->foc_offsets_current[0]) * FAC_CURRENT1_M2;
@@ -3160,11 +3175,16 @@ static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
 		curr[1] = (GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2;
 		curr[2] = (GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3;
 	}
+#ifndef HW_HAS_3_SHUNTS
+	curr[2] = -(curr[0] + curr[1]);
+#endif
+#ifdef HW_HAS_PHASE_SHUNTS
 	const float *curr_ptr = curr;
 #else
 	const float *curr_ptr = NULL;
 #endif
-	if (UTILS_UNLIKELY(!hfi_foc_seven(sat, m, curr_ptr, GET_INPUT_VOLTAGE(), pwm))) {
+	if (UTILS_UNLIKELY(hfi_sat_v0_trip(c, is_second_motor, curr) ||
+			!hfi_foc_seven(sat, m, curr_ptr, GET_INPUT_VOLTAGE(), pwm))) {
 		mcpwm_foc_stop_pwm(is_second_motor);
 		sub->staged = false;
 	}
