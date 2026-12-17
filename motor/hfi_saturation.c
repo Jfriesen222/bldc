@@ -1426,7 +1426,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	bool wide = s->sweep.width > 1;
 	bool steady = abs_turn < .05f &&
 			(wide ? (axis_mode(mode) || mode == HFI_ROTATING) && line_amp > .06f * w_mean :
-					mode == HFI_AXIS && line_amp > .12f * w_mean);
+					(mode == HFI_AXIS || mode == HFI_ROTATING) && line_amp > .12f * w_mean);
 	if (steady || abs_turn < .01f) {
 		float leak = inv * inv * (dot(w->forward, w->forward) + dot(w->backward, w->backward));
 		var = max_c(.10f * var, var - leak) * ((SCAN - 3.f) / (SCAN - 5.f));
@@ -2214,9 +2214,10 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 			float x = fabsf(t->operating.y) * s->lq_i_over_flux;
 			float excess = max_f(0.f, x * s->ld_over_lq - 1.f);
 			limit = clip(1.5f * x / (2.1f + x) + .2f * excess, limit, 1.45f);
-		} else if (s->cal.a < 0.f && b < 0.f) {
-			// Past the measured range the two axes may exchange. Fade
-			// the negative fit instead of holding it at its largest value.
+		} else if (s->cal.a < 0.f && tilt * q < 0.f) {
+			// Past the measured range the axes may exchange. Fade a
+			// negative tilt until the fit itself predicts a reversal.
+			// The cubic coefficient alone does not determine the sign.
 			float excess = max_f(0.f, fabsf(t->operating.y) - 1.f);
 			tilt *= clip(1.f - .9f * excess, -.5f, 1.f);
 		}
