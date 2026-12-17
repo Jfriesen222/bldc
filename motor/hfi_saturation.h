@@ -390,13 +390,17 @@ static inline float hfi_sat_pulse_lq(const hfi_settings_t *c, float q, float tar
 	return l > floor ? l : floor;
 }
 
-// Keep the strong-fit requirement if the probe already reaches the
-// damping region. A shorter probe can see only the start of a turn.
-// Require a positive bend and (Lq - Ld) Iref above the magnet flux.
+// A short probe may see the line begin to turn before the fitted
+// angle crosses zero. Its slope at q = 1 is a + 5b/9. Require a
+// positive bend and (Lq - Ld) Iref above the magnet flux. If the
+// reference already reaches the damping region, keep the stronger
+// requirement on the fitted angle itself.
 static inline bool hfi_sat_large_tilt(const hfi_sat_t *s) {
-	float tilt = s->cal.a + s->cal.b * (1.f / 3.f);
+	float a = s->cal.a;
+	float b = s->cal.b;
 	float x = s->lq_i_over_flux;
-	return s->cal.b > 0.f && (x > 2.5f ? tilt > .35f : tilt > 0.f && s->saliency * x > 1.f);
+	return b > 0.f && (x > 2.5f ? a + b * (1.f / 3.f) > .35f :
+			a + b * (5.f / 9.f) > 0.f && s->saliency * x > 1.f);
 }
 
 // The rotating carrier uses several currents to suppress ripple. With a
