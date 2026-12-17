@@ -151,7 +151,18 @@ static hfi_cal_result_t scan(hfi_fixture_t *d, scan_t plan) {
 	if (!play(d, scan_step, &plan)) {
 		return HFI_CAL_ABORTED;
 	}
-	return s->status == HFI_TRACKING ? HFI_CAL_OK : HFI_CAL_WEAK;
+	// The shaft is at rest unless an impulse came first. Repeat a scan
+	// lost to noise once, without moving the field again.
+	if (s->status == HFI_INCONCLUSIVE && !plan.width) {
+		hfi_sat_init(s, (hfi_cal_t){0});
+		s->probing = true;
+		plan = (scan_t){0};
+		if (!play(d, scan_step, &plan)) {
+			return HFI_CAL_ABORTED;
+		}
+	}
+	return s->status == HFI_TRACKING ? HFI_CAL_OK :
+			s->status == HFI_INCONCLUSIVE ? HFI_CAL_AMBIGUOUS : HFI_CAL_WEAK;
 }
 
 // Compare saliency before and after equal, opposing q-current impulses.

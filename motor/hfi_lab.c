@@ -434,7 +434,8 @@ void hfi_lab_adc(bool v7, const float *sample) {
 		if (!v7) {
 			hfi_sat_sample(s, cfg);
 		}
-		if (!hfi_sat_active(s)) {
+		// An inconclusive scan ends at V7. Let scan() decide on a repeat.
+		if (!hfi_sat_active(s) && !(v7 && s->status == HFI_INCONCLUSIVE)) {
 			finish(s->status == HFI_INCONCLUSIVE ? HFI_CAL_AMBIGUOUS : HFI_CAL_WEAK);
 			return;
 		}

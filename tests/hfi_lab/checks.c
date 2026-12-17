@@ -400,6 +400,16 @@ static bool stuck(void *context, hfi_drive_t request) {
 	return true;
 }
 
+static bool inconclusive(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
+	int *calls = d->context;
+	CHECK(++*calls <= 2);
+	CHECK(d->state->status == HFI_ACQUIRING && d->state->probing);
+	CHECK(step(d, pattern, 0).mode == HFI_PROBE);
+	d->state->status = HFI_INCONCLUSIVE;
+	CHECK(step(d, pattern, 1).mode == HFI_END);
+	return true;
+}
+
 static bool refuse(void *context, hfi_drive_t request) {
 	int *calls = context;
 	(*calls)++;
@@ -704,6 +714,11 @@ static void check_interface(bool low) {
 	hfi_cal_t saved = {.mode = HFI_ECHO, .a = .03f, .b = .12f};
 	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_ABORTED && calls == 1);
 	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);
+	calls = 0;
+	drive.execute = inconclusive;
+	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_AMBIGUOUS && calls == 2);
+	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);
+	drive.execute = NULL;
 	drive.advance = stuck;
 	drive.context = &s;
 	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_MOTION);
