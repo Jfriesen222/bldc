@@ -80,7 +80,7 @@ static thread_t *blocking_tp;
 static char print_buffer[PRINT_BUFFER_SIZE];
 static uint8_t blocking_thread_cmd_buffer[PACKET_MAX_PL_LEN];
 static volatile unsigned int blocking_thread_cmd_len = 0;
-static volatile bool is_blocking = false;
+static volatile bool is_blocking = true;
 static volatile int blocking_thread_motor = 1;
 static void(* volatile send_func)(unsigned char *data, unsigned int len) = 0;
 static void(* volatile send_func_blocking)(unsigned char *data, unsigned int len) = 0;
@@ -233,11 +233,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	}
 
 #ifdef HFI_LAB
-	if (packet_id == COMM_HFI_SAT) {
-		if (!hfi_lab_request(data, len, reply_func, is_blocking)) {
-			return;
-		}
-	} else if (!hfi_lab_allow(packet_id)) {
+	if (packet_id != COMM_HFI_SAT && !hfi_lab_allow(packet_id)) {
 		return;
 	}
 #endif
@@ -1756,16 +1752,32 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_BM_MEM_READ:
 	case COMM_GET_IMU_CALIBRATION:
 	case COMM_BM_MEM_WRITE:
-	case COMM_CAN_UPDATE_BAUD_ALL:
-		if (!is_blocking) {
+	case COMM_CAN_UPDATE_BAUD_ALL: {
+		if (len >= sizeof(blocking_thread_cmd_buffer)) {
+			break;
+		}
+		// USB and CAN can arrive together. Claim the one slot before
+		// copying a packet or reserving the motor for calibration.
+		chSysLock();
+		bool busy = is_blocking;
+		is_blocking = true;
+		chSysUnlock();
+#ifdef HFI_LAB
+		if (packet_id == COMM_HFI_SAT && !hfi_lab_request(data, len, reply_func, busy)) {
+			if (!busy) {
+				is_blocking = false;
+			}
+			break;
+		}
+#endif
+		if (!busy) {
 			memcpy(blocking_thread_cmd_buffer, data - 1, len + 1);
 			blocking_thread_cmd_len = len + 1;
-			is_blocking = true;
 			blocking_thread_motor = mc_interface_get_motor_thread();
 			send_func_blocking = reply_func;
 			chEvtSignal(blocking_tp, (eventmask_t)1);
 		}
-		break;
+	} break;
 
 	default:
 		break;
