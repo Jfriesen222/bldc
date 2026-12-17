@@ -530,19 +530,12 @@ HFI_ICODE HFI_HOT bool hfi_sat_window3(
 			}
 			break;
 		// .65 and .55 of the margin, in units of 2^-32.
-		case HFI_CURVATURE: {
-			uint32_t extra = low ? (uint32_t)(((uint64_t)margin * 2791728743ULL) >> 32) : 0u;
-			uint32_t goal = limit - extra;
-			if (target < goal) {
-				target = goal;
-			}
-			break;
-		}
+		case HFI_CURVATURE:
 		case HFI_SLOTS: {
-			uint32_t extra = (uint32_t)(((uint64_t)margin * 2362232013ULL) >> 32);
-			uint32_t goal = limit - extra;
-			if (target < goal) {
-				target = goal;
+			uint32_t factor = s->cal.mode == HFI_SLOTS ? 2362232013u : (low ? 2791728743u : 0u);
+			uint32_t extra = (uint32_t)(((uint64_t)margin * factor) >> 32);
+			if (target + extra < limit) {
+				target = limit - extra;
 			}
 			break;
 		}

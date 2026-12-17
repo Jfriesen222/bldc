@@ -627,6 +627,16 @@ static void check_interface(bool low) {
 		}
 	}
 
+	// When the extra settling time does not fit, retain the minimum
+	// common mode. Unsigned subtraction used to move the last edge to
+	// the opposite end of the available V0 window.
+	for (int i = 0; i < 2; i++) {
+		s.cal.mode = i ? HFI_CURVATURE : HFI_SLOTS;
+		uint32_t x = 12, y = 300, z = 3112;
+		CHECK(hfi_sat_window(&s, false, &x, &y, &z, 4200, 960));
+		CHECK(x == (i && !low ? 140 : 12));
+	}
+
 	// Unknown rotor direction, both signs and an out-of-band speed.
 	hfi_motion_t motion;
 	hfi_vec_t z = {0};
