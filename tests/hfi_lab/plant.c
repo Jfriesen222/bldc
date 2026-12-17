@@ -5,6 +5,8 @@
 #include "gearbox.h"
 #include "hairpin/model.h"
 #include "relaxation.h"
+#include "traction/table.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +75,7 @@ void load_map(const char *path) {
 	load_delta();
 	read_surface("data/baldor.bin", baldor, sizeof(baldor));
 	read_surface("data/brusa.bin", brusa, sizeof(brusa));
+	read_surface("traction/traction.bin", traction_data, sizeof(traction_data));
 	for (int i = 0; i < (int)(sizeof(fe_scale) / sizeof(fe_scale[0])); i++) {
 		int ny = q_points(i + LRK);
 		read_surface(i == 0 ? path : fe_scale[i].path, fe[i], NT * d_points(ny) * ny * sizeof(float));
@@ -157,11 +160,22 @@ static void coenergy(model_t model, state_t s, field_t *f) {
 	const float *table = small ? baldor : brusa;
 	int nx = small ? 23 : 33, ny = small ? 29 : 33;
 	double step = small ? 2. : 10., ref = small ? .03 : .0004;
+	double xmax = nx - 2.0000001, ymax = ny - 2.0000001;
+	if (traction_motor(model)) {
+		int k = model - TRACTION_BEGIN;
+		table = traction_data + traction_scale[k].offset;
+		nx = ny = traction_scale[k].n;
+		step = traction_scale[k].limit / (nx / 2 - 1);
+		ref = 1. / step;
+		// Allow the positive boundary without stepping into an extra cell.
+		xmax = ymax = nextafter(nx - 2., 0.);
+	}
 	double x[4], y[4], u[4], v[4];
-	int i = basis(clamp(s.d / step + nx / 2, 1, nx - 2.0000001), x, u);
-	int j = basis(clamp(s.q / step + ny / 2, 1, ny - 2.0000001), y, v);
-	double a = clamp(s.d / step + nx / 2, 1, nx - 2.0000001) - i - 1;
-	double b = clamp(s.q / step + ny / 2, 1, ny - 2.0000001) - j - 1;
+	double cx = clamp(s.d / step + nx / 2, 1, xmax);
+	double cy = clamp(s.q / step + ny / 2, 1, ymax);
+	int i = basis(cx, x, u);
+	int j = basis(cy, y, v);
+	double a = cx - i - 1, b = cy - j - 1;
 	double uu[4] = {1 - a, 3 * a - 2, 1 - 3 * a, a};
 	double vv[4] = {1 - b, 3 * b - 2, 1 - 3 * b, b};
 	double w = 0, pd = 0, pq = 0, dd = 0, dq = 0, qq = 0;
@@ -191,13 +205,16 @@ static void coenergy(model_t model, state_t s, field_t *f) {
 	f->energy = s.d * f->pd + s.q * f->pq - ref * step * step * w;
 }
 
-// Solve psi = grad W(i) in the two measured maps. Keeping psi as the
+// Solve psi = grad W(i) in the coenergy maps. Keeping psi as the
 // integrator state is important. Even an isolated switching interval can
 // span a large change in differential inductance. A forward step in i would
 // not necessarily return to the same flux after a balanced pulse pair.
 static void invert_flux(const machine_t *m, state_t s, field_t *f, const field_t *last) {
 	double md = m->model == BALDOR ? 20 : 145;
 	double mq = m->model == BALDOR ? 26 : 145;
+	if (traction_motor(m->model)) {
+		md = mq = traction_scale[m->model - TRACTION_BEGIN].limit;
+	}
 	double d = 0, q = 0;
 	if (last) {
 		double x = s.d - last->pd, y = s.q - last->pq;
@@ -211,7 +228,13 @@ static void invert_flux(const machine_t *m, state_t s, field_t *f, const field_t
 		coenergy(m->model, (state_t){.d = d, .q = q}, f);
 		double x = s.d - f->pd, y = s.q - f->pq;
 		double cost = -f->energy - d * x - q * y;
-		if (it && cost > prev_cost + 1e-13) {
+		// Traction-scale i.psi reaches hundreds of joules. Account for
+		// cancellation in the line search, keeping the current test strict.
+		double tol = 1e-13;
+		if (traction_motor(m->model)) {
+			tol += 32. * DBL_EPSILON * (fabs(d * s.d) + fabs(q * s.q) + fabs(f->energy));
+		}
+		if (it && cost > prev_cost + tol) {
 			d = .5 * (prev_d + d);
 			q = .5 * (prev_q + q);
 			continue;
@@ -376,7 +399,9 @@ bool static_flux(machine_t m, double theta, double iq, vec_t *flux) {
 		field_t f;
 		coenergy(m.model, (state_t){.q = iq}, &f);
 		*flux = (vec_t){f.pd, f.pq};
-		return fabs(iq) <= (m.model == BALDOR ? 26. : 145.);
+		double limit = traction_motor(m.model) ? traction_scale[m.model - TRACTION_BEGIN].limit :
+				(m.model == BALDOR ? 26. : 145.);
+		return fabs(iq) <= limit;
 	}
 	m.damper = 0.;
 	m.stops = NULL;

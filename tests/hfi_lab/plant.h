@@ -72,8 +72,13 @@ typedef enum {
 	G30_WIDE,
 	G30_FAST,
 	BALDOR,
-	BRUSA
+	BRUSA,
+#include "traction/types.inc"
 } model_t;
+
+static inline bool traction_motor(model_t m) {
+	return m >= TRACTION_BEGIN && m < TRACTION_END;
+}
 
 static inline bool hairpin_motor(model_t m) {
 	return m >= HAIRPIN && m <= HAIRPIN_DC;

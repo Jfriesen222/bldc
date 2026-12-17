@@ -25,14 +25,6 @@ static double measured(double value) {
 // Stock was tuned per motor on separate assemblies. Apply a frozen
 // setting from the nearest training motor for each new geometry.
 static bool stock_setting(job_t *j, measurement_t d) {
-	// There is no independent stock tuning set for the added families. Run
-	// stock V4 with the measured L and the same nominal carrier.
-	model_t m = d.model;
-	if (qs_motor(m) || hairpin_motor(m) || (m > QS90_LIGHT && m < LRK_AC) ||
-			(m > SKATE_DELTA && m < BALDOR)) {
-		strcpy(j->method, "v4");
-		return true;
-	}
 	const char *motor = j->motor;
 	if (!strcmp(motor, "wide") || !strcmp(motor, "short") || !strcmp(motor, "faded")) {
 		motor = "skate";
@@ -45,16 +37,18 @@ static bool stock_setting(job_t *j, measurement_t d) {
 	if (!f) {
 		return false;
 	}
+	job_t tuned = *j;
 	char line[256], shunt[16], name[32], init[16];
 	double drive, scale, factor, cap, start;
 	while (fgets(line, sizeof(line), f)) {
 		int n = sscanf(line, "%15[^,],%31[^,],%15[^,],%31[^,],%lf,%lf,%lf,%lf,%lf,%lf,%d,%d,%d", shunt, name,
-				init, j->method, &drive, &j->gain, &scale, &factor, &cap, &start, &j->scans, &j->ambiguity,
-				&j->samples);
+				init, tuned.method, &drive, &tuned.gain, &scale, &factor, &cap, &start, &tuned.scans,
+				&tuned.ambiguity, &tuned.samples);
 		if (n != 13 || strcmp(shunt, SHUNTS) || strcmp(name, motor) || strcmp(init, "cold")) {
 			continue;
 		}
 		fclose(f);
+		*j = tuned;
 		double unit = j->ld * d.rated * d.zv;
 		double mid = .5 * (j->ld + j->lq);
 		double gap = .5 * (j->lq - j->ld);
@@ -68,8 +62,12 @@ static bool stock_setting(job_t *j, measurement_t d) {
 		j->maximum = cap * j->running;
 		return true;
 	}
+	bool done = feof(f) && !ferror(f);
 	fclose(f);
-	return false;
+	// New families have no independent tuning data. Run V4 on the same
+	// detected inductances and carrier, without inheriting a CSV row.
+	strcpy(j->method, "v4");
+	return done;
 }
 
 static void trial(job_t job, int index, double angle, double amps, double erpm, int code) {

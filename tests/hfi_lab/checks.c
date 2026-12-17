@@ -757,7 +757,8 @@ void check_physics(void) {
 	const char *mapped[] = {"superflux", "superflux_dc", "qs205_4t", "qs205_wide", "qs205_thin",
 			"qs205_3t", "qs205_5t", "qs205_4t_dc", "qs205_wide_dc", "bbshd", "bbshd_7t",
 			"foil", "foil_thin", "foil_high", "g310", "g310_8t", "rc", "rc_thin",
-			"g30", "g30_wide", "g30_fast", "g30_dc", "g30_wide_dc", "g30_fast_dc"};
+			"g30", "g30_wide", "g30_fast", "g30_dc", "g30_wide_dc", "g30_fast_dc",
+			"sting", "hypercore", "mxus_5t", "fs6384", "pancake5010", "takuma_v1", "ro80_lite", "gl35", "ec4_30"};
 	for (size_t i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++) {
 		gradient(model(mapped[i]));
 		energy(mapped[i]);

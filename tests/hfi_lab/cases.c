@@ -168,7 +168,10 @@ static const spec_t models[] = {
 		{{"linear", .025, 25e-6, 35e-6, .005, 50, .002, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ANALYTIC, NULL}, 48,
 				.16117, 30000, 140},
 		{{"round", .025, 30e-6, 30e-6, .005, 50, .002, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ANALYTIC, NULL}, 48,
-				.16117, 30000, 140}};
+				.16117, 30000, 140},
+#include "field/models.inc"
+#include "traction/cases.inc"
+};
 
 // Same phase-peak convention as measure_r_l_imax() in conf_general.c. Model
 // controllers with sufficient headroom. WIZARD=1.25 adds 25% to amps.
@@ -481,6 +484,11 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	inv->dead = board ? s->deadtime : industrial ? 1.0e-6 : 300e-9;
 	inv->diode = industrial ? 1.2 : .75;
 	inv->ron = industrial ? .035 : .0018;
+	if (traction_motor(m->model)) {
+		// Scale the bridge for traction current. Assume at most 2 V
+		// resistive drop per conducting switch at the stated peak.
+		inv->ron = fmin(inv->ron, 2. / m->rated);
+	}
 	inv->adc_step = lsb;
 	inv->noise = lsb * (stress ? 1.10 : .42);
 	inv->filter = industrial ? 3e-6 : 1.2e-6;
