@@ -205,6 +205,7 @@ typedef struct {
 	bool fresh;
 	bool flip;
 	uint8_t ready; // One-based index of the sample to finish at V7.
+	bool paired; // Opposite V0 excursions on the same axis.
 	float phase;
 	uint32_t rand;
 } hfi_carrier_t;
