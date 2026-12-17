@@ -42,7 +42,9 @@ static void utils_sys_unlock_cnt(void) {
 }
 
 static motor_all_state_t m_motor_1;
+#define FAC_CURRENT (((controller_t *)motor)->adc_step)
 #include "production.inc"
+#undef FAC_CURRENT
 
 // The ADC sees the timer preload bank at this point in the interrupt.
 static inline void longest_zero(motor_all_state_t *motor_now, pwm_t preload, bool is_v7,

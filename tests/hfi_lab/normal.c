@@ -51,6 +51,7 @@ static void setup(float angle, int rate, int observer) {
 	configure(&d, (setup_t){.algo = RESEARCH, .r = .023315f, .ld = 9.07e-6f, .lq = 14.77e-6f,
 			.pm = .00245f, .max_current = loaded_gain ? 100.f : 60.f, .f_zv = rate, .bus = 24.4f, .bandwidth = 2500.f,
 			.start_count = 32}, 0.f);
+	d.adc_step = .0805860758f;
 	mc_configuration *c = &d.conf;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	c->foc_hfi_sat_mode = HFI_AXIS + 1;
@@ -647,6 +648,7 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	float amps = load * s.max_current;
 	s.r = cal.r;
 	configure(&d, s, 0.f);
+	d.adc_step = plant.inv.adc_step;
 	mc_configuration *c = &d.conf;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	c->foc_hfi_sat_mode = cal.mode + 1;

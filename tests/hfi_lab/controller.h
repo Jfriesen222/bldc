@@ -34,6 +34,7 @@ typedef struct {
 	float room;
 	hfi_vec_t up, down, queued_mod;
 	hfi_sat_t sat;
+	float adc_step;
 } controller_t;
 
 hfi_launch_t coast(controller_t *drive, const plant_t *plant, bool stress);

@@ -5253,6 +5253,29 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 			// Use the same flux surface as the observer. A constant Lq
 			// overestimates the cross voltage at a saturated torque step.
 			float w = motor->m_flux.speed;
+			// A stale dead-time voltage can hold current near zero at
+			// torque reversal. Cover the calibrated first harmonic up to
+			// the point where the PI step spans both dead-time drops.
+			if (conf_now->foc_flux_lq && conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF) {
+				float dead = conf_now->foc_dt_us * (1e-6f * conf_now->foc_f_zv);
+				float loss = (8.f / (3.f * (float)M_PI)) * dead * state_m->v_bus;
+				// Taper the correction away below a resolvable q current step.
+				float lsb = fabsf(FAC_CURRENT) * motor->p_lq * motor->p_fs;
+				loss = MIN(loss, 2.f * loss - lsb);
+				float prop = kp * state_m->iq_target;
+				float half = .5f * fabsf(prop);
+				if (half < loss) {
+					// Fade above the q-axis current loop bandwidth, keeping
+					// the total q voltage monotone in requested current.
+					float rotation = fabsf(motor->m_pll_speed) * motor->p_lq;
+					if (rotation > kp) {
+						loss *= kp / rotation;
+					}
+					float q = 4.f * prop;
+					utils_truncate_number_abs(&q, MAX(0.f, loss - half));
+					state_m->vq += q;
+				}
+			}
 			if (conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_BEMF) {
 				dec_vd = w * motor->m_flux.psi_q;
 				dec_vq = w * (motor->m_flux.psi_d - conf_now->foc_motor_flux_linkage);

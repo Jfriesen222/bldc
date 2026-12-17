@@ -40,6 +40,7 @@ static float read_shunt(int bridge, int phase) {
 #define GET_CURRENT2_M2() read_shunt(1, 1)
 #define GET_CURRENT3_M2() read_shunt(1, 2)
 #define FAC_CURRENT1 (3.3f / 4095.f / .005f)
+#define FAC_CURRENT FAC_CURRENT1
 #define FAC_CURRENT2 FAC_CURRENT1
 #define FAC_CURRENT3 FAC_CURRENT1
 #define FAC_CURRENT1_M2 FAC_CURRENT1

@@ -416,6 +416,7 @@ static void evaluate_drive(drive_t *u, int recipe, bool trace, bool fast) {
 	p.m.r *= u->heat;
 	initialize(&p, angle, w);
 	setup_drive(&d, s, u, recipe, angle + u->initial_angle * M_PI / 180., w * u->initial_speed);
+	d.adc_step = p.inv.adc_step;
 
 	motor_all_state_t *m = &d.motor;
 	motor_state_t *st = &m->m_motor_state;
