@@ -56,12 +56,12 @@ static struct {
 } dwt;
 static unsigned ms, starts, stops, scan_pos, thread = 1, drv_reads[2];
 static float adc[3], supply;
-static bool simulated, motor_locked, kill, drv[2], reply_locked;
+static bool simulated, motor_locked, kill, timed_out, drv[2], reply_locked;
 static mc_fault_code fault;
 static double seen_theta;
 static unsigned char response[44];
 enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, UNBALANCED, FAULTED, KILLED, NO_ISR, ORDER,
-	MODEL, TRIPPED, SAG, PEER };
+	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT };
 static int event;
 
 // No compare value can reach this, so a write to the idle timer shows.
@@ -101,9 +101,7 @@ static int event;
 #define mc_interface_unlock() (motor_locked = false)
 #define mc_interface_temp_fet_filtered() 25.f
 #define timeout_kill_sw_active() kill
-#define timeout_get_timeout_msec() 1000
-#define timeout_get_brake_current() 0.f
-#define timeout_has_timeout() false
+#define timeout_has_timeout() timed_out
 #define timeout_reset() ((void)0)
 #define utils_read_hall(...) 2
 
@@ -281,6 +279,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 				if (event == FAULTED) drv[thread - 1] = true;
 				if (event == TRIPPED) fault = FAULT_CODE_ABS_OVER_CURRENT;
 				if (event == KILLED) kill = true;
+				if (event == APP_TIMEOUT) timed_out = true;
 				if (event == SAG) supply *= .88f;
 #ifdef HW_HAS_DUAL_MOTORS
 				if (event == PEER) boards[2 - thread].motor.m_state = MC_STATE_RUNNING;
@@ -303,7 +302,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 
 static void job(int op, int test, int result, int expected_starts) {
 	unsigned char request[] = {'H', 'F', 'I', 1, op};
-	kill = drv[0] = drv[1] = reply_locked = false;
+	kill = timed_out = drv[0] = drv[1] = reply_locked = false;
 	fault = FAULT_CODE_NONE;
 	starts = stops = drv_reads[0] = drv_reads[1] = 0;
 	supply = 24.4f;
@@ -572,6 +571,7 @@ static void faults(int op) {
 	inject(op, FAULTED, LAB_FAULT, 1);
 	inject(op, TRIPPED, LAB_FAULT, 1);
 	inject(op, KILLED, LAB_FAULT, 1);
+	inject(op, APP_TIMEOUT, LAB_FAULT, 1);
 	inject(op, OVERCURRENT, LAB_LIMIT, 1);
 	inject(op, UNBALANCED, LAB_LIMIT, 1);
 	inject(op, SAG, LAB_LIMIT, 1);

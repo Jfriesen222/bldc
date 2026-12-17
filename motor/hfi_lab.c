@@ -558,8 +558,9 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 
 static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	const volatile mc_configuration *c = mc_interface_get_configuration();
-	if (!supported(c) || timeout_get_timeout_msec() < 800 || timeout_get_timeout_msec() > 1500 ||
-			timeout_get_brake_current() != 0.f) {
+	// The USB heartbeat bounds the test independently of the app timeout.
+	// A timeout or kill switch still stops the drive in live() and guard().
+	if (!supported(c)) {
 		return LAB_CONFIG;
 	}
 	d->motor = mcpwm_foc_hfi_idle();
