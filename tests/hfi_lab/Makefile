@@ -101,7 +101,9 @@ OBS_METHODS := encoder fitted stock factor lambda both matched linear adaptive n
 OBS_ERROR ?= .5
 OBS_IDENTIFY ?= identify
 OBS_RUN := env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=$(OBS_ERROR) SUB=1 SLICES=3 $(BUILD)/sensorless
-OBS_FILES := $(addprefix observer-,$(addsuffix .csv,$(OBS_METHODS)))
+# The paired report needs these two references before any other method.
+OBS_ORDER := encoder fitted $(filter-out encoder fitted,$(OBS_METHODS))
+OBS_FILES := $(addprefix observer-,$(addsuffix .csv,$(OBS_ORDER)))
 
 $(BUILD)/observer.plan: $(BUILD)/lab sensorless.awk Makefile
 	$(BUILD)/lab limits >$(BUILD)/observer-limits.csv
