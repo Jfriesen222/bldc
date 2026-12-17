@@ -4,7 +4,8 @@ _Static_assert(sizeof(1.0) == sizeof(float), "Use firmware precision");
 
 typedef struct {
 	uint32_t CR1, CCR1, CCR2, CCR3, ARR;
-	bool pending, enabled;
+	uint32_t CCER, CCMR1, CCMR2;
+	bool enabled;
 } TIM_TypeDef;
 
 static TIM_TypeDef timers[2];
@@ -12,12 +13,27 @@ static TIM_TypeDef timers[2];
 #define TIM8 (&timers[1])
 #define TIM_CR1_DIR 16u
 #define TIM_CR1_UDIS 2u
-#define TIM_OCMode_PWM1 true
-#define TIM_ForcedAction_InActive false
-#define TIM_SelectOCxM(t, ch, mode) ((t)->pending = (mode))
-#define TIM_CCxCmd(...) ((void)0)
-#define TIM_CCxNCmd(...) ((void)0)
-#define TIM_GenerateEvent(t, ev) ((t)->enabled = (t)->pending)
+#define TIM_OCMode_PWM1 0x60u
+#define TIM_ForcedAction_InActive 0x40u
+#define TIM_CCMR1_OC1M 0x70u
+#define TIM_CCMR1_OC2M 0x7000u
+#define TIM_CCMR2_OC3M 0x70u
+#define TIM_CCER_CC1E 1u
+#define TIM_CCER_CC1NE 4u
+#define TIM_CCER_CC2E 16u
+#define TIM_CCER_CC2NE 64u
+#define TIM_CCER_CC3E 256u
+#define TIM_CCER_CC3NE 1024u
+
+static bool pwm_pending(const TIM_TypeDef *t) {
+	bool pwm = (t->CCMR1 & TIM_CCMR1_OC1M) == TIM_OCMode_PWM1;
+	assert(pwm == ((t->CCMR1 & TIM_CCMR1_OC2M) == (TIM_OCMode_PWM1 << 8)));
+	assert(pwm == ((t->CCMR2 & TIM_CCMR2_OC3M) == TIM_OCMode_PWM1));
+	if (pwm) assert((t->CCER & 0x555u) == 0x555u);
+	return pwm;
+}
+#define TIM_GenerateEvent(t, ev) ((t)->enabled = pwm_pending(t))
+#define FOC_AUX
 
 static controller_t drive[2];
 #define m_motor_1 drive[0].motor
@@ -120,6 +136,7 @@ static bool check_seven(hfi_foc_t *h, motor_all_state_t *m, const float *abc, fl
 }
 
 #define hfi_foc_seven check_seven
+static int replay_stagger = -1;
 #include "dual.inc"
 #undef hfi_foc_seven
 #include "dual-production.inc"

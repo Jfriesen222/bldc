@@ -19,6 +19,8 @@ Each adjacent pair of [plan lines](plan.txt) specifies M1 and M2 with the same D
 | 30 kHz | 5600 | 15 kHz | 15 kHz | 7.5 kHz | 15 kHz |
 | 40 kHz | 4200 | 20 kHz | 10 kHz | 10 kHz | 20 kHz |
 
+The dual run uses the firmware startup schedule. In the single-motor replays the extractor supplies the same startup delay each motor received in the dual run. This is the one deliberate interaction. The gating, PWM compares, angle, speed and torque command must still match at every interrupt.
+
 The axis modes use opposite V0 excursions in pairs at 30 kHz. At 40 kHz the controller splits a probe across four timer intervals, aiming for cumulative flux of −0.45, 1, −0.45 and 0 times the requested step. The test reconstructs the expected line voltages from the modulation vector and checks each physical compare within one timer tick, including the second half of a staged update.
 
 The [DUET](../../../hwconf/vesc/duet/hw_duet_core.h) model uses three low-side shunts, 300 ns dead time and 0.161 A/count. [Current groups](../../../hwconf/vesc/duet/hw_duet_core.c) occupy the first two ranks of the triple ADC. Approximate aperture ends are 0.369 and 1.012 µs after the extremum. We assume a two-core-cycle trigger offset, 15 sampling cycles and 12 conversion cycles at the firmware's 42 MHz ADC clock, following [RM0090 §13.5](https://www.st.com/resource/en/reference_manual/rm0090-stm32f407-advanced-armbased-32bit-mcus-stmicroelectronics.pdf#page=400). The transition model places each plant's PWM edges relative to its own aperture.

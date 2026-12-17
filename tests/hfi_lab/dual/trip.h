@@ -6,7 +6,6 @@ static int replay(fit_t f[2], int target, int edge) {
 	axis_t x[2] = {0};
 	trace_t trace[2];
 	memset(m_sat, 0, sizeof(m_sat));
-	init_stagger();
 	for (int i = 0; i < 2; i++) setup(x + i, i, f[i], i ? -1 : 1);
 	for (int k = 0; k < hz / 20; k++) {
 		for (int i = 0; i < 2; i++) command(x + i, i, k, hz, i ? -1 : 1, HOLD);

@@ -128,7 +128,7 @@ static void score(axis_t *x, int i, int k, int hz) {
 	hfi_foc_t *h = &m_sat[i];
 	const motor_state_t *s = &m->m_motor_state;
 	if (!x->on) {
-		assert(!h->injecting && !h->observer && !timers[i].pending);
+		assert(!h->injecting && !h->observer && !pwm_pending(&timers[i]));
 		return;
 	}
 	if (h->injecting && !h->locked) assert(!s->id_target && !s->iq_target);
@@ -168,10 +168,10 @@ static void advance(axis_t *a, int i, bool v7, int k, int hz, pwm_t active) {
 typedef struct {
 	pwm_t pwm;
 	float angle, speed, iq;
-	unsigned enabled;
+	unsigned enabled, stagger;
 } trace_t;
 
-_Static_assert(sizeof(trace_t) == 7 * sizeof(uint32_t), "Trace must have no padding");
+_Static_assert(sizeof(trace_t) == 8 * sizeof(uint32_t), "Trace must have no padding");
 
 // The low-side sample sees the sum of two physical voltages. Reconstruct
 // each line voltage independently of the firmware's SVM and zero sequence.
@@ -289,13 +289,16 @@ static void tick(axis_t x[2], int k, int hz, int mask, trace_t *trace) {
 	}
 	bool was[2] = {m_sat[0].observer, m_sat[1].observer};
 	loop_dt = 0.f;
+	// Reproduce only the startup delay when replaying one motor in isolation.
+	replay_stagger = mask == 3 ? -1 : (int)trace[now].stagger;
 	mcpwm_foc_adc_int_handler(NULL, 0);
+	replay_stagger = -1;
 	assert(!m_isr_motor);
 	for (int i = 0; i < 2; i++) {
 		axis_t *a = x + i;
 		motor_all_state_t *m = &drive[i].motor;
 		trace_t t = {preload(i), m->m_motor_state.phase, m->m_speed_est_fast,
-				m->m_motor_state.iq_target, timers[i].enabled};
+				m->m_motor_state.iq_target, timers[i].enabled, m_sat[i].stagger};
 		if (a->on && m->m_state != MC_STATE_RUNNING) {
 			a->fault = 1 + m_sat[i].sat.status;
 			a->on = false;
@@ -335,7 +338,7 @@ static void command(axis_t *a, int i, int k, int hz, int dir, trial_kind test) {
 				assert(!hfi_foc_is_subrate(&drive[i].motor) || a->staged);
 			}
 			mcpwm_foc_stop_pwm(i);
-			assert(!timers[i].enabled && !timers[i].pending);
+			assert(!timers[i].enabled && !pwm_pending(&timers[i]));
 			a->on = a->skip = a->expect_odd = a->follow = false;
 			a->staged = 0;
 			memset(p->inv.shunt, 0, sizeof(p->inv.shunt));
@@ -399,7 +402,6 @@ static bool run(fit_t f[2], int sign, trial_kind test) {
 	for (int mask = 3; mask > 0; mask--) {
 		axis_t x[2] = {0};
 		memset(m_sat, 0, sizeof(m_sat));
-		init_stagger();
 		for (int i = 0; i < 2; i++) {
 			setup(x + i, i, f[i], i ? -sign : sign);
 			if (test == FREE) {

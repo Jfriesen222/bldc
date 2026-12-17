@@ -810,11 +810,6 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 			"[en]",
 			terminal_plot_hfi);
 
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
-	// Start the second motor's scan one sample later, so that the resolve
-	// step of one motor never meets the accumulate step of the other.
-	m_sat[1].stagger = 1;
-#endif
 	m_init_done = true;
 }
 
@@ -4180,11 +4175,13 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #ifdef HFI_SAT_FOC
 			if (use_sat) {
 #ifdef HW_HAS_DUAL_MOTORS
-				// Keep the two scan completions apart even when M2 started
-				// just early enough to cancel its extra period of delay.
-				if (UTILS_UNLIKELY(!is_second_motor && !sat_now->injecting)) {
-					uint8_t prime = m_sat[1].injecting ? m_sat[1].prime : 0;
-					sat_now->stagger = prime >= HFI_FOC_PRIME ? prime - HFI_FOC_PRIME + 1 : 0;
+				// Let the scans end three periods apart. Then the motion fit, resolve
+				// step and axis setup of one motor never meet a fit or resolve step
+				// of the other.
+				if (UTILS_UNLIKELY(!sat_now->injecting)) {
+					const hfi_foc_t *other = &m_sat[!is_second_motor];
+					int prime = (other->injecting ? other->prime : 0) + HFI_FOC_STAGGER;
+					sat_now->stagger = prime > HFI_FOC_PRIME ? prime - HFI_FOC_PRIME : 0;
 				}
 #endif
 				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f)) {
@@ -6462,6 +6459,19 @@ static float sensor_mode_other(motor_all_state_t *motor_now, const mc_configurat
 	return iq_set_tmp;
 }
 
+// TIM1 and TIM8 preload the channel modes and output enables (CCPC), so all
+// three phases change together on the next COM event. Channel 4, polarity
+// and the compare preload bits are left alone.
+FOC_AUX static __attribute__((noinline)) void set_bridge(TIM_TypeDef *tim, uint32_t mode, bool low_side) {
+	const uint32_t high = TIM_CCER_CC1E | TIM_CCER_CC2E | TIM_CCER_CC3E;
+	const uint32_t low = TIM_CCER_CC1NE | TIM_CCER_CC2NE | TIM_CCER_CC3NE;
+	uint32_t enable = tim->CCER & ~high;
+	tim->CCER = enable;
+	tim->CCMR1 = (tim->CCMR1 & ~(TIM_CCMR1_OC1M | TIM_CCMR1_OC2M)) | mode | (mode << 8);
+	tim->CCMR2 = (tim->CCMR2 & ~TIM_CCMR2_OC3M) | mode;
+	tim->CCER = (enable & ~low) | high | (low_side ? low : 0);
+}
+
 static void stop_pwm_hw(motor_all_state_t *motor) {
 #ifdef HFI_SAT_FOC
 	hfi_foc_stop(M_SAT(motor), motor);
@@ -6473,32 +6483,12 @@ static void stop_pwm_hw(motor_all_state_t *motor) {
 	motor->m_iq_set = 0.0;
 
 	if (motor == &m_motor_1) {
-		TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
+		set_bridge(TIM1, TIM_ForcedAction_InActive, false);
 
 		TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
 
 #ifdef HW_HAS_DUAL_PARALLEL
-		TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_2, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_2, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_3, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_3, TIM_CCxN_Disable);
+		set_bridge(TIM8, TIM_ForcedAction_InActive, false);
 
 		TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
 #endif
@@ -6508,17 +6498,7 @@ static void stop_pwm_hw(motor_all_state_t *motor) {
 #endif
 		PHASE_FILTER_OFF();
 	} else {
-		TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_2, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_2, TIM_CCxN_Disable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_3, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_3, TIM_CCxN_Disable);
+		set_bridge(TIM8, TIM_ForcedAction_InActive, false);
 
 		TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
 
@@ -6534,30 +6514,10 @@ static void stop_pwm_hw(motor_all_state_t *motor) {
 
 static void start_pwm_hw(motor_all_state_t *motor) {
 	if (motor == &m_motor_1) {
-		TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Enable);
+		set_bridge(TIM1, TIM_OCMode_PWM1, true);
 
 #ifdef HW_HAS_DUAL_PARALLEL
-		TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_2, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM8, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_2, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_3, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM8, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_3, TIM_CCxN_Enable);
+		set_bridge(TIM8, TIM_OCMode_PWM1, true);
 
 		PHASE_FILTER_ON_M2();
 
@@ -6574,17 +6534,7 @@ static void start_pwm_hw(motor_all_state_t *motor) {
 #endif
 		PHASE_FILTER_ON();
 	} else {
-		TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_2, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM8, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_2, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_3, TIM_OCMode_PWM1);
-		TIM_CCxCmd(TIM8, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_3, TIM_CCxN_Enable);
+		set_bridge(TIM8, TIM_OCMode_PWM1, true);
 
 #ifdef HW_HAS_DRV8313_2
 		ENABLE_BR_2();
@@ -6597,17 +6547,7 @@ static void start_pwm_hw(motor_all_state_t *motor) {
 
 static void full_brake_hw(motor_all_state_t *motor) {
 	if (motor == &m_motor_1) {
-		TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_1, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_2, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_2, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM1, TIM_Channel_3, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM1, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Enable);
+		set_bridge(TIM1, TIM_ForcedAction_InActive, true);
 
 		TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
 		PHASE_FILTER_ON();
@@ -6617,17 +6557,7 @@ static void full_brake_hw(motor_all_state_t *motor) {
 #endif
 
 #ifdef HW_HAS_DUAL_PARALLEL
-		TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_2, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_2, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_3, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_3, TIM_CCxN_Enable);
+		set_bridge(TIM8, TIM_ForcedAction_InActive, true);
 
 		TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
 		PHASE_FILTER_ON_M2();
@@ -6637,17 +6567,7 @@ static void full_brake_hw(motor_all_state_t *motor) {
 #endif
 #endif
 	} else {
-		TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_1, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_1, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_2, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_2, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_2, TIM_CCxN_Enable);
-
-		TIM_SelectOCxM(TIM8, TIM_Channel_3, TIM_ForcedAction_InActive);
-		TIM_CCxCmd(TIM8, TIM_Channel_3, TIM_CCx_Enable);
-		TIM_CCxNCmd(TIM8, TIM_Channel_3, TIM_CCxN_Enable);
+		set_bridge(TIM8, TIM_ForcedAction_InActive, true);
 
 		TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
 		PHASE_FILTER_ON_M2();
