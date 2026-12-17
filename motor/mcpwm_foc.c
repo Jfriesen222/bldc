@@ -3235,6 +3235,10 @@ FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_v7_isr(motor_all_stat
 		return;
 	}
 	TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
+#ifdef HW_HAS_DUAL_PARALLEL
+	// Both bridges drive the same phases. They must never differ.
+	TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
+#endif
 #ifdef HW_HAS_PHASE_SHUNTS
 	float current[3] = {
 		(GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1,
