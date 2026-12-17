@@ -179,7 +179,17 @@ static const spec_t models[] = {
 		MAPPED("tm_u15xxl", TM_U15XXL, .010, 17e-6, 22e-6, .009053, 280., .007285, 21, 96, .252, 400),
 #include "field/models.inc"
 #include "traction/cases.inc"
+		// Append to preserve assembly seeds. Use the five-pair Sting scenario's
+		// magnetic and inertia assumptions with the XML data in field/india9kw.md.
+		FIELD_ROW("india9kw", 4.6, 5, 17.372, 69.12, 20.06, .9, 500, .0037, 72, .40293, 400,
+				.15, .055, 1., .45, -.0013, .0001, .009, .045)
+		// QSJ165A-60 V3. Undo the detector's 0.9 on both configured
+		// axes (19.5 +/- 9.01/2 uH). See qsj165/README.md.
+		MAPPED("qsj165", QSJ165, .0017, 14.995e-6 / .9, 24.005e-6 / .9, .014879, 50., .0038, 5, 72, .252, 400),
 };
+#undef FIELD_ROW
+#undef FIELD_AXES
+#undef FIELD_MODEL
 
 // Same phase-peak convention as measure_r_l_imax() in conf_general.c. Model
 // controllers with sufficient headroom. WIZARD=1.25 adds 25% to amps.
@@ -275,6 +285,16 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		bbshd_setup(p);
 	} else if (geared_hub(m->model)) {
 		g310_setup(p);
+	} else if (qsj165_motor(m->model)) {
+		qsj165_setup(p);
+		const char *map = getenv("QSJ165_MAP");
+		if (map && !strcmp(map, "bias")) {
+			m->model = QSJ165_BIAS;
+		} else if (map && !strcmp(map, "light")) {
+			m->model = QSJ165_LIGHT;
+		} else if (map && strcmp(map, "nominal")) {
+			unknown("QSJ165_MAP");
+		}
 	}
 	if (small || large) {
 		m->stops = small ? lrk_loops : skate_loops;
@@ -352,7 +372,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		m->inertia *= atof(getenv("J"));
 	}
 	bool built_in_load = m->model == BBSHD_MAP || m->model == BBSHD_7T || geared_hub(m->model) ||
-			rc_motor(m->model);
+			rc_motor(m->model) || qsj165_motor(m->model);
 	if (getenv("DRAG") && !(getenv("WIZARD") && built_in_load)) {
 		p->coulomb = atof(getenv("DRAG")) * 1.5 * m->pairs * m->pm * m->rated;
 	}

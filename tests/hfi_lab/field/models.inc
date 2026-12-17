@@ -4,6 +4,10 @@
 #ifndef FIELD_IRON
 #define FIELD_IRON 1.
 #endif
+// Vary the d q² term alone to test cross-saturation uncertainty.
+#ifndef FIELD_CROSS
+#define FIELD_CROSS 1.
+#endif
 #ifndef FIELD_GAP
 #define FIELD_GAP 1.
 #endif
@@ -13,7 +17,7 @@
 #define FIELD_MODEL(key, r_m, pp, pm_m, ld_u, lq_u, amps, j, dc, lsb, watts, a, b, g, t, c6, s6, k6, ac, u, v)  \
 	{{.name = key, .r = (r_m) * 1.e-3, .pairs = pp, .pm = (pm_m) * 1.e-3, .ld = (ld_u) * 1.e-6,           \
 			.lq = (lq_u) * 1.e-6, .rated = amps, .inertia = j, .model = ANALYTIC,                                \
-			.a30 = FIELD_IRON * (a) * (u) * (u) / (v), .a12 = FIELD_IRON * (b) * (u),                         \
+			.a30 = FIELD_IRON * (a) * (u) * (u) / (v), .a12 = FIELD_IRON * FIELD_CROSS * (b) * (u),           \
 			.a40 = FIELD_IRON * .25 * (g) * (u) * (u) * (u) / (v),                                          \
 			.a22 = FIELD_IRON * .5 * (t) * (u) * (v), .a04 = FIELD_IRON * .25 * (t) * (v) * (v),            \
 			.pm_cos = c6, .pm_sin = s6, .slot = k6, .damper = ac, .tau = 90.e-6}, dc, lsb, 30000, watts},
@@ -48,7 +52,3 @@ FIELD_ROW("gl35", 1800., 7, 9.54682, 1050., 105. * FIELD_GAP, 1., 4, 6.1e-6, 16,
 		.20, .10, 1.15, .46, -.002, .001, .016, .03)
 FIELD_ROW("ec4_30", 124., 2, 3.93, 14.75, 0., 1., 6.4, 1.83e-6, 24, .01007, 20,
 		0., 0., 0., 0., 0., 0., 0., .015)
-
-#undef FIELD_ROW
-#undef FIELD_AXES
-#undef FIELD_MODEL

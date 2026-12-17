@@ -114,10 +114,9 @@ static int basis(double v, double *b, double *d) {
 
 // Cubic tensor spline of the residual after subtracting a linear machine.
 // Differentiate the same potential with respect to flux and angle.
-static void fe_energy(const machine_t *m, state_t s, field_t *f, double *dtheta) {
+static void map_energy(model_t map, state_t s, field_t *f, double *dtheta) {
 	// At equal ampere-turns an ideal rewind has the same field
 	// energy. Flux scales with turns, terminal current inversely.
-	model_t map = m->model;
 	double turns = 1.;
 	if (map >= LRK_AC) {
 		const ac_map_t *ac = &ac_maps[map - LRK_AC];
@@ -158,6 +157,35 @@ static void fe_energy(const machine_t *m, state_t s, field_t *f, double *dtheta)
 	*dtheta = scale * cfg->reference_current * ht * (3.0 * NT / M_PI);
 	f->invalid = fabs(f->id) * turns > cfg->limit || fabs(f->iq) * turns > cfg->limit ||
 			x < .15 * (1 - center) || x >= .15 * (nx - center - 2) || fabs(y) >= .15 * (ny / 2 - 1);
+}
+
+// Transfer the shape of a five-pair V-IPM surface. Match the mean
+// open-circuit flux and both DC tangents without scaling torque by hand.
+// The chain rule also preserves reciprocity and the slot torque. See
+// qsj165/README.md for the reference averages and the volume assumption.
+static void fe_energy(const machine_t *m, state_t s, field_t *f, double *dtheta) {
+	if (!qsj165_motor(m->model)) {
+		map_energy(m->model, s, f, dtheta);
+		return;
+	}
+	static const struct {
+		model_t map;
+		double pm, ld, lq;
+	} reference[] = {
+			{QS90, .01146417, 32.833e-6, 39.9328e-6},
+			{QS90_BIAS, .01352602, 24.7388e-6, 29.9994e-6},
+			{QS90_LIGHT, .00902977, 35.2665e-6, 45.1362e-6}};
+	int i = m->model - QSJ165;
+	double volume = (165. * 165. * 60.) / (115. * 115. * 90.);
+	double d = sqrt(reference[i].ld / (volume * m->ld));
+	double q = sqrt(reference[i].lq / (volume * m->lq));
+	s.d = reference[i].pm + d * (s.d - m->pm);
+	s.q *= q;
+	map_energy(reference[i].map, s, f, dtheta);
+	f->energy *= volume;
+	f->id *= volume * d;
+	f->iq *= volume * q;
+	*dtheta *= volume;
 }
 
 // Evaluate a scalar coenergy W(i). The gradient gives flux linkage and
@@ -290,7 +318,7 @@ static field_t evaluate(const machine_t *m, state_t s, const field_t *last, tens
 		invert_flux(m, s, &f, last);
 		fd = f.pd - m->pm;
 		fq = f.pq;
-	} else if (m->model >= LRK) {
+	} else if (qsj165_motor(m->model) || m->model >= LRK) {
 		fe_energy(m, s, &f, &ht);
 		if (m->model == SKATE_DELTA) {
 			delta_energy(s, &f, &ht);
@@ -443,8 +471,8 @@ void initialize(plant_t *p, double theta, double speed) {
 		fprintf(stderr, "Missing magnetic map\n");
 		exit(2);
 	}
-	p->gear.twist = -p->gear.slack;
-	p->gear.speed = 0.;
+	p->gear.twist = qsj165_motor(m->model) ? 0. : -p->gear.slack;
+	p->gear.speed = qsj165_motor(m->model) ? speed / m->pairs : 0.;
 	p->x = (state_t){.d = m->pm * (1 + m->pm_cos * cos(6 * theta)),
 			.q = m->pm * m->pm_sin * sin(6 * theta),
 			.theta = theta,
@@ -457,7 +485,7 @@ void initialize(plant_t *p, double theta, double speed) {
 		p->x.q = f.pq;
 		p->x.zd = f.pd - m->pm;
 		p->x.zq = f.pq;
-	} else if (m->model >= LRK) {
+	} else if (qsj165_motor(m->model) || m->model >= LRK) {
 		if (m->model == SKATE_DELTA) {
 			p->x.theta += M_PI / 6.;
 		}

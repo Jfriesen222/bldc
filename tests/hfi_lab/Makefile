@@ -436,6 +436,7 @@ distortion: both
 test: check field fit motion demo noise hairpin-polarity
 
 include qs138/model.mk
+include qsj165/model.mk
 include hairpin/model.mk
 include qs205/model.mk
 include superflux/model.mk

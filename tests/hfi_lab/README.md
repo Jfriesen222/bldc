@@ -1,14 +1,17 @@
 # Low-speed HFI lab
 
-The host simulation and the opt-in MK3 test firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. Normal firmware builds leave the experimental observers disabled. None of the host targets open a serial port or flash hardware.
+The host simulation and the opt-in MK3 and Duet XS60 firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. Normal firmware builds leave the experimental observers disabled. None of the host targets open a serial port or flash hardware.
 
 **The central idea** is to measure how magnetic saturation moves the apparent rotor axis. Apply opposite flux excursions. Their difference measures the local inductance tensor. Their sum reveals the curvature that distinguishes the magnetic poles and predicts the change in apparent angle with load. On some outrunners the current that remains after a pulse gives a better reference than the peak current. The free-shaft calibration chooses the observation and keeps a mode, a polarity bit and up to two numbers. It needs no encoder or locked-rotor load sweep.
 
-* [Saturated flux and low-speed HFI](SENSORLESS.md) covers the current MK3 image, free-shaft calibration, observer comparison and reversals.
+* [30 kHz comparison](RESULTS_30KHZ.md) covers 104 models and variants, commissioning, observer accuracy and timing.
+* [Saturated flux and low-speed HFI](SENSORLESS.md) explains the observer, free-shaft calibration and earlier reversal tests.
 * [Method and calibration](METHOD.md) explains the existing HFI modes, the derivation, pulse timing and the controller interface.
 * [Motor and inverter models](MODEL.md) describes the field solutions, materials, errors, mechanics and measured MK3 noise.
 * [DUET XS60](XS60.md) compares measured low-side shunt noise with the MK3 and replays it in the host model.
 * [QS138](QS138.md) records the 90H teardown, nonlinear field checks, winding variants and paired V4 comparison.
+* [QSJ165A-60 V3](qsj165/README.md) combines a VESC configuration with three saturation scenarios and a backdrivable gearbox. Run `make qsj165` for both shunt layouts.
+* [Unidentified 9 kW](field/india9kw.md) tests how uncertainty in cross-saturation affects the second supplied motor.
 * [Hairpin](hairpin/README.md) models the SIA155-48 winding, uncertain magnetics and sensitivity to cogging.
 * [Current limits and motor families](RANGE.md) explains the wizard comparison and the wider current sweep.
 * [Injection spectra](SPECTRUM.md) compares the startup burst and steady tones across shunt layouts.
@@ -51,13 +54,15 @@ For example, `make -C tests/hfi_lab matrix` writes `matrix-lab.csv` and `matrix-
 
 For optional sizing, put the Arm embedded toolchain on PATH and run `sh tests/hfi_lab/footprint.sh` with the firmware build dependencies available. It creates separate link maps and never flashes a board. The data directory supplies precomputed field inputs. Generating the original meshes, repeating the exploratory sweeps and instrumenting QEMU are offline research steps outside the native test targets.
 
-## Opt-in MK3 build
+## Opt-in MK3 and Duet XS60 builds
 
 Use a separate build directory to avoid mixing objects that have different motor configuration layouts.
 
 ```sh
-dir="$PWD/build/hfi_mk3"
-make fw_60_mk3 BUILD_DIR="$dir" DEPPATH="$dir/60_mk3/.dep" app_custom_mkfile=motor/hfi.mk
+for target in 60_mk3 duet_xs60; do
+    dir="$PWD/build/hfi_$target"
+    make "fw_$target" BUILD_DIR="$dir" DEPPATH="$dir/$target/.dep" app_custom_mkfile=motor/hfi.mk
+done
 ```
 
 Use the matching HFI Lab 2 desktop build. **FOC → Sensorless** contains the new flux observer and its calibration. **FOC → HFI** contains the injection settings and HFI calibration. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.

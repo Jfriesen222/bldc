@@ -110,7 +110,7 @@ static void gradient(plant_t p) {
 static void energy(const char *name) {
 	plant_t p = model(name);
 	if (p.gear.inertia) {
-		// Test magnetic energy separately from the overrunning clutch.
+		// Test magnetic energy separately from the gearbox.
 		p.gear = (gearbox_t){0};
 		p.stiction = 0.;
 	}
@@ -818,11 +818,12 @@ void check_physics(void) {
 		gradient(model(names[i]));
 	}
 	const char *mapped[] = {"superflux", "superflux_dc", "qs205_4t", "qs205_wide", "qs205_thin",
-			"qs205_3t", "qs205_5t", "qs205_4t_dc", "qs205_wide_dc", "bbshd", "bbshd_7t",
+			"qs205_3t", "qs205_5t", "qs205_4t_dc", "qs205_wide_dc", "qsj165", "bbshd", "bbshd_7t",
 			"foil", "foil_thin", "foil_high", "g310", "g310_8t", "rc", "rc_thin",
 			"g30", "g30_wide", "g30_fast", "g30_dc", "g30_wide_dc", "g30_fast_dc",
 			"tm_u8", "tm_u8lite", "tm_p80", "tm_mn1018", "tm_u15ii", "tm_mn1330", "tm_u15xxl",
-			"sting", "hypercore", "mxus_5t", "fs6384", "pancake5010", "takuma_v1", "ro80_lite", "gl35", "ec4_30"};
+			"sting", "hypercore", "mxus_5t", "fs6384", "pancake5010", "takuma_v1", "ro80_lite", "gl35", "ec4_30",
+			"india9kw"};
 	for (size_t i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++) {
 		gradient(model(mapped[i]));
 		energy(mapped[i]);

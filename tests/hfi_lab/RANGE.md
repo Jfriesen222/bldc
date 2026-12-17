@@ -9,11 +9,13 @@ Run `make -C tests/hfi_lab -j2 margin` to simulate both phase shunts and three l
 | Scooter | [Ninebot G30](g30/README.md) | Three magnetic geometries, each with and without dispersion |
 | Balance wheel | [SuperFlux](superflux/README.md) | Frequency-dependent and magnetostatic variants |
 | Mid-drive | [Bafang BBSHD](bbshd/README.md) | Gear friction, connected wheel and winding |
+| Geared IPM | [QSJ165A-60 V3](qsj165/README.md) | Five pole pairs, VESC settings, alternative saturation maps and two-way gear contact |
 | Marine | [Flipsky 65161](foil/README.md) | Axial length, sleeve and winding assumptions |
 | RC | [2200 Kv inrunner](rc/README.md) | Supply, resistance and geometry |
 | Multirotors | [T-Motor](tmotor/README.md) | Seven 42-pole outrunners from U8 to U15XXL, including propeller starts |
 | High voltage | [Traction maps](traction/README.md) | Nine scenarios based on seven designs, including three related traction IPMs |
 | Field measurements | [Nine electrical scenarios](field/README.md) | VESC terminal data, alternative windings and an ironless control |
+| Unknown 9 kW | [VESC configuration](field/india9kw.md) | Five pole pairs with assumed saturation, rotor inertia and inverter |
 | Traction | [QS138](QS138.md), [hairpin](hairpin/README.md) | Saturation, rotor geometry and high-frequency resistance |
 | Skateboard and other motors | [Field and analytical models](MODEL.md) | Winding connections, magnet strength, hysteresis, saliency and negative controls |
 

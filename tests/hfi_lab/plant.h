@@ -20,6 +20,9 @@ typedef enum {
 	HAIRPIN_THIN,
 	HAIRPIN_WEAK,
 	HAIRPIN_DC,
+	QSJ165,
+	QSJ165_BIAS,
+	QSJ165_LIGHT,
 	LRK,
 	TEN,
 	SKATE,
@@ -98,8 +101,12 @@ static inline bool hairpin_motor(model_t m) {
 	return m >= HAIRPIN && m <= HAIRPIN_DC;
 }
 
+static inline bool qsj165_motor(model_t m) {
+	return m >= QSJ165 && m <= QSJ165_LIGHT;
+}
+
 static inline bool qs_motor(model_t m) {
-	return m == QS138 || (m >= QS90 && m <= QS90_LIGHT);
+	return m == QS138 || (m >= QS90 && m <= QS90_LIGHT) || qsj165_motor(m);
 }
 
 static inline bool rc_motor(model_t m) {
@@ -181,7 +188,7 @@ typedef struct {
 } waveform_t;
 
 typedef struct {
-	double inertia, drag, stiffness, slack, twist, speed;
+	double inertia, drag, stiffness, slack, twist, speed, viscous;
 } gearbox_t;
 
 typedef struct {

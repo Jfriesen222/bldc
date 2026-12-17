@@ -148,7 +148,7 @@ static double input(plant_t *p, const job_t *j, motion_t motion, double limit) {
 		double nominal = 1.5 * p->m.pairs * p->m.pm * amp;
 		p->driven = false;
 		p->friction = fabs(nominal) * p->m.pairs / fmax(fabs(velocity), 5.);
-		if (p->gear.inertia && motion.profile == LAUNCH) {
+		if (p->gear.inertia && motion.profile == LAUNCH && !qsj165_motor(p->m.model)) {
 			p->friction = .00015;
 			if (p->time == 0.) {
 				if (geared_hub(p->m.model)) {

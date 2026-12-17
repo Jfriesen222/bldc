@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Positive drive only. Refer both sides of the clutch to the motor
+// Refer both sides of the mesh or clutch to the motor
 // shaft. No external speed source during detection or commissioning.
 #ifndef HFI_LAB_GEARBOX_H_
 #define HFI_LAB_GEARBOX_H_
@@ -64,11 +64,41 @@ static inline void g310_launch(plant_t *p) {
 	g->twist = -g->slack;
 }
 
-// Backward Euler contact impulse at each accepted drive slice. First
+// The QS reduction is backdrivable. Use two tooth flanks, output oil
+// drag and input seal friction, with no bicycle freewheel or road load.
+static inline void qsj165_setup(plant_t *p) {
+	const double ratio = 45. / 19.;
+	p->stiction = .30;
+	p->gear = (gearbox_t){.inertia = .0005 / (ratio * ratio), .stiffness = 3200.,
+			.slack = .003, .viscous = .00085};
+}
+
+// Backward Euler on the dead-band spring. The free end position fixes
+// which flank is in contact. Solve the two signed velocities together.
+static inline void qsj165_step(plant_t *p, state_t *end, double dt) {
+	gearbox_t *g = &p->gear;
+	double h = dt / p->m.inertia;
+	double mass = g->inertia + dt * g->viscous;
+	double u = dt / mass, v = g->speed * g->inertia / mass;
+	double free = g->twist + dt * (end->speed / p->m.pairs - v);
+	double excess = free - fmax(-g->slack, fmin(g->slack, free));
+	double t = g->stiffness * excess / (1. + dt * g->stiffness * (h + u));
+	g->speed = v + u * t;
+	g->twist = free - dt * (h + u) * t;
+	double drop = p->m.pairs * h * t;
+	end->speed -= drop;
+	end->theta -= .5 * dt * drop;
+}
+
+// Bicycle overrunning clutches. At each accepted drive slice first
 // solve with the output stuck. If breakaway occurs, eliminate both
 // velocities with output sliding. The unilateral projection permits
 // neither tensile tooth force nor regenerative torque from the output.
 static inline void gearbox_step(plant_t *p, state_t *end, double dt) {
+	if (qsj165_motor(p->m.model)) {
+		qsj165_step(p, end, dt);
+		return;
+	}
 	gearbox_t *g = &p->gear;
 	double eta = .94, h = dt / p->m.inertia, u = dt / g->inertia;
 	double w = end->speed / p->m.pairs;

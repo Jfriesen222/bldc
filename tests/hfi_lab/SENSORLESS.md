@@ -2,11 +2,13 @@
 
 Use **Saturated Flux** for the ordinary sensorless observer. It runs without HFI. **HFI Saturation** supplies the angle at low speed and can hand over to this observer as the motor accelerates. These are separate settings with separate calibrations.
 
-## Commissioning the MK3 experiment
+## Commissioning the MK3 and Duet XS60
 
-Use the matching desktop tool over direct USB. Calibration energizes the motor and can move the shaft. The fixture expects V0 control at a zero-vector rate of 30 or 40 kHz, a stopped motor, 22 < bus voltage < 25.8 V and 10 < MOSFET temperature < 42 °C. Its timeout and current checks are in [foc_calibration.c](../../motor/foc_calibration.c). These limits apply to the test fixture.
+Use the matching desktop tool over direct USB with an unloaded shaft. Calibration energizes the motor and can move the shaft. The motor wizard fits the flux observer after detection. It offers HFI for sensorless motors and keeps detected Hall sensors and encoders. It can calibrate both motors of a local Duet.
 
-1. Run ordinary motor detection. Write the detected motor parameters and appropriate current limits. Use Sensorless under **FOC → General** for a new motor. Calibration reads the controller's stored settings.
+The [FOC checks](../../motor/hfi_foc.c) require V0 sampling at 20–40 kHz and test the current loop gains against Ld and the control period. The [calibration checks](../../motor/foc_calibration.c) require idle motors, supply voltage within the configured limits and MOSFET temperature below the derating threshold. The comparisons below use 30 kHz unless specified. For manual calibration, follow these steps.
+
+1. Run ordinary motor detection. Write the detected motor parameters and appropriate current limits. For a motor without sensors, select Sensorless under **FOC → General**. Calibration reads the controller's stored settings.
 2. With the shaft unloaded, select **FOC → Sensorless → Flux observer calibration**. The result reports resistance, effective dead time and whether Lq was measured or estimated. Review and write the settings.
 3. For low-speed injection, use **FOC → HFI → Calibrate**. The wizard selects the method, magnetic polarity and response coefficients, then selects HFI Saturation under **General**. Review and write. Changing the motor or the HFI reference current requires a fresh HFI calibration.
 
@@ -53,9 +55,9 @@ The HFI reference is also bounded by magnet linkage divided by Ld and by the cur
 
 A noisy G30 variant could miss the axis classifier while producing too few samples for a slot-centre fit. A promising directional result now gets an independent sweep. It must confirm the sixth harmonic. The load-dependent correction stops extrapolating at the reference current. The original low-side calibration and all eight starts are checked by `make slot-fit`.
 
-## Simulation results
+## Earlier simulation results
 
-The data set has 77 models and variants. It includes different windings, sensitivity cases and three intentionally linear controls. These are not 77 independent physical motors. All angles below are electrical. See [the plant description](MODEL.md) for parameter sources and model limits.
+See [the 30 kHz comparison](RESULTS_30KHZ.md) for the current suite. The earlier data set below has 77 models and variants. It includes different windings, sensitivity cases and three intentionally linear controls. These are not 77 independent physical motors. All angles below are electrical. See [the plant description](MODEL.md) for parameter sources and model limits.
 
 For each shunt layout the ordinary observer comparison uses 77 models, two PWM rates, three noise environments and twelve command profiles at up to 125% of the wizard current. The dynamometer imposes speed. Initial angle and speed are seeded, sometimes with deliberate errors. Currents, PWM and the estimator run closed loop. The [scorer](sensorless_report.awk) compares stimulus records before pairing trials. RMS means exclude stopped runs. Failures remain in the denominator for pass and slip counts.
 
