@@ -8,7 +8,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "hfi_lab.h"
+#include "foc_calibration.h"
 #include "hfi_calibration.h"
 #include "foc_flux_calibration.h"
 #include "buffer.h"
@@ -228,7 +228,7 @@ void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint
 	tim_t *t = &timer[unit_of(m)];
 	uint32_t last = t->ARR - 960;
 	if (!a && !b && !c) {
-		assert(operation == LAB_CALIBRATE && drive.command.mode == HFI_END);
+		assert(operation == CAL_CALIBRATE && drive.command.mode == HFI_END);
 		assert(drive.ticks < drive.brake_until && drive.brake_until < drive.finish);
 	} else {
 		assert(a >= 960 && b >= 960 && c >= 960 && a <= last && b <= last && c <= last);
@@ -241,7 +241,7 @@ void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint
 void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
 	assert(m == &board->motor);
 	assert(fabsf(m->m_motor_state.id_target) <= .40f * drive.cfg->current);
-	assert(fabsf(m->m_motor_state.iq_target) <= (operation == LAB_CALIBRATE ? .68f * drive.cfg->current : 5.f));
+	assert(fabsf(m->m_motor_state.iq_target) <= (operation == CAL_CALIBRATE ? .68f * drive.cfg->current : 5.f));
 	drive_pi(m);
 }
 
@@ -251,17 +251,17 @@ static void chThdSleepMilliseconds(unsigned delay) {
 	while (delay--) {
 		// Between calibration stages the bridge is off for 240 ms.
 		// Decay shaft speed under friction and relax the windings.
-		if (simulated && operation == LAB_CALIBRATE && !hfi_lab_motor && stops) {
+		if (simulated && operation == CAL_CALIBRATE && !foc_calibration_motor && stops) {
 			open_circuit_ms(&plant);
 			undriven_ms();
 		}
 		ms++;
 		if (event != UNPLUG && ms % 100 == 0) {
-			hfi_lab_alive(comm_usb_send_packet);
+			foc_calibration_alive(comm_usb_send_packet);
 		}
 		for (unsigned k = 0; k < (unsigned)board->conf.foc_f_zv / 1000; k++) {
 			dwt.CYCCNT += tim->ARR;
-			if (!hfi_lab_motor || event == NO_ISR) {
+			if (!foc_calibration_motor || event == NO_ISR) {
 				continue;
 			}
 			int n = drive.ticks;
@@ -291,7 +291,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 #ifdef HW_HAS_PHASE_SHUNTS
 			// These 30 kHz recordings begin at the directional sweep. Feed
 			// a neutral input through the new range check first.
-			} else if (operation == LAB_CALIBRATE && board->conf.foc_f_zv == 30000 && n >= (int)drive.settle &&
+			} else if (operation == CAL_CALIBRATE && board->conf.foc_f_zv == 30000 && n >= (int)drive.settle &&
 					drive.command.mode == HFI_PROBE && drive.est->sat.sweep.scale && (scan_pos || !v7) &&
 					drive.est->sat.status == HFI_ACQUIRING && scan_pos < 194 && event != NO_SIGNAL) {
 				unsigned scan = event == STUCK ? 0 : starts - 1;
@@ -311,8 +311,8 @@ static void chThdSleepMilliseconds(unsigned delay) {
 			}
 			if (inject || (braking && event == BRAKE_STOP)) {
 				if (event == CANCEL || event == BRAKE_STOP) {
-					const uint8_t stop[] = {'H', 'F', 'I', 1, LAB_STOP};
-					assert(!hfi_lab_request(stop, 5, comm_usb_send_packet, true));
+					const uint8_t stop[] = {'H', 'F', 'I', 1, CAL_STOP};
+					assert(!foc_calibration_request(stop, 5, comm_usb_send_packet, true));
 				}
 				if (event == LATE) tim->CNT = 240;
 				if (event == ORDER) v7 = !v7;
@@ -334,11 +334,11 @@ static void chThdSleepMilliseconds(unsigned delay) {
 			float angle = drive.angle;
 			// Low-side shunts have no current at V7. Phase shunts read
 			// it in the drive.
-			hfi_lab_adc(v7, v7 ? NULL : amps);
+			foc_calibration_adc(v7, v7 ? NULL : amps);
 			if (simulated && drive.angle != angle) {
 				seen_theta = plant.x.theta;
 			}
-			if (simulated && hfi_lab_motor) {
+			if (simulated && foc_calibration_motor) {
 				switch_half(&plant, preload, tim->ARR, v7, 1. / board->conf.foc_f_zv);
 			}
 		}
@@ -357,12 +357,12 @@ static void job(int op, int test, int result, int expected_starts) {
 	// Without recorded scans, low-side faults are injected on the plant.
 	simulated = test == MODEL || (MOTORS > 1 && test != NO_SIGNAL);
 	memset(response, 0, sizeof(response));
-	assert(hfi_lab_request(request, sizeof(request), comm_usb_send_packet, false));
-	assert(!hfi_lab_request(request, sizeof(request), comm_usb_send_packet, true));
-	assert(response[7] == LAB_NOT_IDLE);
-	hfi_lab_execute(comm_usb_send_packet);
+	assert(foc_calibration_request(request, sizeof(request), comm_usb_send_packet, false));
+	assert(!foc_calibration_request(request, sizeof(request), comm_usb_send_packet, true));
+	assert(response[7] == CAL_NOT_IDLE);
+	foc_calibration_execute(comm_usb_send_packet);
 	const motor_all_state_t *m = &board->motor;
-	assert(!motor_locked && !hfi_lab_motor && operation == LAB_STATUS && bridge_idle(m));
+	assert(!motor_locked && !foc_calibration_motor && operation == CAL_STATUS && bridge_idle(m));
 	assert(response[0] == 160 && !memcmp(response + 1, request, sizeof(request)));
 	if (result < 0) {
 		result = response[7];
@@ -372,8 +372,8 @@ static void job(int op, int test, int result, int expected_starts) {
 				thread, op, test, response[7], result, starts, stops);
 		abort();
 	}
-	assert(response[6] == (result ? LAB_FAILED : LAB_SUCCESS));
-	if (result && op == LAB_CALIBRATE) assert(response[8] == 0);
+	assert(response[6] == (result ? CAL_FAILED : CAL_SUCCESS));
+	if (result && op == CAL_CALIBRATE) assert(response[8] == 0);
 	// A started test reports before it releases the motor.
 	assert(stops >= starts && (!starts || reply_locked));
 	if (MOTORS > 1) {
@@ -445,7 +445,7 @@ static void select_response(int rate, const char *name, int expected, float amps
 			.max_current = amps, .bus = 24.4f, .f_zv = rate, .bandwidth = 1000});
 	board->conf.l_abs_current_max = fminf(160.f, 1.5f * amps);
 	unsigned start = ms;
-	job(LAB_CALIBRATE, MODEL, HFI_CAL_OK, -1);
+	job(CAL_CALIBRATE, MODEL, HFI_CAL_OK, -1);
 	int32_t i = 12;
 	float a = buffer_get_float32_auto(response, &i);
 	float b = buffer_get_float32_auto(response, &i);
@@ -461,10 +461,10 @@ static void select_response(int rate, const char *name, int expected, float amps
 
 static void packet_check(void) {
 	for (unsigned id = 0; id <= UINT8_MAX; id++) {
-		operation = LAB_STATUS;
+		operation = CAL_STATUS;
 		cancelled = false;
-		assert(hfi_lab_allow(id) && !cancelled);
-		operation = LAB_CALIBRATE;
+		assert(foc_calibration_allow(id) && !cancelled);
+		operation = CAL_CALIBRATE;
 		bool read = id == COMM_ALIVE || id == COMM_GET_VALUES || id == COMM_GET_VALUES_SELECTIVE ||
 				id == COMM_GET_VALUES_SETUP || id == COMM_GET_VALUES_SETUP_SELECTIVE ||
 				id == COMM_GET_MCCONF || id == COMM_GET_APPCONF || id == COMM_FW_VERSION || id == COMM_FW_INFO ||
@@ -472,10 +472,10 @@ static void packet_check(void) {
 		bool stop = id == COMM_MOTOR_ESTOP || id == COMM_SET_CURRENT || id == COMM_SET_CURRENT_REL ||
 				id == COMM_SET_CURRENT_BRAKE || id == COMM_SET_HANDBRAKE || id == COMM_SET_RPM ||
 				id == COMM_SET_DUTY || id == COMM_SET_POS;
-		assert(hfi_lab_allow(id) == (read || id == COMM_MOTOR_ESTOP));
+		assert(foc_calibration_allow(id) == (read || id == COMM_MOTOR_ESTOP));
 		assert(cancelled == stop);
 	}
-	operation = LAB_STATUS;
+	operation = CAL_STATUS;
 	cancelled = false;
 }
 
@@ -486,18 +486,18 @@ static void refused(void) {
 	for (unsigned k = 0; k <= sizeof(ops); k++) {
 		bool port = k == sizeof(ops);
 		for (int busy = 0; busy < 2 && (!port || !busy); busy++) {
-			unsigned char op = port ? LAB_CALIBRATE : ops[k];
+			unsigned char op = port ? CAL_CALIBRATE : ops[k];
 			unsigned char r[] = {'H', 'F', 'I', 1, op};
 			memset(response, 0, sizeof(response));
-			assert(!hfi_lab_request(r, 5, port ? other_port : comm_usb_send_packet, busy));
-			assert(operation == LAB_STATUS && !cancelled);
+			assert(!foc_calibration_request(r, 5, port ? other_port : comm_usb_send_packet, busy));
+			assert(operation == CAL_STATUS && !cancelled);
 			assert(response[0] == 160 && !memcmp(response + 1, r, 5));
-			assert(response[6] == LAB_FAILED && response[7] == HFI_CAL_UNSUPPORTED);
+			assert(response[6] == CAL_FAILED && response[7] == HFI_CAL_UNSUPPORTED);
 		}
 	}
-	const unsigned char flux[] = {'H', 'F', 'I', 1, LAB_FLUX};
-	assert(!hfi_lab_request(flux, 5, other_port, false));
-	assert(operation == LAB_STATUS && response[7] == HFI_CAL_UNSUPPORTED);
+	const unsigned char flux[] = {'H', 'F', 'I', 1, CAL_FLUX};
+	assert(!foc_calibration_request(flux, 5, other_port, false));
+	assert(operation == CAL_STATUS && response[7] == HFI_CAL_UNSUPPORTED);
 	assert(!starts);
 }
 
@@ -624,10 +624,10 @@ static void flux_test(int rate, int level) {
 			(level == 2 ? FOC_SENSOR_MODE_ENCODER : FOC_SENSOR_MODE_SENSORLESS);
 	board->conf.foc_sensor_mode = mode;
 	if (mode != FOC_SENSOR_MODE_SENSORLESS) {
-		job(LAB_CALIBRATE, NORMAL, LAB_CONFIG, 0);
+		job(CAL_CALIBRATE, NORMAL, CAL_CONFIG, 0);
 	}
 	unsigned begin = ms;
-	job(LAB_FLUX, MODEL, HFI_CAL_OK, 1);
+	job(CAL_FLUX, MODEL, HFI_CAL_OK, 1);
 	assert(board->conf.foc_sensor_mode == mode);
 	int32_t i = 12;
 	float percent = buffer_get_float32_auto(response, &i);
@@ -665,7 +665,7 @@ static void calibrate_plant(int rate, int expected_starts) {
 	setup_6374(rate);
 	setup_skate();
 	unsigned begin = ms;
-	job(LAB_CALIBRATE, MODEL, HFI_CAL_OK, expected_starts);
+	job(CAL_CALIBRATE, MODEL, HFI_CAL_OK, expected_starts);
 	double error = remainder(drive.angle - seen_theta, 2 * M_PI);
 	printf("Motor %u %d Hz calibration of the 6374 plant -> %u in %u starts, angle error %.1f degrees, "
 			"peak %.1f A (%u ms)\n", thread, rate, response[8], starts, error * 180 / M_PI,
@@ -684,24 +684,24 @@ static void inject(int op, int test, int result, int expected_starts) {
 // Interrupt faults that need no recorded current. Each but the lost
 // interrupt and heartbeat ends the first start at the 45th interrupt.
 static void faults(int op) {
-	if (op == LAB_CALIBRATE) {
+	if (op == CAL_CALIBRATE) {
 		inject(op, BRAKE_STOP, HFI_CAL_ABORTED, 1);
-		inject(op, BRAKE_CURRENT, LAB_LIMIT, 1);
+		inject(op, BRAKE_CURRENT, CAL_LIMIT, 1);
 	}
 	inject(op, CANCEL, HFI_CAL_ABORTED, 1);
-	inject(op, ESTOP, LAB_FAULT, 1);
+	inject(op, ESTOP, CAL_FAULT, 1);
 	inject(op, HELD_ESTOP, HFI_CAL_ABORTED, 0);
-	inject(op, FAULTED, LAB_FAULT, 1);
-	inject(op, TRIPPED, LAB_FAULT, 1);
-	inject(op, KILLED, LAB_FAULT, 1);
-	inject(op, APP_TIMEOUT, LAB_FAULT, 1);
-	inject(op, OVERCURRENT, LAB_LIMIT, 1);
-	inject(op, UNBALANCED, LAB_LIMIT, 1);
-	inject(op, SAG, LAB_LIMIT, 1);
-	inject(op, LATE, LAB_TIMING, 1);
-	inject(op, ORDER, LAB_TIMING, 1);
-	inject(op, NO_ISR, LAB_TIMEOUT, 0);
-	inject(op, UNPLUG, LAB_TIMEOUT, op == LAB_FLUX ? 1 : -1);
+	inject(op, FAULTED, CAL_FAULT, 1);
+	inject(op, TRIPPED, CAL_FAULT, 1);
+	inject(op, KILLED, CAL_FAULT, 1);
+	inject(op, APP_TIMEOUT, CAL_FAULT, 1);
+	inject(op, OVERCURRENT, CAL_LIMIT, 1);
+	inject(op, UNBALANCED, CAL_LIMIT, 1);
+	inject(op, SAG, CAL_LIMIT, 1);
+	inject(op, LATE, CAL_TIMING, 1);
+	inject(op, ORDER, CAL_TIMING, 1);
+	inject(op, NO_ISR, CAL_TIMEOUT, 0);
+	inject(op, UNPLUG, CAL_TIMEOUT, op == CAL_FLUX ? 1 : -1);
 }
 
 // The two timer layouts use synthetic front ends with enough headroom
@@ -751,7 +751,7 @@ static int controller_series(void) {
 		series_tone = stress_supply(&j);
 		series_bus = s.bus;
 		unsigned begin = ms;
-		int op = getenv("FLUX") ? LAB_FLUX : LAB_CALIBRATE;
+		int op = getenv("FLUX") ? CAL_FLUX : CAL_CALIBRATE;
 		job(op, MODEL, -1, -1);
 		int32_t pos = 12;
 		float v[8];
@@ -787,20 +787,20 @@ int main(void) {
 			calibrate_plant(rates[k], 3);
 		}
 		setup_6374(30000);
-		faults(LAB_CALIBRATE);
-		faults(LAB_FLUX);
-		job(LAB_CALIBRATE, NO_SIGNAL, HFI_CAL_WEAK, 1);
+		faults(CAL_CALIBRATE);
+		faults(CAL_FLUX);
+		job(CAL_CALIBRATE, NO_SIGNAL, HFI_CAL_WEAK, 1);
 		// Both bridges must be idle before a test starts on either.
 		controller_t *peer = &boards[2 - thread];
 		peer->motor.m_state = MC_STATE_RUNNING;
-		job(LAB_CALIBRATE, NORMAL, LAB_NOT_IDLE, 0);
-		job(LAB_FLUX, NORMAL, LAB_NOT_IDLE, 0);
+		job(CAL_CALIBRATE, NORMAL, CAL_NOT_IDLE, 0);
+		job(CAL_FLUX, NORMAL, CAL_NOT_IDLE, 0);
 		peer->motor.m_state = MC_STATE_OFF;
 		// The other motor starting during a test ends it.
-		inject(LAB_CALIBRATE, PEER, LAB_FAULT, 1);
+		inject(CAL_CALIBRATE, PEER, CAL_FAULT, 1);
 		assert(peer->motor.m_state == MC_STATE_RUNNING);
 		peer->motor.m_state = MC_STATE_OFF;
-		inject(LAB_FLUX, PEER, LAB_FAULT, 1);
+		inject(CAL_FLUX, PEER, CAL_FAULT, 1);
 		peer->motor.m_state = MC_STATE_OFF;
 	}
 	printf("Dual low-side adapter passed on both motors.\n");
@@ -825,31 +825,31 @@ int main(void) {
 	mc_configuration *c = &board->conf;
 	unsigned char r[] = {'H','F','I',1,0,0};
 	for (int n = 0; n <= 6; n++) {
-		assert(!hfi_lab_request(r, n, comm_usb_send_packet, false));
+		assert(!foc_calibration_request(r, n, comm_usb_send_packet, false));
 	}
-	assert(operation == LAB_STATUS && !starts);
+	assert(operation == CAL_STATUS && !starts);
 	refused();
 	// The recorded sweeps used the commissioning order. A normal
 	// start swaps the order of selected pairs, so drive the plant.
 	calibrate_plant(30000, 3);
 	setup_6374(30000);
-	faults(LAB_CALIBRATE);
-	job(LAB_CALIBRATE, NO_SIGNAL, HFI_CAL_WEAK, 1);
-	job(LAB_FLUX, CANCEL, HFI_CAL_ABORTED, 1);
-	job(LAB_FLUX, OVERCURRENT, LAB_LIMIT, 1);
+	faults(CAL_CALIBRATE);
+	job(CAL_CALIBRATE, NO_SIGNAL, HFI_CAL_WEAK, 1);
+	job(CAL_FLUX, CANCEL, HFI_CAL_ABORTED, 1);
+	job(CAL_FLUX, OVERCURRENT, CAL_LIMIT, 1);
 	test_brake();
-	assert(hfi_lab_sum_limit(FAC_CURRENT) == 4.5f);
-	assert(hfi_lab_sum_limit(.25f) == 12.f);
-	job(LAB_FLUX, UNBALANCED, LAB_LIMIT, 1);
-	job(LAB_FLUX, UNPLUG, LAB_TIMEOUT, 1);
-	job(LAB_FLUX, NO_ISR, LAB_TIMEOUT, 0);
-	job(LAB_CALIBRATE, UNPLUG, LAB_TIMEOUT, 2);
-	job(LAB_CALIBRATE, STUCK, HFI_CAL_MOTION, 4);
+	assert(foc_calibration_sum_limit(FAC_CURRENT) == 4.5f);
+	assert(foc_calibration_sum_limit(.25f) == 12.f);
+	job(CAL_FLUX, UNBALANCED, CAL_LIMIT, 1);
+	job(CAL_FLUX, UNPLUG, CAL_TIMEOUT, 1);
+	job(CAL_FLUX, NO_ISR, CAL_TIMEOUT, 0);
+	job(CAL_CALIBRATE, UNPLUG, CAL_TIMEOUT, 2);
+	job(CAL_CALIBRATE, STUCK, HFI_CAL_MOTION, 4);
 	c->foc_hfi_sat_scale = .01f;
-	job(LAB_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	job(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
 	float run = drive.cfg->run;
 	c->foc_hfi_sat_scale = 1.f;
-	job(LAB_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	job(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
 	assert(drive.cfg->run == run && run > 0.f);
 	int32_t i = 12;
 	float a = buffer_get_float32_auto(response, &i);
@@ -866,7 +866,7 @@ int main(void) {
 	for (unsigned k = 0; k < sizeof(rates) / sizeof(rates[0]); k++) {
 		c->foc_f_zv = rates[k];
 		assert(hfi_foc_config_ok(c, FAC_CURRENT) == (rates[k] >= 20000.f && rates[k] <= 40000.f));
-		job(LAB_CALIBRATE, MODEL, LAB_CONFIG, 0);
+		job(CAL_CALIBRATE, MODEL, CAL_CONFIG, 0);
 	}
 	c->foc_f_zv = 30000;
 	// The same stored profile remains usable if the motor current
@@ -894,9 +894,9 @@ int main(void) {
 			c->foc_hfi_sat_a = a;
 			c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 			assert(hfi_foc_config_ok(c, FAC_CURRENT));
-			job(LAB_CALIBRATE, LATE, LAB_TIMING, 1);
-			job(LAB_CALIBRATE, ORDER, LAB_TIMING, 1);
-			job(LAB_CALIBRATE, NO_ISR, LAB_TIMEOUT, 0);
+			job(CAL_CALIBRATE, LATE, CAL_TIMING, 1);
+			job(CAL_CALIBRATE, ORDER, CAL_TIMING, 1);
+			job(CAL_CALIBRATE, NO_ISR, CAL_TIMEOUT, 0);
 		}
 		for (int k = 0; k <= 5; k++) {
 			flux_test(rate, k);

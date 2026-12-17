@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Nonlinear high-frequency injection. The derivation, timing
-// diagram and closed-loop tests are in tests/hfi_lab.
+// Nonlinear high-frequency injection.
 #ifdef USE_STDPERIPH_DRIVER
 #include "conf_general.h"
 #endif

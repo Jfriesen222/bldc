@@ -46,7 +46,7 @@
 #ifndef FW_NAME
 // The HFI VESC Tool selects the motor settings layout by these names.
 // Only the first has the bench calibration.
-#if defined(HFI_LAB)
+#if defined(FOC_CALIBRATION)
 #define FW_NAME "HFI Lab 2"
 #elif defined(HFI_SAT_FOC)
 #define FW_NAME "HFI Sat"

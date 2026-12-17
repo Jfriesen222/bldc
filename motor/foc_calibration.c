@@ -4,7 +4,7 @@
 // trip. Normal motor commands are intercepted only while a calibration runs.
 #include "mcpwm_foc.h"
 #include "hal.h"
-#include "hfi_lab.h"
+#include "foc_calibration.h"
 #include "hfi_calibration.h"
 #include "foc_flux_calibration.h"
 #include "mc_interface.h"
@@ -23,20 +23,20 @@
 #endif
 
 #ifdef HW_HAS_PHASE_SHUNTS
-#define LAB_LOW_SIDE false
+#define CAL_LOW_SIDE false
 #else
-#define LAB_LOW_SIDE true
+#define CAL_LOW_SIDE true
 #endif
 
 // Operation codes on the wire. Codes 2 to 4 are reserved.
-enum { LAB_STATUS, LAB_CALIBRATE, LAB_STOP = 5, LAB_FLUX };
-enum { LAB_IDLE, LAB_BUSY, LAB_SUCCESS, LAB_FAILED };
+enum { CAL_STATUS, CAL_CALIBRATE, CAL_STOP = 5, CAL_FLUX };
+enum { CAL_IDLE, CAL_BUSY, CAL_SUCCESS, CAL_FAILED };
 // Codes 0..6 have the same values as hfi_cal_result_t.
-enum { LAB_CONFIG = 7, LAB_NOT_IDLE, LAB_TIMING, LAB_LIMIT, LAB_FAULT, LAB_TIMEOUT };
+enum { CAL_CONFIG = 7, CAL_NOT_IDLE, CAL_TIMING, CAL_LIMIT, CAL_FAULT, CAL_TIMEOUT };
 
 // The supply may move this far from its value at the start of a test.
-#define LAB_BUS_SAG .89f
-#define LAB_BUS_RISE 1.07f
+#define CAL_BUS_SAG .89f
+#define CAL_BUS_RISE 1.07f
 
 typedef struct {
 	uint32_t v[3];
@@ -81,19 +81,19 @@ static volatile unsigned operation;
 static volatile bool cancelled;
 static bool timeout_brake;
 static volatile systime_t heartbeat;
-motor_all_state_t *volatile hfi_lab_motor;
+motor_all_state_t *volatile foc_calibration_motor;
 
 #ifdef HW_HAS_DUAL_MOTORS
-#define LAB_TIM (drive.second ? TIM8 : TIM1)
-#define LAB_DRV_FAULT() (drive.second ? IS_DRV_FAULT_2() : IS_DRV_FAULT())
+#define CAL_TIM (drive.second ? TIM8 : TIM1)
+#define CAL_DRV_FAULT() (drive.second ? IS_DRV_FAULT_2() : IS_DRV_FAULT())
 #else
-#define LAB_TIM TIM1
-#define LAB_DRV_FAULT() IS_DRV_FAULT()
+#define CAL_TIM TIM1
+#define CAL_DRV_FAULT() IS_DRV_FAULT()
 #endif
 
 // The flux measurement drives its own field and leaves the sensor selection alone.
 static bool supported(const volatile mc_configuration *c) {
-	return hfi_foc_supported(c) && (operation == LAB_FLUX ||
+	return hfi_foc_supported(c) && (operation == CAL_FLUX ||
 			c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
 			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
 }
@@ -104,9 +104,9 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		return;
 	}
 	const volatile mc_configuration *c = mc_interface_get_configuration();
-	bool flux = op == LAB_FLUX && state == LAB_SUCCESS;
-	bool measured = state == LAB_SUCCESS && (op == LAB_CALIBRATE || flux) && found;
-	bool stored = op != LAB_CALIBRATE && hfi_foc_has_profile(c, FAC_CURRENT);
+	bool flux = op == CAL_FLUX && state == CAL_SUCCESS;
+	bool measured = state == CAL_SUCCESS && (op == CAL_CALIBRATE || flux) && found;
+	bool stored = op != CAL_CALIBRATE && hfi_foc_has_profile(c, FAC_CURRENT);
 	uint8_t out[44] = {COMM_HFI_SAT, 'H', 'F', 'I', 1, op, state, code};
 	out[8] = flux ? 0 : measured ? found->mode + 1 : stored ? c->foc_hfi_sat_mode : 0;
 	out[9] = measured ? found->invert : stored && c->foc_hfi_sat_invert;
@@ -129,7 +129,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		vals[5] = t->resistance;
 		vals[6] = t->probe > 0.f;
 		count = 7;
-	} else if (state != LAB_BUSY && code != LAB_NOT_IDLE) {
+	} else if (state != CAL_BUSY && code != CAL_NOT_IDLE) {
 		vals[3] = RAD2DEG_f(drive.angle);
 		vals[4] = sqrtf(drive.peak2);
 		vals[5] = drive.snr;
@@ -147,8 +147,8 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 // cancels the test and is consumed here. Always pass on an emergency stop.
 // A forwarded packet passes: it comes back here once unwrapped for the
 // second motor, and any other controller is not part of the test.
-bool hfi_lab_allow(uint8_t id) {
-	if (operation == LAB_STATUS) {
+bool foc_calibration_allow(uint8_t id) {
+	if (operation == CAL_STATUS) {
 		return true;
 	}
 	static const uint8_t allowed[] = {
@@ -174,7 +174,7 @@ bool hfi_lab_allow(uint8_t id) {
 	return false;
 }
 
-void hfi_lab_alive(hfi_reply_t reply) {
+void foc_calibration_alive(hfi_reply_t reply) {
 	if (reply == comm_usb_send_packet) {
 		heartbeat = chVTGetSystemTimeX();
 	}
@@ -190,20 +190,20 @@ static void reserve(unsigned op) {
 
 // The heartbeat needs this controller's own USB port. That includes the
 // second motor of a dual controller, which is addressed through the first.
-__attribute__((cold)) bool hfi_lab_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool busy) {
+__attribute__((cold)) bool foc_calibration_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool busy) {
 	if (len != 5 || memcmp(data, "HFI\1", 4)) {
 		return false;
 	}
 	unsigned op = data[4];
-	if (op == LAB_STATUS || op == LAB_STOP) {
-		if (op == LAB_STOP) {
+	if (op == CAL_STATUS || op == CAL_STOP) {
+		if (op == CAL_STOP) {
 			cancelled = true;
 		}
-		reply_status(reply, op, operation ? LAB_BUSY : LAB_IDLE, 0, NULL);
-	} else if ((op != LAB_CALIBRATE && op != LAB_FLUX) || reply != comm_usb_send_packet) {
-		reply_status(reply, op, LAB_FAILED, HFI_CAL_UNSUPPORTED, NULL);
+		reply_status(reply, op, operation ? CAL_BUSY : CAL_IDLE, 0, NULL);
+	} else if ((op != CAL_CALIBRATE && op != CAL_FLUX) || reply != comm_usb_send_packet) {
+		reply_status(reply, op, CAL_FAILED, HFI_CAL_UNSUPPORTED, NULL);
 	} else if (busy || operation) {
-		reply_status(reply, op, LAB_FAILED, LAB_NOT_IDLE, NULL);
+		reply_status(reply, op, CAL_FAILED, CAL_NOT_IDLE, NULL);
 	} else {
 		reserve(op);
 		return true;
@@ -215,12 +215,12 @@ static void finish(unsigned code) {
 	mcpwm_foc_hfi_switch(drive.motor, false);
 	drive.error = code;
 	__DMB();
-	hfi_lab_motor = NULL;
+	foc_calibration_motor = NULL;
 }
 
 static inline uint32_t ticks_left(bool v7) {
-	uint32_t count = LAB_TIM->CNT;
-	if (v7 != !(LAB_TIM->CR1 & TIM_CR1_DIR)) {
+	uint32_t count = CAL_TIM->CNT;
+	if (v7 != !(CAL_TIM->CR1 & TIM_CR1_DIR)) {
 		return 0;
 	}
 	return v7 ? drive.top - count : count;
@@ -231,7 +231,7 @@ static inline uint32_t ticks_left(bool v7) {
 static bool output(bool v7, hfi_vec_t volts, float bus) {
 	float limit = drive.span * bus;
 	if (!(volts.x * volts.x + volts.y * volts.y < limit * limit)) {
-		finish(LAB_LIMIT);
+		finish(CAL_LIMIT);
 		return false;
 	}
 	float norm = 1.5f / bus;
@@ -240,7 +240,7 @@ static bool output(bool v7, hfi_vec_t volts, float bus) {
 	// On low-side shunts each amplifier starts to settle at its own
 	// falling edge. Place those edges early during the direction scan.
 	// Otherwise their unequal tails look like a second spatial harmonic.
-	if (hfi_sat_low_side(drive.cfg) && operation == LAB_CALIBRATE && drive.est->sat.status == HFI_ACQUIRING) {
+	if (hfi_sat_low_side(drive.cfg) && operation == CAL_CALIBRATE && drive.est->sat.status == HFI_ACQUIRING) {
 		uint32_t first = p.v[0] < p.v[1] ? p.v[0] : p.v[1];
 		if (p.v[2] < first) {
 			first = p.v[2];
@@ -257,16 +257,16 @@ static bool output(bool v7, hfi_vec_t volts, float bus) {
 	if (p.v[0] - HFI_SAT_SETTLE_TICKS > span ||
 			p.v[1] - HFI_SAT_SETTLE_TICKS > span ||
 			p.v[2] - HFI_SAT_SETTLE_TICKS > span) {
-		finish(LAB_LIMIT);
+		finish(CAL_LIMIT);
 		return false;
 	}
 	if (ticks_left(v7) < 360) {
-		finish(LAB_TIMING);
+		finish(CAL_TIMING);
 		return false;
 	}
 	mcpwm_foc_hfi_duty(drive.motor, p.v[0], p.v[1], p.v[2]);
 	if (ticks_left(v7) < 160) {
-		finish(LAB_TIMING);
+		finish(CAL_TIMING);
 		return false;
 	}
 	drive.applied = drive.preload;
@@ -278,8 +278,8 @@ static bool output(bool v7, hfi_vec_t volts, float bus) {
 // samples, so that the two instants of a period cover both bridges.
 static bool live(const drive_t *d) {
 	const motor_all_state_t *m = d->motor;
-	if (mc_interface_get_fault_or_estop() != FAULT_CODE_NONE || LAB_DRV_FAULT() ||
-			timeout_kill_sw_active() || timeout_has_timeout() || LAB_TIM->ARR != d->top ||
+	if (mc_interface_get_fault_or_estop() != FAULT_CODE_NONE || CAL_DRV_FAULT() ||
+			timeout_kill_sw_active() || timeout_has_timeout() || CAL_TIM->ARR != d->top ||
 			m->p_svm_top != d->top || m->m_conf->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 ||
 			(d->peer && d->peer->m_state != MC_STATE_OFF)) {
 		return false;
@@ -316,7 +316,7 @@ static void pulse_gain(drive_t *d, motor_state_t *st) {
 			(k - c->foc_current_kp - c->foc_current_ki * cfg->dt) * (st->iq_target - q);
 }
 
-void hfi_lab_adc(bool v7, const float *sample) {
+void foc_calibration_adc(bool v7, const float *sample) {
 	drive_t *d = &drive;
 	if (!d->ticks && v7) {
 		return;
@@ -329,15 +329,15 @@ void hfi_lab_adc(bool v7, const float *sample) {
 	uint32_t gap = now - d->last_cycle;
 	d->last_cycle = now;
 	if (cancelled || !live(d)) {
-		finish(cancelled ? HFI_CAL_ABORTED : LAB_FAULT);
+		finish(cancelled ? HFI_CAL_ABORTED : CAL_FAULT);
 		return;
 	}
 	if ((d->ticks & 1) != v7 || (d->ticks && (gap < 2300 || gap > d->top + d->top * 2 / 3))) {
-		finish(LAB_TIMING);
+		finish(CAL_TIMING);
 		return;
 	}
 	if (d->ticks >= d->finish) {
-		finish(LAB_TIMEOUT);
+		finish(CAL_TIMEOUT);
 		return;
 	}
 #ifdef HW_HAS_PHASE_SHUNTS
@@ -352,11 +352,11 @@ void hfi_lab_adc(bool v7, const float *sample) {
 	float bus = GET_INPUT_VOLTAGE();
 	hfi_drive_t p = d->ticks >= d->settle ? d->command : (hfi_drive_t){.mode = HFI_FORCE};
 	bool probe = p.mode == HFI_PROBE || p.mode == HFI_PROBE_FAST || p.mode == HFI_WIND;
-	bool flux = operation == LAB_FLUX;
+	bool flux = operation == CAL_FLUX;
 	// Braking starts with the last probe current still in the winding.
 	float limit = (flux ? .96f : probe || p.mode == HFI_END ? .90f : .49f) * cfg->current;
-	bool safe = bus > LAB_BUS_SAG * d->bus && bus < LAB_BUS_RISE * d->bus &&
-			st->v_bus > LAB_BUS_SAG * d->bus && st->v_bus < LAB_BUS_RISE * d->bus &&
+	bool safe = bus > CAL_BUS_SAG * d->bus && bus < CAL_BUS_RISE * d->bus &&
+			st->v_bus > CAL_BUS_SAG * d->bus && st->v_bus < CAL_BUS_RISE * d->bus &&
 			bus > c->l_min_vin && bus < c->l_max_vin &&
 			c->lo_current_max >= cfg->current && -c->lo_current_min >= cfg->current &&
 			limit < c->l_abs_current_max;
@@ -370,19 +370,19 @@ void hfi_lab_adc(bool v7, const float *sample) {
 			d->peak2 = norm2;
 		}
 		safe = safe && norm2 <= limit * limit &&
-				fabsf(sample[0] + sample[1] + sample[2]) < hfi_lab_sum_limit(FAC_CURRENT) &&
+				fabsf(sample[0] + sample[1] + sample[2]) < foc_calibration_sum_limit(FAC_CURRENT) &&
 				fabsf(sample[0]) < limit + 1.f && fabsf(sample[1]) < limit + 1.f &&
 				fabsf(sample[2]) < limit + 1.f;
 	}
 	if (!safe) {
-		finish(LAB_LIMIT);
+		finish(CAL_LIMIT);
 		return;
 	}
 	if (!d->ticks) {
 		// The largest Clarke vector due to rounding three ADCs is 2/3 count.
 		float idle = 1.f + (2.f / 3.f) * FAC_CURRENT;
 		if (norm2 > idle * idle || ticks_left(false) < 1800) {
-			finish(LAB_NOT_IDLE);
+			finish(CAL_NOT_IDLE);
 			return;
 		}
 		mcpwm_foc_hfi_switch(m, true);
@@ -459,7 +459,7 @@ void hfi_lab_adc(bool v7, const float *sample) {
 		}
 		if (!(fabsf(phase) < 7.f && fabsf(alpha) < c->l_abs_current_max && fabsf(beta) < c->l_abs_current_max &&
 				id * id + iq * iq <= .5f * cfg->current * cfg->current)) {
-			finish(LAB_LIMIT);
+			finish(CAL_LIMIT);
 			return;
 		}
 		st->phase = phase;
@@ -490,7 +490,7 @@ void hfi_lab_adc(bool v7, const float *sample) {
 			s->target = iq;
 			hfi_sat_pulse(s, cfg, room, &up, &down);
 			if (!hfi_sat_active(s)) {
-				finish(s->status == HFI_NO_ROOM ? LAB_LIMIT : HFI_CAL_WEAK);
+				finish(s->status == HFI_NO_ROOM ? CAL_LIMIT : HFI_CAL_WEAK);
 				return;
 			}
 		}
@@ -509,7 +509,7 @@ void hfi_lab_adc(bool v7, const float *sample) {
 	}
 check_time:
 	if (ticks_left(v7) < 130) {
-		finish(LAB_TIMING);
+		finish(CAL_TIMING);
 		return;
 	}
 	d->ticks++;
@@ -520,11 +520,11 @@ static unsigned guard(void) {
 	if (cancelled || fault == FAULT_CODE_ESTOP) {
 		return HFI_CAL_ABORTED;
 	}
-	if (fault != FAULT_CODE_NONE || timeout_kill_sw_active() || LAB_DRV_FAULT()) {
-		return LAB_FAULT;
+	if (fault != FAULT_CODE_NONE || timeout_kill_sw_active() || CAL_DRV_FAULT()) {
+		return CAL_FAULT;
 	}
 	if (timeout_has_timeout() || chVTTimeElapsedSinceX(heartbeat) > MS2ST(350)) {
-		return LAB_TIMEOUT;
+		return CAL_TIMEOUT;
 	}
 	return HFI_CAL_OK;
 }
@@ -555,29 +555,29 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	}
 	if (mcpwm_foc_hfi_idle() != m || fabsf(mc_interface_get_rpm()) >= 10.f ||
 			m->p_svm_top != d->top || mc_interface_temp_fet_filtered() >= m->m_conf->l_temp_fet_start) {
-		d->error = LAB_NOT_IDLE;
+		d->error = CAL_NOT_IDLE;
 		return false;
 	}
 	mcpwm_foc_hfi_duty(m, mid, mid, mid);
 	chThdSleepMilliseconds(1);
 	utils_sys_lock_cnt();
 	systime_t t0 = chVTGetSystemTimeX();
-	if (!cancelled && live(d) && LAB_TIM->CCR1 == mid && LAB_TIM->CCR2 == mid && LAB_TIM->CCR3 == mid) {
+	if (!cancelled && live(d) && CAL_TIM->CCR1 == mid && CAL_TIM->CCR2 == mid && CAL_TIM->CCR3 == mid) {
 		__DMB();
-		hfi_lab_motor = m;
+		foc_calibration_motor = m;
 	} else {
 		d->error = HFI_CAL_ABORTED;
 	}
 	utils_sys_unlock_cnt();
-	while (hfi_lab_motor) {
+	while (foc_calibration_motor) {
 		chThdSleepMilliseconds(1);
 		unsigned error = guard();
 		if (chVTTimeElapsedSinceX(t0) > MS2ST(d->finish / d->samples_ms + 12)) {
-			error = LAB_TIMEOUT;
+			error = CAL_TIMEOUT;
 		}
 		if (error) {
 			utils_sys_lock_cnt();
-			if (hfi_lab_motor) {
+			if (foc_calibration_motor) {
 				finish(error);
 			}
 			utils_sys_unlock_cnt();
@@ -585,7 +585,7 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	}
 	__DMB();
 	// Give the undriven observer time to settle before the next test.
-	if (operation == LAB_CALIBRATE && !d->error) {
+	if (operation == CAL_CALIBRATE && !d->error) {
 		int stable = 0;
 		for (int i = 0; i < 75 && !d->error; i++) {
 			chThdSleepMilliseconds(10);
@@ -596,7 +596,7 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 			}
 		}
 		if (!d->error && stable < 3) {
-			d->error = LAB_NOT_IDLE;
+			d->error = CAL_NOT_IDLE;
 		}
 	}
 	return !d->error;
@@ -607,15 +607,15 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	// The USB heartbeat bounds the test independently of the app timeout.
 	// A timeout or kill switch still stops the drive in live() and guard().
 	if (!supported(c)) {
-		return LAB_CONFIG;
+		return CAL_CONFIG;
 	}
 	d->motor = mcpwm_foc_hfi_idle();
 	if (mc_interface_get_state() != MC_STATE_OFF || mc_interface_try_input() || !d->motor) {
-		return LAB_NOT_IDLE;
+		return CAL_NOT_IDLE;
 	}
 	float bus = mc_interface_get_input_voltage_filtered();
 	if (!(bus > c->l_min_vin && bus < c->l_max_vin && mc_interface_temp_fet_filtered() < c->l_temp_fet_start)) {
-		return LAB_LIMIT;
+		return CAL_LIMIT;
 	}
 	d->peer = mcpwm_foc_hfi_peer(d->motor);
 	d->second = mc_interface_get_motor_thread() == 2;
@@ -635,25 +635,25 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	d->span = (1.f - 2.f * HFI_SAT_SETTLE_TICKS * d->inv_top) * ONE_BY_SQRT3;
 	*d->cfg = (hfi_settings_t){.dt = d->motor->p_dt,
 			.ld = d->motor->p_ld, .lq = d->motor->p_lq, .flux = c->foc_motor_flux_linkage,
-			.resistance = c->foc_motor_r, .deadtime = HW_DEAD_TIME_NSEC * 1e-9f, .low_side = LAB_LOW_SIDE};
+			.resistance = c->foc_motor_r, .deadtime = HW_DEAD_TIME_NSEC * 1e-9f, .low_side = CAL_LOW_SIDE};
 	// The wire format stores tenths of an amp. Quantize before we fit
 	// the profile. A change in available current must never rescale it.
 	float limit = hfi_foc_current_limit(c);
 	float room = d->span * bus;
 	float ref_a = 10.f * hfi_sat_reference(d->cfg, limit, .805f * room);
-	float current = operation == LAB_FLUX ? limit : (ref_a >= 0.f ? (float)(int)ref_a : 0.f) * .1f;
+	float current = operation == CAL_FLUX ? limit : (ref_a >= 0.f ? (float)(int)ref_a : 0.f) * .1f;
 	if (!(current >= 32.f * FAC_CURRENT && c->lo_current_max >= current && -c->lo_current_min >= current)) {
-		return LAB_LIMIT;
+		return CAL_LIMIT;
 	}
 	d->cfg->current = current;
 	if (fabsf((.5f * c->foc_f_zv) * d->cfg->dt - 1.f) > 1e-5f) {
-		return LAB_CONFIG;
+		return CAL_CONFIG;
 	}
-	if (operation == LAB_FLUX) {
+	if (operation == CAL_FLUX) {
 		// A V0-only frame supplies both halves. Reserve modulation
 		// headroom for bus ripple and the shunt settling window.
 		return foc_flux_begin(&d->est->flux, d->cfg->dt, current, .94f * room, d->cfg->ld,
-				d->cfg->lq, d->cfg->flux, d->cfg->resistance) ? HFI_CAL_OK : LAB_CONFIG;
+				d->cfg->lq, d->cfg->flux, d->cfg->resistance) ? HFI_CAL_OK : CAL_CONFIG;
 	}
 	// Fit at the nominal probe level even if the user has reduced the
 	// running carrier.
@@ -662,12 +662,12 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	hfi_sat_init(&d->est->sat, cal);
 	if (!hfi_sat_valid(d->cfg, cal) ||
 			!hfi_sat_tuning_valid(c->foc_hfi_sat_gain, c->foc_hfi_sat_scale)) {
-		return LAB_CONFIG;
+		return CAL_CONFIG;
 	}
 	return HFI_CAL_OK;
 }
 
-__attribute__((cold)) void hfi_lab_execute(hfi_reply_t reply) {
+__attribute__((cold)) void foc_calibration_execute(hfi_reply_t reply) {
 	unsigned op = operation;
 	if (!op) {
 		return;
@@ -683,13 +683,13 @@ __attribute__((cold)) void hfi_lab_execute(hfi_reply_t reply) {
 		mcpwm_foc_hfi_release_brake(timeout_get_brake_current());
 	}
 	chThdSleepMilliseconds(25);
-	unsigned code = DWT->CYCCNT == t ? LAB_TIMING : prepare(&drive);
+	unsigned code = DWT->CYCCNT == t ? CAL_TIMING : prepare(&drive);
 	bool locked = !code;
 	if (locked) {
 		mc_interface_lock();
 		hfi_fixture_t test = {.state = &drive.est->sat, .cfg = drive.cfg, .execute = execute,
 				.bus = mc_interface_get_input_voltage_filtered(), .context = &drive};
-		if (op == LAB_CALIBRATE) {
+		if (op == CAL_CALIBRATE) {
 			code = hfi_calibrate(&test, &found);
 			if (!code && !hfi_sat_valid(drive.cfg, found)) {
 				code = HFI_CAL_UNSUPPORTED;
@@ -705,9 +705,9 @@ __attribute__((cold)) void hfi_lab_execute(hfi_reply_t reply) {
 	}
 	// The result is read from the borrowed state. Report it before a
 	// start of this motor can use that state again.
-	reply_status(reply, op, code ? LAB_FAILED : LAB_SUCCESS, code, &found);
+	reply_status(reply, op, code ? CAL_FAILED : CAL_SUCCESS, code, &found);
 	if (locked) {
 		mc_interface_unlock();
 	}
-	operation = LAB_STATUS;
+	operation = CAL_STATUS;
 }

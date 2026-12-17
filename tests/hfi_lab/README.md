@@ -57,7 +57,7 @@ Use a separate build directory to avoid mixing objects that have different motor
 
 ```sh
 dir="$PWD/build/hfi_mk3"
-make fw_60_mk3 BUILD_DIR="$dir" DEPPATH="$dir/60_mk3/.dep" app_custom_mkfile=motor/hfi_lab.mk
+make fw_60_mk3 BUILD_DIR="$dir" DEPPATH="$dir/60_mk3/.dep" app_custom_mkfile=motor/hfi.mk
 ```
 
 Use the matching HFI Lab 2 desktop build. **FOC → Sensorless** contains the new flux observer and its calibration. **FOC → HFI** contains the injection settings and HFI calibration. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.

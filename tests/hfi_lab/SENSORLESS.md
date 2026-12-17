@@ -4,7 +4,7 @@ Use **Saturated Flux** for the ordinary sensorless observer. It runs without HFI
 
 ## Commissioning the MK3 experiment
 
-Use the matching desktop tool over direct USB. Calibration energizes the motor and can move the shaft. The fixture expects V0 control at a zero-vector rate of 30 or 40 kHz, a stopped motor, 22 < bus voltage < 25.8 V and 10 < MOSFET temperature < 42 °C. Its timeout and current checks are in [hfi_lab.c](../../motor/hfi_lab.c). These limits apply to the test fixture.
+Use the matching desktop tool over direct USB. Calibration energizes the motor and can move the shaft. The fixture expects V0 control at a zero-vector rate of 30 or 40 kHz, a stopped motor, 22 < bus voltage < 25.8 V and 10 < MOSFET temperature < 42 °C. Its timeout and current checks are in [foc_calibration.c](../../motor/foc_calibration.c). These limits apply to the test fixture.
 
 1. Run ordinary motor detection. Write the detected motor parameters and appropriate current limits. Use Sensorless under **FOC → General** for a new motor. Calibration reads the controller's stored settings.
 2. With the shaft unloaded, select **FOC → Sensorless → Flux observer calibration**. The result reports resistance, effective dead time and whether Lq was measured or estimated. Review and write the settings.

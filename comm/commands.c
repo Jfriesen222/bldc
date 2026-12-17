@@ -55,8 +55,8 @@
 #include "main.h"
 #include "conf_custom.h"
 #include "comm_usb.h"
-#ifdef HFI_LAB
-#include "hfi_lab.h"
+#ifdef FOC_CALIBRATION
+#include "foc_calibration.h"
 #endif
 #ifdef HFI_SAT_FOC
 #include "hfi_foc.h"
@@ -232,8 +232,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		send_func_can_fwd = reply_func;
 	}
 
-#ifdef HFI_LAB
-	if (packet_id != COMM_HFI_SAT && !hfi_lab_allow(packet_id)) {
+#ifdef FOC_CALIBRATION
+	if (packet_id != COMM_HFI_SAT && !foc_calibration_allow(packet_id)) {
 		return;
 	}
 #endif
@@ -737,8 +737,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		break;
 
 	case COMM_ALIVE:
-#ifdef HFI_LAB
-		hfi_lab_alive(reply_func);
+#ifdef FOC_CALIBRATION
+		foc_calibration_alive(reply_func);
 #endif
 		SHUTDOWN_RESET();
 		timeout_reset();
@@ -1733,7 +1733,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	// Blocking commands. Only one of them runs at any given time, in their
 	// own thread. If other blocking commands come before the previous one has
 	// finished, they are discarded.
-#ifdef HFI_LAB
+#ifdef FOC_CALIBRATION
 	case COMM_HFI_SAT:
 #endif
 	case COMM_TERMINAL_CMD:
@@ -1766,8 +1766,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		bool busy = is_blocking;
 		is_blocking = true;
 		chSysUnlock();
-#ifdef HFI_LAB
-		if (packet_id == COMM_HFI_SAT && !hfi_lab_request(data, len, reply_func, busy)) {
+#ifdef FOC_CALIBRATION
+		if (packet_id == COMM_HFI_SAT && !foc_calibration_request(data, len, reply_func, busy)) {
 			if (!busy) {
 				is_blocking = false;
 			}
@@ -2203,9 +2203,9 @@ static THD_FUNCTION(blocking_thread, arg) {
 		len--;
 
 		switch (packet_id) {
-#ifdef HFI_LAB
+#ifdef FOC_CALIBRATION
 		case COMM_HFI_SAT:
-			hfi_lab_execute(send_func_blocking);
+			foc_calibration_execute(send_func_blocking);
 			break;
 #endif
 		case COMM_DETECT_MOTOR_PARAM: {

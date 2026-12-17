@@ -42,8 +42,8 @@
 #include <stdio.h>
 #include "virtual_motor.h"
 #include "foc_math.h"
-#ifdef HFI_LAB
-#include "hfi_lab.h"
+#ifdef FOC_CALIBRATION
+#include "foc_calibration.h"
 #endif
 #ifdef HFI_SAT_FOC
 #include "hfi_foc.h"
@@ -191,7 +191,7 @@ static volatile bool pid_thd_stop;
 #define M_MOTOR(is_second_motor)  (((void)is_second_motor), &m_motor_1)
 #endif
 
-#ifdef HFI_LAB
+#ifdef FOC_CALIBRATION
 static bool hfi_bridge_idle(const volatile motor_all_state_t *m) {
 	return m->m_state == MC_STATE_OFF && m->m_pwm_mode == FOC_PWM_DISABLED &&
 			!m->m_duty_next_set && !m->m_phase_override && m->m_audio.mode == MC_AUDIO_OFF;
@@ -3482,9 +3482,9 @@ FOC_AUX static __attribute__((noinline)) void adc_int_duty_next(
 FOC_ICODERAM static __attribute__((noinline)) void mcpwm_foc_adc_int_slow(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other,
 		bool is_second_motor, bool is_v7) {
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_LAB)
-	if (UTILS_UNLIKELY(hfi_lab_motor == motor_other)) {
-		hfi_lab_adc(true, NULL);
+#if defined(HW_HAS_DUAL_MOTORS) && defined(FOC_CALIBRATION)
+	if (UTILS_UNLIKELY(foc_calibration_motor == motor_other)) {
+		foc_calibration_adc(true, NULL);
 	}
 #endif
 	mc_configuration *conf_other = motor_other->m_conf;
@@ -3609,8 +3609,8 @@ FOC_ICODERAM static __attribute__((noinline)) void mcpwm_foc_adc_int_slow(
 			if (hfi_foc_pair_pi(motor_now)) {
 				sub_now->odd = false;
 				if (
-#ifdef HFI_LAB
-						hfi_lab_motor != motor_now &&
+#ifdef FOC_CALIBRATION
+						foc_calibration_motor != motor_now &&
 #endif
 						motor_now->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
 						!sat_now->transfer && motor_now->m_state == MC_STATE_RUNNING &&
@@ -3662,8 +3662,8 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 			!sat_other->injecting && !sat_other->observer &&
 			!sat_now->injecting && !sat_now->split_pending &&
 #endif
-#ifdef HFI_LAB
-			hfi_lab_motor != motor_other &&
+#ifdef FOC_CALIBRATION
+			foc_calibration_motor != motor_other &&
 #endif
 			!motor_other->m_duty_next_set)) {
 #ifdef HW_HAS_DUAL_PARALLEL
@@ -3694,9 +3694,9 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		return;
 	}
 #endif
-#ifdef HFI_LAB
-	if (UTILS_UNLIKELY(hfi_lab_motor && is_v7)) {
-		hfi_lab_adc(true, NULL);
+#ifdef FOC_CALIBRATION
+	if (UTILS_UNLIKELY(foc_calibration_motor && is_v7)) {
+		foc_calibration_adc(true, NULL);
 		return;
 	}
 #endif
@@ -3824,8 +3824,8 @@ static __attribute__((noinline)) float control_loop_clamp_iq(
 	return iq_set_tmp;
 }
 
-#ifdef HFI_LAB
-static __attribute__((noinline)) void control_loop_hfi_lab(
+#ifdef FOC_CALIBRATION
+static __attribute__((noinline)) void control_loop_calibration(
 		motor_all_state_t *motor_now, bool is_second_motor, float dt,
 		float curr0, float curr1, float curr2, int norm_curr_ofs) {
 	const float currents[] = {curr0, curr1, curr2};
@@ -3833,7 +3833,7 @@ static __attribute__((noinline)) void control_loop_hfi_lab(
 	ADC_curr_norm_value[1 + norm_curr_ofs] = curr1;
 	ADC_curr_norm_value[2 + norm_curr_ofs] = curr2;
 	ema_step(&motor_now->m_motor_state.v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
-	hfi_lab_adc(false, currents);
+	foc_calibration_adc(false, currents);
 	mc_interface_mc_timer_isr(is_second_motor, dt);
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 0;
@@ -3917,9 +3917,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 #define SHUNT_PICK_THR 900
 
-#ifdef HFI_LAB
-	if (UTILS_UNLIKELY(hfi_lab_motor == motor_now)) {
-		control_loop_hfi_lab(motor_now, is_second_motor, dt, curr0, curr1, curr2, norm_curr_ofs);
+#ifdef FOC_CALIBRATION
+	if (UTILS_UNLIKELY(foc_calibration_motor == motor_now)) {
+		control_loop_calibration(motor_now, is_second_motor, dt, curr0, curr1, curr2, norm_curr_ofs);
 		return;
 	}
 #endif

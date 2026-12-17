@@ -4,7 +4,7 @@
 // ADC samples, timer compares and the current command enter the controller.
 #include "cases.h"
 #include "foc_flux_calibration.h"
-#include "hfi_lab.h"
+#include "foc_calibration.h"
 #include "firmware.c"
 #include <stdio.h>
 
@@ -154,7 +154,7 @@ static void calibrate(assembly_t *a, bool standard, bool paired, float probe_sca
 			limit = fmaxf(limit, a->margin);
 		}
 	}
-	float sum_limit = hfi_lab_sum_limit(p.inv.adc_step);
+	float sum_limit = foc_calibration_sum_limit(p.inv.adc_step);
 	a->result = 4;
 	for (int tick = 0; tick * dt < 3.6f; tick++) {
 		if (ripple) sample_bus(&p, &d.motor, s.bus);

@@ -2,7 +2,7 @@
 # stores more motor settings than the stock firmware and reports its own
 # firmware name, so that only a matching VESC Tool reads and writes them.
 #
-# hfi_lab.mk builds the same firmware with on-board calibration.
+# hfi.mk builds the same firmware with on-board calibration.
 CSRC += motor/hfi_saturation.c motor/hfi_foc.c motor/foc_flux.c
 # The BLDC and DC drive is built only for controllers that can select it.
 CSRC := $(filter-out motor/mcpwm.c,$(CSRC)) motor/mcpwm_optional.c
@@ -10,9 +10,9 @@ USE_OPT += -DFOC_FLUX_OBSERVER -DHFI_SAT_FOC
 HFI_MATH_OBJS = foc_flux.o hfi_saturation.o hfi_foc.o
 
 ifdef HFI_CALIBRATION
-CSRC += motor/hfi_calibration.c motor/hfi_lab.c motor/foc_flux_calibration.c
-USE_OPT += -DHFI_LAB
-HFI_MATH_OBJS += hfi_calibration.o hfi_lab.o
+CSRC += motor/hfi_calibration.c motor/foc_calibration.c motor/foc_flux_calibration.c
+USE_OPT += -DFOC_CALIBRATION
+HFI_MATH_OBJS += hfi_calibration.o foc_calibration.o
 else
 # Nothing probes or winds the motor, which drops those paths from the estimator.
 USE_OPT += -DHFI_SAT_NO_PROBING

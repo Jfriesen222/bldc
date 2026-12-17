@@ -87,7 +87,7 @@ reversals: normal
 	$(BUILD)/low/normal reversals
 
 normal: $(BUILD)/production.inc $(BOARD_PLANT)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_CALIBRATION -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
 		normal.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/normal
 	$(BUILD)/normal
@@ -103,7 +103,7 @@ flux-check: layout
 .PHONY: sensorless
 sensorless: $(BUILD)/sensorless
 $(BUILD)/sensorless: sensorless.c firmware.c detect.c commission.c $(BUILD)/hfi_calibration.o $(BUILD)/production.inc $(BOARD_PLANT) \
-		$(ROOT)/motor/foc_math.h $(ROOT)/motor/foc_flux_calibration.h $(ROOT)/motor/hfi_lab.h \
+		$(ROOT)/motor/foc_math.h $(ROOT)/motor/foc_flux_calibration.h $(ROOT)/motor/foc_calibration.h \
 		$(ROOT)/motor/foc_flux.c $(ROOT)/motor/foc_flux_calibration.c $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_FLUX_OBSERVER \
 		$(filter-out firmware.c %.h $(BUILD)/production.inc,$^) $(LDLIBS) -o $@
@@ -256,8 +256,8 @@ adapter-series: $(BUILD)/production.inc $(BOARD_PLANT)
 		-e '/^static void release_timeout_brake(/,/^}/p; /^void mcpwm_foc_hfi_release_brake(/,/^}/p' \
 		-e '/^static void drive_pi(/,/^}/p' \
 		$(ROOT)/motor/mcpwm_foc.c >$(BUILD)/adapter.inc
-	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >>$(BUILD)/adapter.inc
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
+	sed '/^#include /d' $(ROOT)/motor/foc_calibration.c >>$(BUILD)/adapter.inc
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_CALIBRATION -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
 		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
 		$(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(ROOT)/util/buffer.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/adapter
