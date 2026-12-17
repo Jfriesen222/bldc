@@ -5209,6 +5209,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 #ifdef FOC_FLUX_OBSERVER
 	bool use_flux = motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi && !motor->m_phase_override;
+	use_flux = use_flux && !(conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HALL && motor->m_using_hall);
 #ifdef HFI_SAT_FOC
 	use_flux = use_flux && !sat->injecting;
 #endif
