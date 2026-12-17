@@ -614,7 +614,7 @@ typedef struct {
 	float foc_hfi_sat_gain;
 	float foc_hfi_sat_scale;
 	uint8_t foc_hfi_sat_mode;
-	bool foc_hfi_sat_invert;
+	uint8_t foc_hfi_sat_invert; // Validate the received byte before converting it to bool
 	uint8_t hfi_selected;
 	uint8_t hfi_format;
 	uint8_t foc_flux_lq; // Unsaturated Lq as a percentage of detected Lq (35 to 255)

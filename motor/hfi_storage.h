@@ -12,9 +12,33 @@
 #include <string.h>
 #include "confgenerator.h"
 #include "crc.h"
+#include "hfi_saturation.h"
+
+// Unsaturated Lq in percent of the detected Lq. The stock measurement
+// gives about 90 percent of it, so the default is 111.
+#define HFI_FLUX_LQ_DEFAULT 111
+#define HFI_FLUX_LQ_MIN 35
+
+// The values that a received configuration can have.
+static inline bool hfi_conf_valid(const mc_configuration *c) {
+	return c->foc_sensor_mode <= FOC_SENSOR_MODE_HFI_SAT &&
+			c->foc_observer_type <= FOC_OBSERVER_SATURATED_FLUX &&
+			c->foc_sat_comp_mode <= SAT_COMP_LAMBDA_AND_FACTOR &&
+			c->foc_hfi_sat_mode <= HFI_SAT_PROFILE_MAX && c->foc_hfi_sat_invert <= 1 &&
+			hfi_sat_tuning_valid(c->foc_hfi_sat_gain, c->foc_hfi_sat_scale) &&
+			c->foc_flux_lq >= HFI_FLUX_LQ_MIN;
+}
 
 #define HFI_BASE_SIZE offsetof(mc_configuration, foc_hfi_sat_a)
 #define HFI_STORAGE_FORMAT 2
+
+// These fields belong to the stored record, outside the wire format.
+static inline void hfi_storage_clear(mc_configuration *c) {
+	c->hfi_selected = 0;
+	c->hfi_format = 0;
+	c->flux_selected = 0;
+	c->hfi_crc = 0;
+}
 
 // A new R, L and flux measurement may describe a different motor.
 // Preserve other sensor and observer choices while dropping both fits.

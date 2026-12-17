@@ -454,6 +454,30 @@
 #ifndef MCCONF_FOC_HFI_SAMPLES
 #define MCCONF_FOC_HFI_SAMPLES			HFI_SAMPLES_16 // Samples per motor revolution for HFI
 #endif
+#ifndef MCCONF_FOC_HFI_SAT_MODE
+#define MCCONF_FOC_HFI_SAT_MODE			0 // Method of the HFI saturation profile, 0 is no profile
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_INVERT
+#define MCCONF_FOC_HFI_SAT_INVERT		0 // Turn the magnetic pole decision by 180 degrees
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_A
+#define MCCONF_FOC_HFI_SAT_A			0.0 // First coefficient of the profile
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_B
+#define MCCONF_FOC_HFI_SAT_B			0.0 // Second coefficient of the profile
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_CURRENT
+#define MCCONF_FOC_HFI_SAT_CURRENT		0.0 // Current that the coefficients are relative to
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_GAIN
+#define MCCONF_FOC_HFI_SAT_GAIN			HFI_SAT_GAIN // Tracking gain
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_SCALE
+#define MCCONF_FOC_HFI_SAT_SCALE		1.0 // Scale of the running pulses
+#endif
+#ifndef MCCONF_FOC_FLUX_LQ
+#define MCCONF_FOC_FLUX_LQ				HFI_FLUX_LQ_DEFAULT // Unsaturated Lq in percent of the detected Lq
+#endif
 #ifndef MCCONF_FOC_OFFSETS_CAL_MODE
 #define MCCONF_FOC_OFFSETS_CAL_MODE		1 // Offset calibration mode
 #endif
