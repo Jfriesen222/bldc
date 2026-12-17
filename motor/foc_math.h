@@ -105,6 +105,7 @@ typedef struct {
 	float ld, lq, leak, knee, cross, coupling, gain;
 	float angle, speed;
 	float psi_d, psi_q;
+	float lqq; // Incremental q-axis inductance for current control
 	float first_alpha, first_beta;
 	float r_bias, z_alpha, z_beta;
 	bool tracking;

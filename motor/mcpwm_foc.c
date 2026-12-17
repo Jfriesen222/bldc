@@ -5198,8 +5198,15 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		// the PI loop can reject them. Raise its bandwidth with speed,
 		// bounded by the d-axis sample delay and the configured gain.
 		float speed_kp = .75f * fabsf(motor->m_flux.speed) * conf_now->foc_motor_l;
-		float limit = MIN(.35f * motor->p_fs * motor->p_ld, 4.f * kp);
+		float rate_limit = .35f * motor->p_fs;
+		float limit = MIN(rate_limit * motor->p_ld, 4.f * kp);
 		kp = MAX(kp, MIN(speed_kp, limit));
+
+		// Under load the incremental Lq can fall below Ld. Apply the
+		// same delay bound to the current loop once a slope is available.
+		if (motor->m_flux.lqq > 0.f) {
+			kp = MIN(kp, rate_limit * motor->m_flux.lqq);
+		}
 	}
 #endif
 #endif

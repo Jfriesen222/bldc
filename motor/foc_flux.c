@@ -239,6 +239,7 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float gd = -psi_q + ld * iq - ldq * id;
 	float lqq = (leak + id_cs) + (iron - (id_cs + half_id_cs)) * t2;
 	float gq = psi_d + ldq * iq - lqq * id;
+	f->lqq = max_f(leak, lqq);
 	float inv_pm = motor->p_flux_linkage_inv;
 	float r_iq = r * iq;
 	float copper = fabsf(r_iq) * inv_pm;

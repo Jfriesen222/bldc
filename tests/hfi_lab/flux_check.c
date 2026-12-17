@@ -49,6 +49,11 @@ static void check(float a, float b) {
 		foc_flux_update(&motor, &state, &phase, a, b, dt);
 		assert(fabs(motor.m_flux.psi_d - p[0]) < .00001 * pm);
 		assert(fabs(motor.m_flux.psi_q - p[1]) < .00001 * pm);
+		// The current controller uses the local slope, which can be
+		// much smaller than the ratio of total q flux to q current.
+		double step = .0002 * pm / motor.m_flux.lq;
+		double slope = (flux(a, b + step, 0., 1) - flux(a, b - step, 0., 1)) / (2. * step);
+		assert(fabs(motor.m_flux.lqq - fmax(slope, motor.m_flux.leak)) < .00005 * motor.m_flux.lq);
 		assert(fabs(phase / gain - target) < .00002);
 	}
 }
