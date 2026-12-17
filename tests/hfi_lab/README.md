@@ -15,6 +15,12 @@ The host simulation and the opt-in MK3 test firmware share a C estimator and com
 * [Results and limitations](RESULTS.md) covers blind starts, failures, independent checks, flash and interrupt deadlines.
 * [Estimator](../../motor/hfi_saturation.c) and [calibration](../../motor/hfi_calibration.c) have no dependency on the plant or test data.
 
+## Replaying the wizard
+
+`make -C tests/hfi_lab -j3 commissioned` runs both shunt layouts at 30 kHz. It estimates motor parameters, runs both firmware calibrations and replays the settings in fresh starts with four stalled loads and three dynamometer reversals per accepted profile. Results count refusals separately. Passing drives complete without a stop, stay within 15° RMS and 60° peak angle error, and remain below or at 120% of the configured current. Lost tracks cross 90° electrical.
+
+Choose `LEVELS=wizard` for the current derived from measured resistance and the preset copper loss. `half` halves that setting, `margin` uses the fixed loss budget with 25% headroom, and `plus25` adds 25% to the measured limit. Use a fresh `BUILD` directory when changing the motor set or seeds. The voltage and ADC model is simulated. The low-side pass here uses a single motor. Run `make dual` to exercise the shared Duet interrupt.
+
 ## Run locally
 
 From the repository root with GNU Make, a GNU99 C compiler, libm, awk and gzip, run

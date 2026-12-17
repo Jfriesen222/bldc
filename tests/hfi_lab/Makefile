@@ -446,3 +446,5 @@ include rc/model.mk
 include g30/model.mk
 include tmotor/model.mk
 include dual/model.mk
+
+include commissioned.mk

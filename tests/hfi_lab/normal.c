@@ -21,6 +21,7 @@ static plant_t plant;
 
 typedef struct {
 	float current, ld, lq, r, dead, drop, reference, a, b;
+	float gain, pm;
 	int ratio, mode, invert;
 } calibration_t;
 
@@ -687,6 +688,15 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	job.seed += 49 + dir;
 	prepare(&job, &plant, &s);
 	deadtime = s.deadtime;
+	bool commissioned = cal.current > 0.f;
+	if (commissioned) {
+		// Carry the two independent current limits from the adapter. The
+		// estimator only knows the measured motor, not the rotor state.
+		s.max_current = cal.current;
+		s.reference = cal.reference;
+		assert(fabs(cal.pm / s.pm - 1.) < 1.e-5);
+		plant.inv.dead = s.deadtime * (getenv("DEAD_ERR") ? atof(getenv("DEAD_ERR")) : 1.);
+	}
 	float hz = s.f_zv;
 	float amps = load * s.max_current;
 	s.r = cal.r;
@@ -699,7 +709,7 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	c->foc_hfi_sat_a = cal.a;
 	c->foc_hfi_sat_b = cal.b;
 	c->foc_hfi_sat_invert = cal.invert;
-	c->foc_hfi_sat_gain = .30f;
+	c->foc_hfi_sat_gain = commissioned ? cal.gain : .30f;
 	c->foc_hfi_sat_scale = 1.f;
 	c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c->foc_observer_gain = 1e3f / SQ(s.pm);
@@ -711,8 +721,15 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	c->foc_sat_comp = cal.drop;
 	c->foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
 	double goal = fmin(840., fmin(.075 * hz, .39 * s.bus / hypot(s.pm, s.lq * amps)));
-	double cross = fmin(285., .48 * goal);
+	double cross = commissioned ? 3000. * M_PI / 30. : fmin(285., .48 * goal);
 	c->foc_sl_erpm_hfi = cross * 30. / M_PI;
+	if (commissioned) {
+		c->motor_type = MOTOR_TYPE_FOC;
+		c->l_current_min = c->lo_current_min = -s.max_current;
+		c->lo_current_max = s.max_current;
+		c->l_current_max_scale = c->l_current_min_scale = 1.f;
+		assert(hfi_foc_config_ok(c, d.adc_step));
+	}
 	foc_precalc_values(&d.motor);
 	d.motor.m_gamma_now = 4.f * c->foc_observer_gain * c->foc_observer_gain_slow;
 	d.motor.m_pwm_mode = FOC_PWM_ENABLED;
@@ -789,7 +806,7 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 			lock, max_speed, rev, done, observer_ms, cross, changes, s.max_current, s.reference);
 }
 
-static int handovers(bool rolling) {
+static int handovers(bool rolling, bool commissioned) {
 	load_noise();
 	load_map("data/lrk.bin");
 	if (rolling) {
@@ -802,13 +819,27 @@ static int handovers(bool rolling) {
 	while (fgets(line, sizeof(line), stdin)) {
 		job_t j = {.method = "new", .profile = "hold", .gain = .30, .volts = 1.};
 		calibration_t cal = {0};
-		if (sscanf(line, "%31s %31s %d %d %lf %lf %lf %lf %f %f %d %f %d %d %f %f",
+		int used = 0;
+		if (sscanf(line, "%31s %31s %d %d %lf %lf %lf %lf %f %f %d %f %d %d %f %f%n",
 				j.motor, j.env, &j.seed, &j.board, &j.angle, &j.freq, &j.ld, &j.lq, &cal.r,
-				&cal.dead, &cal.ratio, &cal.drop, &cal.mode, &cal.invert, &cal.a, &cal.b) != 16) {
+				&cal.dead, &cal.ratio, &cal.drop, &cal.mode, &cal.invert, &cal.a, &cal.b, &used) != 16) {
 			fprintf(stderr, "Invalid handover input %s", line);
 			return 2;
 		}
 		j.cal = (hfi_cal_t){.mode = cal.mode, .invert = cal.invert, .a = cal.a, .b = cal.b};
+		if (commissioned) {
+			int dir, profile;
+			float load;
+			if (sscanf(line + used, "%f %f %f %f %d %d %f", &cal.current, &cal.reference,
+					&cal.gain, &cal.pm, &dir, &profile, &load) != 7 ||
+					!(cal.current > 0.f && cal.reference > 0.f && load > 0.f) ||
+					abs(dir) != 1 || profile < DYNO || profile > STALL) {
+				fprintf(stderr, "Invalid calibration input %s", line);
+				return 2;
+			}
+			handover_test(j, cal, load, dir, profile, false);
+			continue;
+		}
 		const float normal[] = {.25f, .65f, 1.f}, slow[] = {.25f, .6f}, fast[] = {.35f, .7f};
 		int last = rolling ? SLOW_COUNT + 2 : STALL;
 		for (int profile = 0; profile <= last; profile++) {
@@ -849,8 +880,9 @@ static void observer_entry(int rate) {
 }
 
 int main(int argc, char **argv) {
-	if (argc == 2 && (!strcmp(argv[1], "handover") || !strcmp(argv[1], "pickup"))) {
-		return handovers(!strcmp(argv[1], "pickup"));
+	if (argc == 2 && (!strcmp(argv[1], "handover") || !strcmp(argv[1], "pickup") ||
+			!strcmp(argv[1], "commissioned"))) {
+		return handovers(!strcmp(argv[1], "pickup"), !strcmp(argv[1], "commissioned"));
 	}
 	if (argc == 2 && !strcmp(argv[1], "loaded")) {
 		read_calibration();
