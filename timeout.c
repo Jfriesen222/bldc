@@ -235,11 +235,12 @@ static THD_FUNCTION(timeout_thread, arg) {
 
 		if (kill_sw_ext_set) {
 			kill_sw = true;
+			mc_interface_stop_detection(0);
 		}
 
 		if (kill_sw || (timeout_msec != 0 && chVTTimeElapsedSinceX(last_update_time) > MS2ST(timeout_msec))) {
 			if (!has_timeout && !kill_sw_active) {
-				mc_interface_release_motor_override();
+				mc_interface_release_motor_override_both();
 			}
 			mc_interface_unlock();
 			mc_interface_select_motor_thread(1);

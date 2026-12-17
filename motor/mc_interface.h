@@ -114,6 +114,7 @@ void mc_interface_override_temp_motor(float temp);
 
 void mc_interface_ignore_input_both(int time_ms);
 void mc_interface_release_motor_override_both(void);
+void mc_interface_stop_detection(int time_ms);
 void mc_interface_estop(int time_ms);
 bool mc_interface_wait_for_motor_release_both(float timeout);
 

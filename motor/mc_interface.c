@@ -1823,17 +1823,23 @@ void mc_interface_release_motor_override_both(void) {
 }
 
 /**
- * Emergency stop. Release both motors, ignore motor control commands for this
- * amount of time and end all running detections.
+ * End running detections and refuse new ones for at least this amount of time.
  */
-void mc_interface_estop(int time_ms) {
+void mc_interface_stop_detection(int time_ms) {
 	// Detection can run for more than one second between its checks, so hold short
 	// stops long enough to not be missed.
 	int hold_ms = time_ms > 3000 ? time_ms : 3000;
 	if (m_estop_ms < hold_ms) {
 		m_estop_ms = hold_ms;
 	}
+}
 
+/**
+ * Emergency stop. Release both motors, ignore motor control commands for this
+ * amount of time and end all running detections.
+ */
+void mc_interface_estop(int time_ms) {
+	mc_interface_stop_detection(time_ms);
 	mc_interface_ignore_input_both(time_ms);
 	mc_interface_release_motor_override_both();
 }
