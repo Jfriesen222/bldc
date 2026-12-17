@@ -1934,6 +1934,12 @@ int mcpwm_foc_encoder_detect(float current, bool print, float *offset, float *ra
 	*inverted = diff < 0.0;
 	*ratio = roundf(((2.0 / 3.0) * 180.0) / fabsf(diff));
 
+	// The encoder did not turn, so the loops below would never end
+	if (!(*ratio < 1000.0)) {
+		fault = FAULT_CODE_ENCODER_FAULT;
+		goto exit_encoder_detect;
+	}
+
 	motor->m_conf->foc_encoder_inverted = *inverted;
 	motor->m_conf->foc_encoder_ratio = *ratio;
 
