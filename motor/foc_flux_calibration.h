@@ -13,6 +13,7 @@ typedef struct {
 	float initial, prev, flux, sum[2], time[2], secant[2];
 	float closure, duration, motion;
 	int stage, tick, ms, hold, ramp, sign, turn, edge;
+	bool extended;
 } foc_flux_test_t;
 
 typedef enum {

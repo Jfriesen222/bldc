@@ -572,12 +572,24 @@ static void flux_test(int rate, int level) {
 		plant.driven = false;
 		plant.friction = .00015;
 		initialize(&plant, .62, 0.);
+	} else if (level == 5) {
+		// A 460 V, 60 Hz machine on a low supply. At the voltage limit its
+		// q flux takes more than 84 samples to reach the upper crossing.
+		job_t j = {.method = "new", .env = "adc10", .profile = "hold", .motor = "baldor",
+				.freq = rate, .volts = 1., .gain = .3, .seed = 68};
+		setup_t s;
+		prepare(&j, &plant, &s);
+		plant.inv.bus *= .9;
+		plant.inv.dead = HW_DEAD_TIME_NSEC * 1e-9;
+		plant.driven = false;
+		plant.friction = .00015;
+		initialize(&plant, .62, 0.);
 	}
-	float limit = level == 3 ? 76.f : m->rated;
+	float limit = level == 3 ? 76.f : level == 5 ? 16.5f : m->rated;
 	setup_board((setup_t){.algo = RESEARCH, .r = m->r, .ld = m->ld, .lq = m->lq, .pm = m->pm,
 			.max_current = limit, .bus = plant.inv.bus, .f_zv = rate, .bandwidth = 1000});
-	if (level == 4) {
-		board->conf.l_max_vin = 450.f;
+	if (level >= 4) {
+		board->conf.l_max_vin = 1.15f * plant.inv.bus;
 	}
 	mc_foc_sensor_mode mode = level == 1 ? FOC_SENSOR_MODE_HALL :
 			(level == 2 ? FOC_SENSOR_MODE_ENCODER : FOC_SENSOR_MODE_SENSORLESS);
@@ -612,6 +624,8 @@ static void flux_test(int rate, int level) {
 		assert(drop > .05f && peak < .9f * current);
 	} else if (level == 3) {
 		assert(drop > .26f && drop < .40f && percent < 95.f);
+	} else if (level == 5) {
+		assert(peak > .70f * current && drop < .10f);
 	}
 	assert(ms - begin < 3600 && !response[8]);
 }
@@ -673,7 +687,7 @@ int main(void) {
 	for (thread = 1; thread <= 2; thread++) {
 		const int rates[] = {23000, 30000};
 		for (int k = 0; k < 2; k++) {
-			for (int level = 0; level <= 4; level++) {
+			for (int level = 0; level <= 5; level++) {
 				flux_test(rates[k], level);
 			}
 			calibrate_plant(rates[k], 3);
@@ -787,7 +801,7 @@ int main(void) {
 			job(LAB_CALIBRATE, ORDER, LAB_TIMING, 1);
 			job(LAB_CALIBRATE, NO_ISR, LAB_TIMEOUT, 0);
 		}
-		for (int k = 0; k <= 4; k++) {
+		for (int k = 0; k <= 5; k++) {
 			flux_test(rate, k);
 		}
 		const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};

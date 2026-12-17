@@ -218,6 +218,10 @@ static __attribute__((noinline)) foc_flux_result swing(foc_flux_test_t *t, float
 				if (t->sign < 0) {
 					float change = .5f * (t->closure - closure);
 					t->motion = change * (.5f * (t->duration + time)) / t->current;
+					// A longer ramp also gives a light rotor time to turn.
+					if (t->extended && fabsf(t->motion) > .01f * t->secant[0]) {
+						return FLUX_INCONCLUSIVE;
+					}
 					// The two torque impulses need not cancel. Restore
 					// the low field for a strongly salient rotor. Otherwise
 					// use zero voltage to avoid exciting a new swing.
@@ -240,10 +244,15 @@ static __attribute__((noinline)) foc_flux_result swing(foc_flux_test_t *t, float
 		t->prev = i;
 	}
 	float lead = salient ? .8f : (small_response(t) ? .65f : .96f);
-	if (!t->turn && (i + max_f(0.f, lead * di) > peak || n >= 84)) {
+	// At the voltage limit a large q flux can take more than 84 samples to
+	// build. Give a ramp that still rises freely up to 8 ms to reach the
+	// upper crossing. Resistance flattens a ramp that cannot get there.
+	bool late = n >= 84 && (t->edge > 1 || n >= 8 * t->ms || di * n < .5f * i);
+	if (!t->turn && (i + max_f(0.f, lead * di) > peak || late)) {
 		t->turn = n;
+		t->extended |= n > 84;
 	}
-	if (n > 192 || (t->turn && i < 0.f) || (t->turn && t->edge < 2 && di < 0.f)) {
+	if (t->turn && (n > 2 * t->turn + 24 || i < 0.f || (t->edge < 2 && di < 0.f))) {
 		return FLUX_INCONCLUSIVE;
 	}
 	// A highly salient rotor can lose most of its differential Lq in
