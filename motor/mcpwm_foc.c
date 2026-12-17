@@ -5257,8 +5257,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 			// torque reversal. Cover the calibrated first harmonic up to
 			// the point where the PI step spans both dead-time drops.
 			if (conf_now->foc_flux_lq && conf_now->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF) {
-				float dead = conf_now->foc_dt_us * (1e-6f * conf_now->foc_f_zv);
-				float loss = (8.f / (3.f * (float)M_PI)) * dead * state_m->v_bus;
+				float loss = foc_deadtime_fundamental(conf_now) * state_m->v_bus;
 				// Taper the correction away below a resolvable q current step.
 				float lsb = fabsf(FAC_CURRENT) * motor->p_lq * motor->p_fs;
 				loss = MIN(loss, 2.f * loss - lsb);

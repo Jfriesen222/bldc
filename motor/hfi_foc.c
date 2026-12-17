@@ -59,7 +59,7 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 	const mc_configuration *c = m->m_conf;
 	h->crossover = clip_f(RPM2RADPS_f(c->foc_sl_erpm_hfi), 30.f, 340.f);
 	h->r_inv_pm = (flux_active(m) ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
-	h->emf_dead_scale = .35e-6f * c->foc_dt_us * c->foc_f_zv;
+	h->emf_dead_scale = foc_deadtime_fundamental(c);
 }
 
 // Compare with the running carrier. The configuration may have been
@@ -620,7 +620,8 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 	float dead = h->emf_dead_scale * st->v_bus;
 	float sign = clamp_abs_f(iq * h->inv_cur4, 1.f);
 	float spd = h->sat.speed;
-	float emf = .5f * (h->vq_last + h->vq) - m->m_conf->foc_motor_r * iq
+	float resistance = m->m_conf->foc_temp_comp ? m->m_res_temp_comp : m->m_conf->foc_motor_r;
+	float emf = .5f * (h->vq_last + h->vq) - resistance * iq
 			- m->p_ld * st->id * spd - h->lq_fs * (iq - h->iq_last) - dead * sign;
 	h->vq_last = h->vq;
 	h->vq = v;

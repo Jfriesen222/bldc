@@ -311,6 +311,14 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *pha
 		float i_alpha, float i_beta, float dt);
 void foc_flux_stop(motor_all_state_t *motor);
 void foc_flux_advance(motor_all_state_t *motor);
+
+// Fundamental of the bridge drop as a fraction of the DC link. The
+// phase-current sign has a 4/pi fundamental, and modulation maps to
+// phase voltage with a factor of 2/3.
+static inline float foc_deadtime_fundamental(const mc_configuration *conf) {
+	float dead = conf->foc_dt_us * (1e-6f * conf->foc_f_zv);
+	return (8.f / (3.f * (float)M_PI)) * dead;
+}
 #endif
 
 // The functions below are inlined as they are small and called from the FOC interrupt
