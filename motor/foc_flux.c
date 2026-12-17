@@ -126,21 +126,75 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float iq = c * i_beta - s * i_alpha;
 
 	// Share one reciprocal between the dead-time soft sign and the
-	// two saturation terms, t = 1/s_sat and t/(1+t) = 1/(1+s_sat).
+	// two saturation terms, 1/s_sat and 1/(bias+s_sat).
 	float dead = conf->foc_dt_us * (1e-6f * conf->foc_f_zv);
 	float vbus_dt = st->v_bus * dt;
 	float d_dead = max_f(1e-12f, vbus_dt * dead);
 	float knee = f->knee;
 	float iq2 = iq * iq;
-	float s_sat = knee > 0.f ? sqrtf(1.f + knee * iq2) : 1.f;
-	float s1 = 1.f + s_sat;
+	float ld = f->ld;
+	float lq0 = f->lq;
+	float leak = f->leak;
+	float k = f->coupling;
+	float cross_lq = f->cross * lq0;
+	float iron0 = lq0 - leak;
+	float path = iron0 - cross_lq * id;
+	// On strongly saturated IPMs bound the shared d-axis saturation
+	// inside the q-axis square root. The second inequality keeps
+	// bias above half of the zero-current iron inductance for all Id.
+	bool curved = leak < .5f * ld && knee * k * iron0 > cross_lq * cross_lq;
+	float bias = 1.f, z = 0.f;
+	float q_load = knee * iq2;
+	if (curved) {
+		float load_d = id * ld * motor->p_flux_linkage_inv;
+		z = .25f * load_d * load_d;
+		bias = path + .5f * (knee * k * id) * id * (1.f + z);
+		q_load *= path * path;
+	}
+	float s_sat = knee > 0.f ? sqrtf(bias * bias + q_load) : 1.f;
+	float s1 = bias + s_sat;
 	float s_s1 = s_sat * s1;
 	float inv_p1 = 1.f / (d_dead * s_s1);
-	float ld = f->ld;
 	float inv = ld * (inv_p1 * s_s1);
 	float inv_ss1 = inv_p1 * d_dead;
 	float t = inv_ss1 * s1;
-	float t_over_1pt = inv_ss1 * s_sat;
+	float inv_sum = inv_ss1 * s_sat;
+
+	// Differentiate one co-energy surface with respect to Id and Iq.
+	// The q iron term is W = path^2 Iq^2 / (s_sat + bias), with
+	// s_sat = sqrt(bias^2 + knee path^2 Iq^2) and bias = path + knee F(Id).
+	// It agrees with the linear expansion at small Id and prevents
+	// negative incremental Lq near the d axis at large current.
+	float ldq, lqq, psi_d, psi_q;
+	if (curved) {
+		// F = K Id^2 (1+z)/2. Its two derivatives are K Id (1+2z)
+		// and K (1+6z). Include both for the full angle derivative.
+		float ratio = bias * t;
+		float proj = path * t;
+		float iron = path * proj;
+		float k1 = k * (1.f + 2.f * z);
+		float mixed = (knee * id * t) * (path * k1 + .5f * cross_lq * id * k * (1.f + z));
+		psi_d = obs->lambda_est + (ld - k1 * (1.f - ratio)) * id -
+				cross_lq * iq2 * proj * (1.f - path * inv_sum);
+		psi_q = (leak + iron) * iq;
+		ldq = -iq * proj * (cross_lq + ratio * mixed);
+		lqq = leak + iron * ratio * ratio;
+		ld += iq2 * t * mixed * mixed - k * (1.f + 6.f * z) * (1.f - ratio);
+	} else {
+		// Linear expansion of the iron term with F = K Id^2 / 2.
+		float iron = path * t;
+		ld -= k * (1.f - t);
+		float t2 = t * t;
+		float cs = (k * id) * (knee * t2 * t);
+		float id_cs = id * cs;
+		float half_id_cs = .5f * id_cs;
+		ldq = -(cross_lq * t + cs) * iq;
+		psi_d = obs->lambda_est + ld * id - cross_lq * (iq2 * inv_sum);
+		psi_q = (leak + iron - half_id_cs) * iq;
+		lqq = (leak + id_cs) + (iron - (id_cs + half_id_cs)) * t2;
+	}
+	f->psi_d = psi_d;
+	f->psi_q = psi_q;
 
 	// Use the applied voltage before filtering. A filtered voltage
 	// introduces a speed-dependent phase error.
@@ -188,27 +242,6 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 		}
 	}
 
-	// Differentiate one co-energy surface with respect to Id and Iq.
-	// W = lambda*Id + Ld*(1-k*(1-t))*Id^2/2 + leak*Iq^2/2
-	//     + ((1-C*Id)*Lq - leak)*Iq^2*t/(1+t).
-	// Share part of the q-axis saturation with the d axis. This also
-	// contributes to q flux and both off-diagonal inductance terms.
-	float lq0 = f->lq;
-	float leak = f->leak;
-	float coupling = f->coupling;
-	float cross_lq = f->cross * lq0;
-	float iron = (lq0 - leak - cross_lq * id) * t;
-	ld -= coupling * (1.f - t);
-	float t2 = t * t;
-	float cs = (coupling * id) * (knee * t2 * t);
-	float id_cs = id * cs;
-	float half_id_cs = .5f * id_cs;
-	float ldq = -(cross_lq * t + cs) * iq;
-	float psi_d = obs->lambda_est + ld * id - cross_lq * (iq2 * t_over_1pt);
-	float psi_q = (leak + iron - half_id_cs) * iq;
-	f->psi_d = psi_d;
-	f->psi_q = psi_q;
-
 	float psi_a = c * psi_d - s * psi_q;
 	float psi_b = s * psi_d + c * psi_q;
 	if (UTILS_UNLIKELY(!f->tracking)) {
@@ -237,7 +270,6 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	// g is the angle derivative at fixed stationary current. Rotate it
 	// once into the stationary frame shared by the two residuals.
 	float gd = -psi_q + ld * iq - ldq * id;
-	float lqq = (leak + id_cs) + (iron - (id_cs + half_id_cs)) * t2;
 	float gq = psi_d + ldq * iq - lqq * id;
 	f->lqq = max_f(leak, lqq);
 	float inv_pm = motor->p_flux_linkage_inv;

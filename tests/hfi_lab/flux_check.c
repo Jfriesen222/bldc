@@ -7,11 +7,23 @@
 
 static mc_configuration conf;
 static motor_all_state_t motor;
+static bool deep_saturation;
 
 static double energy(double a, double b, double angle) {
 	const foc_flux_state_t *f = &motor.m_flux;
 	double d = a * cos(angle) + b * sin(angle);
 	double q = b * cos(angle) - a * sin(angle);
+	if (deep_saturation) {
+		// Reference the energy itself (independent of the ISR's analytic
+		// derivatives and shared reciprocals). Differentiating also checks
+		// cross-saturation when the current lies on either side of Id = 0.
+		double pm = conf.foc_motor_flux_linkage;
+		double path = (1. - f->cross * d) * f->lq - f->leak;
+		double u = .5 * f->ld * d / pm;
+		double bias = path + .5 * f->knee * f->coupling * d * d * (1. + u * u);
+		return pm * d + .5 * (f->ld * d * d + f->leak * q * q) +
+				(hypot(bias, sqrt(f->knee) * path * q) - bias) / f->knee;
+	}
 	double t = 1. / sqrt(1. + f->knee * q * q);
 	return conf.foc_motor_flux_linkage * d +
 			.5 * ((f->ld - f->coupling * (1. - t)) * d * d + f->leak * q * q) +
@@ -53,6 +65,9 @@ static void check(float a, float b) {
 		// much smaller than the ratio of total q flux to q current.
 		double step = .0002 * pm / motor.m_flux.lq;
 		double slope = (flux(a, b + step, 0., 1) - flux(a, b - step, 0., 1)) / (2. * step);
+		if (deep_saturation) {
+			assert(slope > 0.);
+		}
 		assert(fabs(motor.m_flux.lqq - fmax(slope, motor.m_flux.leak)) < .00005 * motor.m_flux.lq);
 		assert(fabs(phase / gain - target) < .00002);
 	}
@@ -145,7 +160,9 @@ int main(void) {
 		{.003f, 10.e-6f, 11.e-6f, 96, .10f},
 		{.012f, 28.e-6f, 39.e-6f, 108, .17f},
 		{.026f, .0001f, .0005f, 158, .10f},
-		{.083f, .004f, .007f, 114, .34f}
+		{.083f, .004f, .007f, 114, .34f},
+		{.075f, 70.e-6f, 258.e-6f, 101, .16f},
+		{.11f, 214.e-6f, 983.e-6f, 95, .244f}
 	};
 	for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
 		const float *c = cases[i];
@@ -158,8 +175,9 @@ int main(void) {
 		conf.foc_sat_comp = c[4];
 		foc_flux_configure(&motor);
 		assert(fabs(motor.m_flux.ld - c[1] * (c[3] && c[3] < 100.f ? c[3] * .01f : 1.f)) < 1.e-6f * c[1]);
+		deep_saturation = i >= 5;
 		float step = .25f * c[0] / motor.m_flux.lq;
-		for (int d = -4; d <= 2; d++) {
+		for (int d = deep_saturation ? -20 : -4; d <= 2; d++) {
 			for (int q = -12; q <= 12; q++) check(d * step, q * step);
 		}
 	}
