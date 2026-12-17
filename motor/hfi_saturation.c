@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#define TRACK_LIMIT .35f
 #define SCAN 32
 
 enum { ADC_ZERO, SAMPLE, VOLTAGE, ADC_SEVEN };
@@ -312,6 +313,7 @@ HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->level.moving = moving;
 	s->level.extra = trim - moving;
 	s->level.noise = s->level.speed = s->level.target = s->level.age = 0.f;
+	s->level.spread = 0.f;
 }
 
 static void configure_carrier(hfi_sat_t *s, const hfi_settings_t *c);
@@ -1094,14 +1096,16 @@ static float motion(hfi_sat_t *s, const hfi_settings_t *c) {
 	bool strong = m_mag > .12f * w->mean || line;
 	hfi_vec_t sum = strong ? m_sum : mul(h1, conj_v(h0));
 	float delta = .5f * argument(sum);
-	if (!strong && fabsf(delta) < .33f) {
+	// With a weak pole the two half-scan estimates can disagree even at
+	// rest. Check the flux change before accepting the apparent speed.
+	if (!strong && fabsf(delta) < .5f) {
 		hfi_vec_t di = sub(s->sample[0].ab, w->original);
 		hfi_vec_t flux = sub(scale(w->linkage, .5f * c->dt), scale(di, .5f * (c->lq + c->ld)));
 		float a = mul(flux, conj_v(h_sum)).y / (c->flux * max_c(length(h_sum), 1e-8f));
 		if (s->cal.invert) {
 			a = -a;
 		}
-		if (fabsf(a) < 1.6f) {
+		if (fabsf(a) < 1.6f && (fabsf(delta) < .33f || fabsf(a) < .024f)) {
 			delta = .25f * a * (1.f + a * a * (1.f / 24.f));
 		}
 	}
@@ -1187,6 +1191,7 @@ HFI_COLD static void start_carrier(hfi_sat_t *s, const hfi_settings_t *c) {
 		start_level(s, c);
 	} else {
 		s->level.trim = 0.f;
+		s->level.spread = 0.f;
 	}
 }
 
@@ -1358,7 +1363,10 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	}
 	float required = line_amp > .04f * w->mean ? 6.f : 8.f;
 	if (contaminated || !resolved || !finite_f(s->snr) || s->confidence < .001f || s->snr < required) {
-		bool retry = !n && s->snr >= 2.5f && s->lag > 1.f && s->sweep.width <= 2 &&
+		// The same line used to align two fits can support a single
+		// repeat at rest after commissioning. Keep both pole checks.
+		bool still = !HFI_PROBING(s) && fabsf(s->sweep.delta) < .01f && line_amp > .025f * w->mean;
+		bool retry = !n && s->snr >= 2.5f && s->lag > 1.f && (s->sweep.width <= 2 || still) &&
 				fabsf(s->sweep.delta) < .2f;
 		bool repeat = retry || (steady && n < (wide ? 1u : 7u));
 		if (repeat && finite_f(s->snr) && (!contaminated || (wide && steady && !HFI_PROBING(s)))) {
@@ -1454,6 +1462,13 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	bool settle = axial || (!HFI_PROBING(s) && (s->cal.mode == HFI_SLOTS || s->cal.mode == HFI_CURVATURE));
 	enter_carrier(s, c, settle ? HFI_SETTLING : HFI_TRACKING);
 	s->carrier.longitudinal = axial;
+	// Compare residual current from the scan with the transverse
+	// response of one running half-pulse at the tracker limit. Keep
+	// a clear restoring slope even with a sixth harmonic of size b.
+	float signal = c->current * s->steer_p * max_f(.075f, s->saliency) * TRACK_LIMIT;
+	if (!HFI_PROBING(s) && s->saliency > 6.f * fabsf(s->cal.b) && var > signal * signal) {
+		s->level.spread = TRACK_LIMIT * TRACK_LIMIT;
+	}
 }
 
 // A pair spans 4n+2 half periods. The two zero half periods exchange the
@@ -1522,7 +1537,7 @@ HFI_ICODE_SINGLE static HFI_NOINLINE void adjust(hfi_sat_t *s, const hfi_setting
 	if (s->burst || s->rest) {
 		e *= .65f;
 	}
-	e = clip_f(e, -.35f, .35f);
+	e = clip_f(e, -TRACK_LIMIT, TRACK_LIMIT);
 	float dt = c->dt * periods;
 	float inv_dt = s->inv_dt * inv_periods;
 	float limit = 1100.f;
@@ -1546,6 +1561,7 @@ HFI_ICODE_SINGLE static HFI_NOINLINE void adjust(hfi_sat_t *s, const hfi_setting
 	l->age = 0.f;
 	float quiet = 1.f - .5f * max_f(0.f, l->trim - .025f * fabsf(l->speed));
 	wn *= quiet;
+	float base_wn = wn;
 	// At constant acceleration the PI tracker trails by roughly a/wn².
 	// A sustained signed error on the plain axis is evidence of lag.
 	// Average the residual to reject pulse jitter. Leave
@@ -1568,8 +1584,23 @@ HFI_ICODE_SINGLE static HFI_NOINLINE void adjust(hfi_sat_t *s, const hfi_setting
 	if (axis_mode(s->cal.mode) && s->cal.a < -.005f && s->saliency < .29f) {
 		wn = min_f(wn, 290.f);
 	}
+	// Frequent clipping reduces the slope of the phase detector. A
+	// random sign must not increase the bandwidth or wind up speed.
+	float speed_gain = wn;
+	if (UTILS_UNLIKELY(l->spread > 0.f)) {
+		l->spread += w * (e * e - l->spread);
+		float r = l->spread * (1.f / (TRACK_LIMIT * TRACK_LIMIT));
+		if (r > .5f) {
+			wn = min_f(wn, base_wn);
+			// Use the midpoint of linear and squared gain
+			// and bleed off speed while the sign is noisy.
+			float k = 1.f - .875f * (2.f * r - 1.f);
+			s->speed -= .5f * wn * dt * (1.f - k) * k * s->speed;
+			speed_gain = k * (.5f + .5f * k) * wn;
+		}
+	}
 	float wn_dt_e = wn * dt * e;
-	s->speed = clip_f(s->speed + wn * wn_dt_e, -HFI_SAT_MAX_SPEED, HFI_SAT_MAX_SPEED);
+	s->speed = clip_f(s->speed + speed_gain * wn_dt_e, -HFI_SAT_MAX_SPEED, HFI_SAT_MAX_SPEED);
 	s->clipped_time = fabsf(s->speed) >= HFI_SAT_MAX_SPEED ? s->clipped_time + dt : 0.f;
 	if (UTILS_UNLIKELY(s->clipped_time > .012f)) {
 		s->status = HFI_OUT_OF_RANGE;
@@ -2519,8 +2550,9 @@ HFI_COLD static void pulse_scan(
 		}
 		if (s->prior.count) {
 			span *= s->prior.boost;
+			float line = !HFI_PROBING(s) && s->sweep.width > 2 ? .025f : .06f;
 			if (s->sweep.width > 1 && s->prior.boost != 1.f &&
-					length(s->prior.second) > .06f * SCAN * s->prior.amplitude) {
+					length(s->prior.second) > line * SCAN * s->prior.amplitude) {
 				// Both peaks must land on V0 with low-side shunts.
 				int max_width = hfi_sat_low_side(c) ? (c->ld < .45f * c->lq ? 4 : 6) : 5;
 				while (s->sweep.width < max_width && s->sweep.width * max_v < span * base) {

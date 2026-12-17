@@ -177,6 +177,7 @@ typedef struct {
 typedef struct {
 	float trim, moving, extra;
 	float noise, speed, target, age;
+	float spread;
 } hfi_level_t;
 
 enum {
