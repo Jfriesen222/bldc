@@ -27,12 +27,18 @@ static int m_isr_motor, selected;
 #define m_init_done true
 static float ADC_curr_norm_value[6], ADC_curr_raw[6];
 static float adc[2][3], phase[2][3], bus;
-#define GET_CURRENT1() adc[0][0]
-#define GET_CURRENT2() adc[0][1]
-#define GET_CURRENT3() adc[0][2]
-#define GET_CURRENT1_M2() adc[1][0]
-#define GET_CURRENT2_M2() adc[1][1]
-#define GET_CURRENT3_M2() adc[1][2]
+static float read_shunt(int bridge, int phase) {
+	float value = adc[bridge][phase];
+	assert(isfinite(value));
+	return value;
+}
+
+#define GET_CURRENT1() read_shunt(0, 0)
+#define GET_CURRENT2() read_shunt(0, 1)
+#define GET_CURRENT3() read_shunt(0, 2)
+#define GET_CURRENT1_M2() read_shunt(1, 0)
+#define GET_CURRENT2_M2() read_shunt(1, 1)
+#define GET_CURRENT3_M2() read_shunt(1, 2)
 #define FAC_CURRENT1 (3.3f / 4095.f / .005f)
 #define FAC_CURRENT2 FAC_CURRENT1
 #define FAC_CURRENT3 FAC_CURRENT1
@@ -99,5 +105,14 @@ static void control_current(motor_all_state_t *, float);
 static void control_loop_off(motor_all_state_t *, float, bool);
 static void stop_pwm_hw(motor_all_state_t *);
 static void update_hfi_samples(foc_hfi_samples, volatile motor_all_state_t *);
+// In the half-rate branch a physical V0 runs the logical V7 step.
+// That step must still receive no shunt data on a low-side board.
+static bool check_seven(hfi_foc_t *h, motor_all_state_t *m, const float *abc, float v, const uint32_t *d) {
+	assert(!abc);
+	return hfi_foc_seven(h, m, abc, v, d);
+}
+
+#define hfi_foc_seven check_seven
 #include "dual.inc"
+#undef hfi_foc_seven
 #include "dual-production.inc"
