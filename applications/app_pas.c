@@ -43,6 +43,7 @@
 
 // Threads
 static THD_FUNCTION(pas_thread, arg);
+// CCM RAM is full on two-motor HFI builds.
 #if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
 __attribute__((section(".ram4")))
 #endif

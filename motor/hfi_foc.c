@@ -4,54 +4,13 @@
 #endif
 #include "hfi_foc.h"
 #include "ema.h"
-
-#ifndef FOC_ICODERAM
-#define FOC_ICODERAM
-#endif
-#define HFI_FOC_ICODE FOC_ICODERAM
-#ifdef HW_HAS_DUAL_MOTORS
-#define HFI_FOC_ICODE_SINGLE
-#else
-#define HFI_FOC_ICODE_SINGLE FOC_ICODERAM
-#endif
-
-#if defined(__GNUC__) && !defined(__clang__)
-#define HFI_FOC_COLD __attribute__((cold, optimize("Os")))
-#else
-#define HFI_FOC_COLD __attribute__((cold))
-#endif
-
-// Allow the tracker to lead the filtered speed on acceleration.
-#define HANDOVER_LIMIT (HFI_SAT_MAX_SPEED - 25.f)
-
-static inline __attribute__((always_inline)) float min_f(float a, float b) {
-	return a < b ? a : b;
-}
-
-static inline __attribute__((always_inline)) float max_f(float a, float b) {
-	return a > b ? a : b;
-}
-
-static inline __attribute__((always_inline)) float clamp_abs_f(float x, float lim) {
-	if (x > lim) {
-		return lim;
-	}
-	if (x < -lim) {
-		return -lim;
-	}
-	return x;
-}
+#include "hfi_math.h"
 
 static inline bool flux_active(const motor_all_state_t *m) {
-#ifdef FOC_FLUX_OBSERVER
 	return m->m_conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX;
-#else
-	(void)m;
-	return false;
-#endif
 }
 
-HFI_FOC_COLD float hfi_foc_current_limit(const volatile mc_configuration *c) {
+HFI_COLD_OS float hfi_foc_current_limit(const volatile mc_configuration *c) {
 	float high = c->l_current_max * c->l_current_max_scale;
 	float low = -c->l_current_min * c->l_current_min_scale;
 	if (!(high > 0.f && low > 0.f && c->l_abs_current_max > 0.f)) {
@@ -60,7 +19,7 @@ HFI_FOC_COLD float hfi_foc_current_limit(const volatile mc_configuration *c) {
 	return min_f(c->l_abs_current_max, min_f(high, low));
 }
 
-HFI_FOC_COLD bool hfi_foc_supported(const volatile mc_configuration *c) {
+HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c) {
 	float ld = c->foc_motor_l - .5f * c->foc_motor_ld_lq_diff;
 	float rate = c->foc_f_zv;
 	float dt = 2.f / rate;
@@ -72,27 +31,27 @@ HFI_FOC_COLD bool hfi_foc_supported(const volatile mc_configuration *c) {
 			c->foc_current_ki > 0.f && c->foc_current_ki * dt * dt < .10f * ld;
 }
 
-HFI_FOC_COLD bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count) {
-	return c->foc_hfi_sat_mode >= 1 && c->foc_hfi_sat_mode <= HFI_AXIS_SIX + 1 &&
+HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count) {
+	return c->foc_hfi_sat_mode >= 1 && c->foc_hfi_sat_mode <= HFI_SAT_PROFILE_MAX &&
 			fabsf(c->foc_hfi_sat_a) < 100.f && fabsf(c->foc_hfi_sat_b) < 100.f &&
 			c->foc_hfi_sat_current >= 32.f * amps_per_count &&
 			c->foc_hfi_sat_current <= hfi_foc_current_limit(c);
 }
 
-HFI_FOC_COLD static void release(hfi_foc_t *h) {
+HFI_COLD_OS static void release(hfi_foc_t *h) {
 	h->injecting = h->observer = h->locked = false;
 	h->coast_time = 0.f;
 	h->lag = (hfi_vec_t){0};
 }
 
-HFI_FOC_COLD void hfi_foc_reset(hfi_foc_t *h) {
+HFI_COLD_OS void hfi_foc_reset(hfi_foc_t *h) {
 	release(h);
 	h->scanned = false;
 }
 
 // Start with a zero-voltage pair on the stationary motor. On a falling
 // speed crossing use the existing observer pole and keep the PI running.
-HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool moving) {
+HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool moving) {
 	const mc_configuration *c = m->m_conf;
 	const motor_state_t *st = &m->m_motor_state;
 	hfi_settings_t *cfg = &h->cfg;
@@ -114,12 +73,12 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 	cfg->run_scale = c->foc_hfi_sat_scale;
 	cfg->run *= cfg->run_scale;
 	cfg->gain = c->foc_hfi_sat_gain;
-	if (c->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 || m->p_svm_top <= 1920 ||
+	if (c->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 || m->p_svm_top <= 2 * HFI_SAT_SETTLE_TICKS ||
 			(!moving && !hfi_sat_valid(cfg, cal)) || !hfi_sat_tuning_valid(cfg->gain, c->foc_hfi_sat_scale)) {
 		return false;
 	}
 	h->inv_top = 1.f / m->p_svm_top;
-	h->ceiling = cfg->low_side ? .96f - 960.f * h->inv_top : .95f;
+	h->ceiling = cfg->low_side ? .96f - HFI_SAT_SETTLE_TICKS * h->inv_top : .95f;
 	h->ceiling_s3 = h->ceiling * (float)SQRT3_BY_2;
 	h->inv_vbus = 1.f / st->v_bus;
 	h->reserve_base = .5f * cfg->run * (2.f * (float)SQRT3_BY_2);
@@ -138,7 +97,6 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 		m->m_pll_phase = m->m_phase_before_speed_est = 0.f;
 		m->m_pll_speed = m->m_speed_est_fast = m->m_speed_est_faster = 0.f;
 	}
-#ifdef FOC_FLUX_OBSERVER
 	h->emf_k = min_f(.38f, 1800.f * hfi_dt);
 	h->emf_k2 = min_f(.48f, 2700.f * hfi_dt);
 	float gain = h->sat.cal.mode == HFI_AXIS_SIX ? 1.30f :
@@ -152,7 +110,6 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 		h->vq_last = h->vq = st->mod_q * (st->v_bus * (2.f / 3.f));
 		h->iq_last = st->iq;
 	}
-#endif
 	h->transfer = false;
 	h->prime = moving ? 0 : (uint8_t)(4 + h->stagger);
 	// A seeded tracker can still be measuring its zero-load reference.
@@ -164,11 +121,10 @@ HFI_FOC_COLD static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtim
 
 // Preserve the pole through the first normal observer update. MxLemming
 // integrates rotor flux, while Ortega and MXV integrate stator flux.
-HFI_FOC_COLD static void handover(motor_all_state_t *m) {
+HFI_COLD_OS static void handover(motor_all_state_t *m) {
 	const mc_configuration *c = m->m_conf;
 	const motor_state_t *st = &m->m_motor_state;
 	observer_state *obs = &m->m_observer_state;
-#ifdef FOC_FLUX_OBSERVER
 	if (c->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
 		// Seed from the tracked pole. foc_flux_update reconstructs both
 		// stator flux components from the incoming current measurement.
@@ -176,7 +132,6 @@ HFI_FOC_COLD static void handover(motor_all_state_t *m) {
 		m->m_flux.tracking = false;
 		return;
 	}
-#endif
 	float l = m->p_lq;
 	if (c->foc_observer_type == FOC_OBSERVER_MXLEMMING ||
 			c->foc_observer_type == FOC_OBSERVER_MXLEMMING_LAMBDA_COMP) {
@@ -191,7 +146,7 @@ HFI_FOC_COLD static void handover(motor_all_state_t *m) {
 
 // Restore rotor flux before the off-state observer starts integrating
 // terminal voltages. Its history can be stale after a long HFI run.
-HFI_FOC_COLD void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m) {
+HFI_COLD_OS void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m) {
 	observer_state *obs = &m->m_observer_state;
 	if (h->injecting && h->locked) {
 		obs->lambda_est = m->m_conf->foc_motor_flux_linkage;
@@ -210,7 +165,7 @@ HFI_FOC_COLD void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m) {
 // With the bridge off the back-EMF vector rotates in the same direction
 // as the rotor. Its cross product with a lagging copy gives the sign
 // even when a long coast has allowed the integrated flux to drift.
-HFI_FOC_COLD void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m) {
+HFI_COLD_OS void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m) {
 	ema_step(&h->lag.x, m->m_motor_state.v_alpha, m->p_alpha_speed_fast);
 	ema_step(&h->lag.y, m->m_motor_state.v_beta, m->p_alpha_speed_fast);
 	if (h->coast_time < HFI_COAST_TIME) {
@@ -226,7 +181,7 @@ static inline bool unscanned_slots(const hfi_foc_t *h, const motor_all_state_t *
 
 // E = omega * j * psi. Seed both the phase and the current integrators
 // at the measured open-circuit voltage before enabling the bridge.
-HFI_FOC_COLD static bool catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
+HFI_COLD_OS static bool catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	motor_state_t *st = &m->m_motor_state;
 	float x = st->v_alpha, y = st->v_beta;
 	float emf = sqrtf(x * x + y * y);
@@ -266,14 +221,14 @@ static inline float drop_speed_cold(const motor_all_state_t *m) {
 	if (flux_active(m)) {
 		drop *= .30f;
 	}
-	return min_f(drop, HANDOVER_LIMIT);
+	return min_f(drop, HFI_FOC_HANDOVER_LIMIT);
 }
 
 // Decide on V7 after writing PWM. Consume the decision at the next V0,
 // where the back-EMF integrator sees the corresponding current sample.
-HFI_FOC_COLD static __attribute__((noinline)) bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
+HFI_COLD_OS static __attribute__((noinline)) bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
 	float speed = fabsf(m->m_speed_est_fast);
-	float drop = min_f(fabsf(m->m_motor_state.iq_target) * h->r_inv_pm, HANDOVER_LIMIT);
+	float drop = min_f(fabsf(m->m_motor_state.iq_target) * h->r_inv_pm, HFI_FOC_HANDOVER_LIMIT);
 	float threshold = max_f(drop, h->crossover);
 	// The first angle correction after a braking handoff also
 	// appears in the differentiated speed. Let it decay for four
@@ -283,7 +238,7 @@ HFI_FOC_COLD static __attribute__((noinline)) bool transfer_ready(const hfi_foc_
 	// During braking a lagging observer can enter HFI just above the
 	// nominal crossover. Keep the hysteresis on the return trip too.
 	if (braking) {
-		threshold = min_f(1.15f * threshold, HANDOVER_LIMIT);
+		threshold = min_f(1.15f * threshold, HFI_FOC_HANDOVER_LIMIT);
 	}
 	// Reject a momentary change of the tracked axis under load.
 	bool assisted = flux_active(m);
@@ -292,22 +247,21 @@ HFI_FOC_COLD static __attribute__((noinline)) bool transfer_ready(const hfi_foc_
 			(!braking || m->m_hfi.observer_zero_time >= 4.f * HFI_SAT_SPEED_TAU);
 	// Limit injection speed and release a saturated
 	// tracker even if the speed estimates no longer agree.
-	return crossed || (!braking && (tracker > HANDOVER_LIMIT || speed > (assisted ? 2.3f : 1.8f) * threshold)) ||
+	return crossed || (!braking && (tracker > HFI_FOC_HANDOVER_LIMIT || speed > (assisted ? 2.3f : 1.8f) * threshold)) ||
 			h->sat.clipped_time >= 1.5f * HFI_SAT_SPEED_TAU;
 }
 
 // V7 is idle in ordinary V0 control. Seed the tracker here so the first
 // injected V0 has the whole PWM deadline available to the current loop.
-HFI_FOC_COLD bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadtime) {
+HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadtime) {
 	float w = m->m_speed_est_fast;
 	float speed = fabsf(w);
-	if (speed >= HANDOVER_LIMIT) {
+	if (speed >= HFI_FOC_HANDOVER_LIMIT) {
 		return true;
 	}
 	float drop = drop_speed_cold(m);
 	bool braking = m->m_motor_state.iq_target * w < 0.f;
 	float limit = max_f(drop, h->crossover);
-#ifdef FOC_FLUX_OBSERVER
 	if (flux_active(m)) {
 		// Estimate the speed change during one filter time constant.
 		// Compare both derivatives of the angle with the flux PLL.
@@ -334,9 +288,7 @@ HFI_FOC_COLD bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float dead
 		m->m_speed_est_fast = clamp_abs_f(m->m_speed_est_fast + 2.f * change, 800.f);
 		m->m_phase_now_observer += HFI_SAT_SPEED_TAU * change;
 		utils_norm_angle_rad_call(&m->m_phase_now_observer);
-	} else
-#endif
-	{
+	} else {
 		limit *= .85f;
 		if (braking) {
 			limit = max_f(limit, .95f * drop);
@@ -353,8 +305,8 @@ HFI_FOC_COLD bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float dead
 	return true;
 }
 
-// Cold startup / handover path split out so hfi_foc_sample stays tiny in .icoderam.
-HFI_FOC_COLD static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, float deadtime) {
+// Startup and handover, kept out of hfi_foc_sample so that it stays small in RAM.
+HFI_COLD_OS static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, float deadtime) {
 	if (!h->injecting) {
 		h->crossover = RPM2RADPS_f(m->m_conf->foc_sl_erpm_hfi);
 		h->crossover = max_f(30.f, min_f(340.f, h->crossover));
@@ -379,7 +331,7 @@ HFI_FOC_COLD static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, f
 
 // Called before the regular observer and Park transform at V0. The raw
 // shunt samples must reach the estimator before any phase reconstruction.
-HFI_FOC_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime) {
+HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime) {
 	if (UTILS_UNLIKELY(h->observer)) {
 		return true;
 	}
@@ -418,7 +370,7 @@ HFI_FOC_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const floa
 
 // Reserve modulation for the carrier before PI anti-windup. The ordinary
 // battery, thermal and current-vector limits are applied after this.
-HFI_FOC_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq) {
+HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq) {
 	const hfi_sat_t *s = &h->sat;
 	if (UTILS_UNLIKELY(!h->locked)) {
 		*iq = 0.f;
@@ -445,8 +397,8 @@ static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
 	dst[2] = duty[2] * inv;
 }
 
-// Shared SVM + settling-window helper avoids duplicating foc_svm in .icoderam.
-HFI_FOC_ICODE static __attribute__((noinline)) bool svm_and_window(
+// One copy of foc_svm and the settling window for both halves of the PWM period.
+HFI_ICODE static __attribute__((noinline)) bool svm_and_window(
 		const hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t mod, uint32_t up_mask, uint32_t duty[3]) {
 	foc_svm(mod.x, mod.y, m, duty, duty + 1, duty + 2);
 	uint32_t top = m->p_svm_top;
@@ -461,7 +413,7 @@ HFI_FOC_ICODE static __attribute__((noinline)) bool svm_and_window(
 
 // Keep the fundamental modulation separate for the flux observer. Only
 // the timer compares carry the high-frequency voltages.
-HFI_FOC_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
+HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
 	hfi_sat_t *s = &h->sat;
 	const motor_state_t *st = &m->m_motor_state;
 	float x = st->mod_alpha_raw, y = st->mod_beta_raw;
@@ -481,23 +433,22 @@ HFI_FOC_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32
 	float norm = 1.5f * h->inv_vbus;
 	hfi_vec_t mod = {x + up.x * norm, y + up.y * norm};
 	h->next = (hfi_vec_t){x + down.x * norm, y + down.y * norm};
-	if (UTILS_UNLIKELY(!svm_and_window(h, m, mod, 0x80000000u, duty))) {
+	if (UTILS_UNLIKELY(!svm_and_window(h, m, mod, HFI_SAT_WINDOW_UP, duty))) {
 		return false;
 	}
 	remember(h, false, duty);
 	return true;
 }
 
-HFI_FOC_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
+HFI_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
 	return svm_and_window(h, m, h->next, 0u, duty);
 }
 
-#ifdef FOC_FLUX_OBSERVER
 // HFI follows the pole well at rest but lags on a fast reversal. Estimate
 // back EMF from the q-axis voltage balance over the preceding PWM period.
 // Only feed the change in filtered speed into the tracker. A steady error
 // in R, Lq or the bridge drop must never integrate into a false angle.
-HFI_FOC_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
+HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 		hfi_foc_t *h, const motor_all_state_t *m) {
 	const motor_state_t *st = &m->m_motor_state;
 	float v = st->mod_q * (st->v_bus * (2.f / 3.f));
@@ -535,21 +486,18 @@ HFI_FOC_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 	h->sat.speed = clamp_abs_f(h->sat.speed + h->emf_gain_k * diff / (1.f + .25f * q),
 			HFI_SAT_MAX_SPEED - 10.f);
 }
-#endif
 
 // Write the second half before reducing the directional scan on V7.
-HFI_FOC_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
+HFI_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]) {
 	if (UTILS_UNLIKELY(h->prime)) {
 		h->prime--;
 	} else {
 		hfi_sat_adc_v7(&h->sat, &h->cfg, abc, h->duty[1], bus);
 	}
 	remember(h, true, duty);
-#ifdef FOC_FLUX_OBSERVER
 	if ((h->locked || h->emf_valid) && flux_active(m)) {
 		accelerate(h, m);
 	}
-#endif
 	if (UTILS_LIKELY(h->locked)) {
 		if (UTILS_UNLIKELY(m->m_hfi.observer_zero_time < 4.f * HFI_SAT_SPEED_TAU)) {
 			m->m_hfi.observer_zero_time += h->cfg.dt;

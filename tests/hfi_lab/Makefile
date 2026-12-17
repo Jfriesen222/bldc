@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := all
 ROOT := ../..
-BUILD ?= $(ROOT)/build/hfi_lab/native$(if $(filter 1,$(COMPACT)),-compact)
+BUILD ?= $(ROOT)/build/hfi_lab/native
 AWK ?= awk
 CPPFLAGS := -I$(BUILD) -I../virtual_motor -I$(ROOT) -I$(ROOT)/motor -I$(ROOT)/util \
 	-DNO_STM32 -DHW_HAS_3_SHUNTS
@@ -8,9 +8,6 @@ ifeq ($(LOW),1)
 CPPFLAGS += -DHFI_LAB_LOW_SIDE
 else
 CPPFLAGS += -DHW_HAS_PHASE_SHUNTS
-endif
-ifeq ($(COMPACT),1)
-CPPFLAGS += -DHFI_SAT_COMPACT -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0)
 endif
 CFLAGS := -std=gnu99 -O3 -Wall -Wextra -Werror -fno-math-errno -ffp-contract=off -MMD -MP
 # The MCU build treats unsuffixed FP constants as floats. Keep the plant
@@ -25,24 +22,19 @@ LDLIBS := -lm
 SOURCES := plant.c delta.c hysteresis.c inverter.c relaxation.c firmware.c coast.c cases.c commission.c detect.c checks.c convergence.c bench.c campaign.c tones.c
 OBJECTS := $(SOURCES:%.c=$(BUILD)/%.o) $(BUILD)/utils_math.o $(BUILD)/hfi_saturation.o $(BUILD)/hfi_calibration.o
 
-.PHONY: all clean low both check compact settings adapter
+.PHONY: all clean low both check settings adapter
 all: $(BUILD)/lab
 both: all low
 low:
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low all
 	tmp=$(BUILD)/lab_low.$$$$; cp $(BUILD)/low/lab $$tmp && mv -f $$tmp $(BUILD)/lab_low
 
-compact:
-	$(MAKE) BUILD=$(BUILD)/compact COMPACT=1 check demo
-
 check: both settings adapter normal geared flux-check
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low adapter
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
-ifneq ($(COMPACT),1)
 	$(MAKE) slot-fit
-endif
 
 # The initial scan falls between two classifiers. An independent winding
 # sweep must confirm the sixth harmonic before any of the eight drives.
@@ -54,13 +46,12 @@ slot-fit: both
 
 settings: | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/stock_conf
-	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_LAB settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/paired_conf
-	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_LAB -DFOC_FLUX_OBSERVER settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/flux_conf
+	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/hfi_conf
 	rm -f $(BUILD)/test.eeprom
 	$(BUILD)/stock_conf $(BUILD)/test.eeprom
-	$(BUILD)/paired_conf $(BUILD)/test.eeprom
+	$(BUILD)/hfi_conf $(BUILD)/test.eeprom
 	$(BUILD)/stock_conf $(BUILD)/test.eeprom
-	$(BUILD)/flux_conf $(BUILD)/test.eeprom
+	$(BUILD)/hfi_conf $(BUILD)/test.eeprom
 	$(BUILD)/stock_conf $(BUILD)/test.eeprom
 
 .PHONY: geared
@@ -260,9 +251,9 @@ clean:
 	rm -f $(BUILD)/low/*.o $(BUILD)/low/*.d $(BUILD)/low/lab $(BUILD)/low/production.inc
 	rm -f $(BUILD)/acfit $(BUILD)/noise $(BUILD)/motionfit
 	rm -f $(BUILD)/skate-field $(BUILD)/delta-field.csv $(BUILD)/delta.in $(BUILD)/delta.out
-	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/paired_conf
+	rm -f $(BUILD)/test.eeprom $(BUILD)/stock_conf $(BUILD)/hfi_conf
 	rm -f $(BUILD)/adapter.inc $(BUILD)/adapter $(BUILD)/normal $(BUILD)/geared
-	rm -f $(addprefix $(BUILD)/,adapter.d normal.d geared.d stock_conf.d paired_conf.d)
+	rm -f $(addprefix $(BUILD)/,adapter.d normal.d geared.d stock_conf.d hfi_conf.d)
 	rm -f $(BUILD)/low/normal $(BUILD)/low/normal.d $(BUILD)/low/adapter $(BUILD)/low/adapter.inc $(BUILD)/low/adapter.d
 	rm -f $(BUILD)/flux-check $(BUILD)/flux-check.d
 	rm -f $(BUILD)/sensorless $(BUILD)/low/sensorless $(BUILD)/sensorless.d $(BUILD)/low/sensorless.d
@@ -287,7 +278,7 @@ demo matrix followup: both
 		out=$(BUILD)/$@-$$exe.csv; \
 		env -i PATH="$$PATH" MOTOR_ERR=0.5 DRAG=0.006 $(BUILD)/$$exe study <$(BUILD)/$@.plan >$$out; \
 		$(AWK) -v count=$(if $(filter demo,$@),48,$(if $(filter matrix,$@),1680,160)) \
-			-v regression=$(if $(filter demo,$@),$(if $(filter 1,$(COMPACT)),2,1),0) -f summary.awk $$out; \
+			-v regression=$(if $(filter demo,$@),1,0) -f summary.awk $$out; \
 	done
 
 .PHONY: field drift fit report

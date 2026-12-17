@@ -65,9 +65,8 @@ for board in duet stormcore_100d_v2 duet_xs100 60_mk3; do
 	measure stock ""
 	printf '#include "hfi_saturation.h"\nhfi_sat_t states[%s];\nhfi_cal_t records[%s];\n' \
 		"$motors" "$motors" >"$dir/state.c"
-	for variant in full compact; do
+	for variant in full; do
 		defs="-DHFI_SAT_LOW_SIDE=$low"
-		if [ "$variant" = compact ]; then defs="$defs -DHFI_SAT_COMPACT"; fi
 		cc="arm-none-eabi-gcc $flags $defs"
 		$cc -I"$src" -Os -c "$dir/state.c" -o "$dir/state.o"
 		$cc -I"$src" -O2 -c "$src/hfi_saturation.c" -o "$dir/run.o"

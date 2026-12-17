@@ -573,12 +573,6 @@ static void check_interface(bool low) {
 	// survive a large decrease on its second or third pulse.
 	for (int mode = 0; mode <= HFI_AXIS_SIX; mode++) {
 		hfi_sat_init(&s, (hfi_cal_t){.mode = mode});
-		if (!HFI_SAT_EXTENDED && (mode == HFI_SLOTS || mode == HFI_CURVATURE || mode == HFI_ROTATING)) {
-			CHECK(!hfi_sat_valid(&cfg, s.cal));
-			hfi_sat_adc(&s, &cfg, false, zero, duty, 48.f);
-			assert_stopped(&s, &cfg, HFI_BAD_CONFIG);
-			continue;
-		}
 		s.status = HFI_TRACKING;
 		s.target = .3f * cfg.current;
 		for (int i = 0; i < 4; i++) {

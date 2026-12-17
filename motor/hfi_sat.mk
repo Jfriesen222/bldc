@@ -14,6 +14,7 @@ CSRC += motor/hfi_calibration.c motor/hfi_lab.c motor/foc_flux_calibration.c
 USE_OPT += -DHFI_LAB
 HFI_MATH_OBJS += hfi_calibration.o hfi_lab.o
 HFI_CALIBRATION_OBJS = foc_flux_calibration.o hfi_calibration.o hfi_lab.o
+# Smaller code for the calibration build, the largest of the HFI builds.
 $(BUILDDIR)/obj/hfi_lab.o: COPT += -fno-inline-small-functions
 $(BUILDDIR)/obj/commands.o: COPT += -fno-reorder-blocks
 else

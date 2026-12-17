@@ -87,7 +87,6 @@ Use a fresh build directory for a changed test plan, probe strength or compiler 
 
 ```sh
 make -C tests/hfi_lab -j3 test
-make -C tests/hfi_lab -j3 compact
 make -C tests/hfi_lab -j3 observer
 make -C tests/hfi_lab -j3 observer-fast
 make -C tests/hfi_lab -j3 observer-stress

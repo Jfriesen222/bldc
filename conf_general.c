@@ -42,8 +42,8 @@
 
 #include <string.h>
 #include <math.h>
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
-#include "hfi_lab_storage.h"
+#ifdef HFI_SAT_FOC
+#include "hfi_storage.h"
 #endif
 
 //#define TEST_BAD_MC_CRC
@@ -469,8 +469,8 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 #ifdef TEST_BAD_MC_CRC
 	conf->crc++;
 #endif
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
-	if (!hfi_lab_unpack(conf, i * 2)) {
+#ifdef HFI_SAT_FOC
+	if (!hfi_storage_unpack(conf, i * 2)) {
 #else
 	if (i != sizeof(mc_configuration) / 2 || conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
 #endif
@@ -507,8 +507,8 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 	uint8_t *conf_addr = (uint8_t*)conf;
 	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
 
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
-	hfi_lab_pack(conf);
+#ifdef HFI_SAT_FOC
+	hfi_storage_pack(conf);
 #else
 	conf->crc = mc_interface_calc_crc(conf, is_motor_2);
 #endif
@@ -527,8 +527,8 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 		}
 	}
 
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
-	hfi_lab_restore(conf);
+#ifdef HFI_SAT_FOC
+	hfi_storage_restore(conf);
 #endif
 	FLASH_Lock();
 	timeout_configure_IWDT();
@@ -1366,7 +1366,9 @@ __attribute__((section(".text2"))) int conf_general_measure_flux_linkage_openloo
  * @return
  * The fault code
  */
-#if !(defined(HW_HAS_DUAL_MOTORS) && (defined(HFI_LAB) || defined(HFI_SAT_FOC)))
+// The .text2 sector has no room for this and the next function on
+// two-motor HFI builds.
+#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
 __attribute__((section(".text2")))
 #endif
 int conf_general_autodetect_apply_sensors_foc(float current,
@@ -1543,7 +1545,7 @@ int conf_general_autodetect_apply_sensors_foc(float current,
 	return fault;
 }
 
-#if !(defined(HW_HAS_DUAL_MOTORS) && (defined(HFI_LAB) || defined(HFI_SAT_FOC)))
+#if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
 __attribute__((section(".text2")))
 #endif
 void conf_general_calc_apply_foc_cc_kp_ki_gain(mc_configuration *mcconf, float tc) {

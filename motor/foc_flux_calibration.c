@@ -6,6 +6,7 @@
 
 enum { ALIGN, LOW_CURRENT, RELEASE, SETTLE, AXES, SWING };
 
+// Out of line: calibration code is built for size.
 static __attribute__((noinline)) float min_f(float a, float b) {
 	return a < b ? a : b;
 }

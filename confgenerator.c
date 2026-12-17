@@ -4,9 +4,11 @@
 #include "buffer.h"
 #include "conf_general.h"
 #include "confgenerator.h"
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+// HFI begin
+#ifdef HFI_SAT_FOC
 #include "motor/hfi_saturation.h"
 #endif
+// HFI end
 
 int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *conf) {
 	int32_t ind = 0;
@@ -218,7 +220,8 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float16(buffer, conf->bms.vmax_limit_start, 1000, &ind);
 	buffer_append_float16(buffer, conf->bms.vmax_limit_end, 1000, &ind);
 	buffer[ind++] = conf->bms.fwd_can_mode;
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+	// HFI begin
+#ifdef HFI_SAT_FOC
 	buffer[ind++] = conf->foc_hfi_sat_mode;
 	buffer[ind++] = conf->foc_hfi_sat_invert;
 	buffer_append_float32_auto(buffer, conf->foc_hfi_sat_a, &ind);
@@ -226,10 +229,9 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer_append_float16(buffer, conf->foc_hfi_sat_current, 10, &ind);
 	buffer_append_float16(buffer, conf->foc_hfi_sat_gain, 1000, &ind);
 	buffer_append_float16(buffer, conf->foc_hfi_sat_scale, 1000, &ind);
-#ifdef FOC_FLUX_OBSERVER
 	buffer[ind++] = conf->foc_flux_lq;
 #endif
-#endif
+	// HFI end
 
 	return ind;
 }
@@ -580,7 +582,8 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->bms.vmax_limit_start = buffer_get_float16(buffer, 1000, &ind);
 	conf->bms.vmax_limit_end = buffer_get_float16(buffer, 1000, &ind);
 	conf->bms.fwd_can_mode = buffer[ind++];
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+	// HFI begin
+#ifdef HFI_SAT_FOC
 	conf->foc_hfi_sat_mode = buffer[ind++];
 	if (buffer[ind] > 1) {
 		return false;
@@ -591,18 +594,18 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->foc_hfi_sat_current = buffer_get_float16(buffer, 10, &ind);
 	conf->foc_hfi_sat_gain = buffer_get_float16(buffer, 1000, &ind);
 	conf->foc_hfi_sat_scale = buffer_get_float16(buffer, 1000, &ind);
-#ifdef FOC_FLUX_OBSERVER
 	conf->foc_flux_lq = buffer[ind++];
 	if (conf->foc_observer_type > FOC_OBSERVER_SATURATED_FLUX || conf->foc_sat_comp_mode > SAT_COMP_LAMBDA_AND_FACTOR ||
-			conf->foc_flux_lq < 35) {
+			conf->foc_flux_lq < HFI_FLUX_LQ_MIN) {
 		return false;
 	}
-#endif
 	if (ind != HFI_MCCONF_LEN || conf->foc_sensor_mode > FOC_SENSOR_MODE_HFI_SAT ||
-			conf->foc_hfi_sat_mode > 6 || !hfi_sat_tuning_valid(conf->foc_hfi_sat_gain, conf->foc_hfi_sat_scale)) {
+			conf->foc_hfi_sat_mode > HFI_SAT_PROFILE_MAX ||
+			!hfi_sat_tuning_valid(conf->foc_hfi_sat_gain, conf->foc_hfi_sat_scale)) {
 		return false;
 	}
 #endif
+	// HFI end
 
 	return true;
 }
@@ -949,28 +952,30 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 	conf->bms.vmax_limit_start = MCCONF_BMS_VMAX_LIMIT_START;
 	conf->bms.vmax_limit_end = MCCONF_BMS_VMAX_LIMIT_END;
 	conf->bms.fwd_can_mode = MCCONF_BMS_FWD_CAN_MODE;
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+	// HFI begin
+#ifdef HFI_SAT_FOC
 	confgenerator_set_hfi_defaults(conf);
 #endif
+	// HFI end
 }
 
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+// HFI begin
+#ifdef HFI_SAT_FOC
 void confgenerator_set_hfi_defaults(mc_configuration *conf) {
 	conf->foc_hfi_sat_mode = 0;
 	conf->foc_hfi_sat_invert = false;
 	conf->foc_hfi_sat_a = 0;
 	conf->foc_hfi_sat_b = 0;
 	conf->foc_hfi_sat_current = 0;
-	conf->foc_hfi_sat_gain = .30f;
+	conf->foc_hfi_sat_gain = HFI_SAT_GAIN;
 	conf->foc_hfi_sat_scale = 1.f;
 	conf->hfi_selected = conf->hfi_format = 0;
-#ifdef FOC_FLUX_OBSERVER
-	conf->foc_flux_lq = 111;
+	conf->foc_flux_lq = HFI_FLUX_LQ_DEFAULT;
 	conf->flux_selected = 0;
-#endif
 	conf->hfi_crc = 0;
 }
 #endif
+// HFI end
 
 void confgenerator_set_defaults_appconf(app_configuration *conf) {
 	conf->controller_id = HW_DEFAULT_ID;

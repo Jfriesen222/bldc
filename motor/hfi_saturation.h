@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Experimental HFI. No static state or allocation. All
+// High-frequency injection that tracks the saturation saliency of the rotor.
+// No static state or allocation. All
 // angles are electrical radians, currents are phase peaks, units otherwise SI.
 // Three shunts. Supply V0 and V7 on phase hardware, only V0 on low-side.
 #ifndef HFI_SATURATION_H_
@@ -24,13 +25,12 @@ static inline bool hfi_sat_tuning_valid(float gain, float scale) {
 	return gain >= .15f && gain <= .60f && scale >= .01f && scale <= 1.20f;
 }
 
-// The compact build keeps the two axis responses and relaxation.
-// A motor requiring a different probe must fail commissioning explicitly.
-#ifdef HFI_SAT_COMPACT
-#define HFI_SAT_EXTENDED 0
-#else
-#define HFI_SAT_EXTENDED 1
-#endif
+// Tracking gain of a new profile.
+#define HFI_SAT_GAIN .30f
+
+// Timer counts at 168 MHz that the shunt amplifiers need to settle after
+// a switching edge. Pulses keep this far from both ends of a half period.
+#define HFI_SAT_SETTLE_TICKS 960U
 
 // Electrical rad/s. The acquisition limit comes from the back-EMF
 // sampling interval. A locked tracker can follow faster reversals.
@@ -55,6 +55,9 @@ typedef enum {
 	HFI_ECHO,
 	HFI_AXIS_SIX // Axis tracker with a resolved sixth harmonic only
 } hfi_response_t;
+
+// A stored profile number is the response plus one. Zero is no profile.
+#define HFI_SAT_PROFILE_MAX (HFI_AXIS_SIX + 1)
 
 // Automatic result of the free-shaft test. The two coefficients are specific
 // to the calibration current. Keep that reference with the coefficients.
@@ -297,8 +300,8 @@ void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration);
 // the first V0 sample. Never retain measurements across a configuration.
 void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain);
 
-// Production builds without commissioning (HFI_LAB) never set probing/wind/follow_axis;
-// folding them to false drops dead calibration-only paths from Flash and hot ISR checks.
+// Builds without on-board calibration never set probing, wind or follow_axis.
+// Constant false removes the calibration paths from flash and the interrupt.
 #ifdef HFI_SAT_NO_PROBING
 #define HFI_PROBING(s) (false)
 #define HFI_WIND(s) (false)
@@ -323,7 +326,7 @@ static inline bool hfi_sat_near_sample(const hfi_sat_t *s) {
 static inline uint32_t hfi_sat_margin(const hfi_sat_t *s, const hfi_settings_t *c, uint32_t top) {
 	if (hfi_sat_low_side(c) || (s->status != HFI_ACQUIRING && !HFI_PROBING(s) &&
 			(s->cal.mode == HFI_CURVATURE || s->cal.mode == HFI_ECHO))) {
-		return 960;
+		return HFI_SAT_SETTLE_TICKS;
 	}
 	return hfi_sat_near_sample(s) ? top / 32 : 0;
 }
@@ -351,6 +354,9 @@ static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t 
 }
 
 // Move common-mode duty to preserve a measurable all-low interval.
+// hfi_sat_window3 takes the timer top ORed with this flag for an
+// up-counting half period.
+#define HFI_SAT_WINDOW_UP 0x80000000u
 bool hfi_sat_window3(const hfi_sat_t *s, uint32_t duty[3], uint32_t top_up, uint32_t margin);
 bool hfi_sat_window(
 		const hfi_sat_t *s, bool up, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t top, uint32_t margin);

@@ -21,10 +21,9 @@ From the repository root with GNU Make, a GNU99 C compiler, libm, awk and gzip, 
 
 ```sh
 make -C tests/hfi_lab -j3 test
-make -C tests/hfi_lab -j3 compact
 ```
 
-The first target builds phase and three-low-side shunt variants. It checks physics, fault handling, observer handover and configuration persistence, replays MK3 ADC scans and a saved field trajectory, fits the dispersive model, analyzes idle current records and runs a small paired regression. The compact target runs controller checks and the smaller regression, including expected refusal of an unsupported motor. A fresh build takes its stock HFI functions from the local firmware sources using [extract.awk](extract.awk).
+The first target builds phase and three-low-side shunt variants. It checks physics, fault handling, observer handover and configuration persistence, replays MK3 ADC scans and a saved field trajectory, fits the dispersive model, analyzes idle current records and runs a small paired regression. A fresh build takes its stock HFI functions from the local firmware sources using [extract.awk](extract.awk).
 
 | Additional target | Work |
 | --- | --- |

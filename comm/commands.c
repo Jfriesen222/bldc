@@ -60,8 +60,6 @@
 #endif
 #ifdef HFI_SAT_FOC
 #include "hfi_foc.h"
-#endif
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
 _Static_assert(HFI_MCCONF_LEN + 3 <= PACKET_MAX_PL_LEN, "Motor configuration must fit a forwarded packet");
 #endif
 
@@ -557,7 +555,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 	case COMM_SET_MCCONF: {
 #ifndef	HW_MCCONF_READ_ONLY
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+#ifdef HFI_SAT_FOC
 		// A tool without the HFI settings sends the shorter stock layout.
 		if (len != HFI_MCCONF_LEN) {
 			commands_printf("Not written: motor configuration of %u bytes, this firmware needs %d",
@@ -622,7 +620,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			send_buffer[ind++] = packet_id;
 			reply_func(send_buffer, ind);
 		} else {
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+#ifdef HFI_SAT_FOC
 			commands_printf("Warning: Could not set mcconf due to wrong signature or an invalid HFI setting");
 #else
 			commands_printf("Warning: Could not set mcconf due to wrong signature");

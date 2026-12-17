@@ -319,7 +319,7 @@ void foc_flux_advance(motor_all_state_t *motor);
 // Coast and catch must subtract the same amount from the PI preload.
 static inline float foc_bemf(const mc_configuration *conf, float speed) {
 	float emf = speed * conf->foc_motor_flux_linkage;
-#if defined(FOC_FLUX_OBSERVER) && defined(HFI_SAT_FOC)
+#ifdef HFI_SAT_FOC
 	if (conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
 			conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
 		float x = fabsf(speed) * conf->foc_motor_l;
@@ -426,10 +426,11 @@ static inline bool foc_svm_is_zero(float alpha, float beta, const motor_all_stat
 
 // See http://cas.ensmp.fr/~praly/Telechargement/Journaux/2010-IEEE_TPEL-Lee-Hong-Nam-Ortega-Praly-Astolfi.pdf
 //
-// The extended image shares one RAM copy of the legacy observers between
-// running and coasting, while dispatching the saturated flux observer inline
-// to avoid wrapper overhead on the hot path.
+// With the flux observer built in, the other observers are one function,
+// built for size, that the running and the coasting control loop share.
+// The flux observer is selected inline before that call.
 #if defined(FOC_FLUX_OBSERVER) && defined(FOC_ICODERAM)
+// Two-motor HFI builds leave the RAM code section to the HFI interrupt path.
 #if !defined(HW_HAS_DUAL_MOTORS) || !defined(HFI_SAT_FOC)
 FOC_ICODERAM
 #endif

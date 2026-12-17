@@ -12,7 +12,6 @@ NR == 1 {
 	trial = $2 SUBSEP $3 SUBSEP $5 SUBSEP $6
 	if (g == "new") {
 		if (pending) exit 2
-		if (regression == 2 && $7 != ($2 == "roundpm" ? 6 : 0)) exit 1
 		pending = trial
 	} else {
 		if (pending != trial) exit 2
@@ -59,6 +58,5 @@ END {
 	if (pending || !n["new"] || n["new"] != n[stock] || (count && n["new"] != count)) exit 2
 	report("new")
 	report(stock)
-	if (regression == 2 && (refused["new"] != 8 || good["new"] != n["new"] - 8)) exit 1
 	if (regression == 1 && (good["new"] != n["new"] || quantile("new", .9) > 8)) exit 1
 }

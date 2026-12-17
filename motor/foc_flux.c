@@ -2,34 +2,11 @@
 // Flux observer for a salient machine with magnetic saturation.
 #include "foc_math.h"
 #include <math.h>
-
-#if defined(__GNUC__) && !defined(__clang__)
-#define FOC_FLUX_COLD __attribute__((cold, optimize("Os")))
-#else
-#define FOC_FLUX_COLD __attribute__((cold))
-#endif
-
-static inline __attribute__((always_inline)) float min_f(float a, float b) {
-	return a < b ? a : b;
-}
-
-static inline __attribute__((always_inline)) float max_f(float a, float b) {
-	return a > b ? a : b;
-}
-
-static inline __attribute__((always_inline)) float clip_f(float x, float lo, float hi) {
-	if (x < lo) {
-		x = lo;
-	}
-	if (x > hi) {
-		x = hi;
-	}
-	return x;
-}
+#include "hfi_math.h"
 
 // Each coefficient is valid on its own, so the interrupt may see a mix
 // of two models for one sample.
-FOC_FLUX_COLD static void publish(foc_flux_state_t *live, const foc_flux_state_t *model) {
+HFI_COLD_OS static void publish(foc_flux_state_t *live, const foc_flux_state_t *model) {
 	live->ld = model->ld;
 	live->lq = model->lq;
 	live->leak = model->leak;
@@ -39,7 +16,7 @@ FOC_FLUX_COLD static void publish(foc_flux_state_t *live, const foc_flux_state_t
 	live->gain = model->gain;
 }
 
-FOC_FLUX_COLD void foc_flux_configure(motor_all_state_t *motor) {
+HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 	const mc_configuration *c = motor->m_conf;
 	// The interrupt may be running this observer. Build the model aside
 	// and leave the state, so that a write does not disturb a turning motor.
@@ -98,7 +75,7 @@ FOC_FLUX_COLD void foc_flux_configure(motor_all_state_t *motor) {
 	publish(&motor->m_flux, f);
 }
 
-FOC_FLUX_COLD void foc_flux_stop(motor_all_state_t *motor) {
+HFI_COLD_OS void foc_flux_stop(motor_all_state_t *motor) {
 	foc_flux_state_t *f = &motor->m_flux;
 	observer_state *obs = &motor->m_observer_state;
 	// Current disappears on release. Remove its flux before integrating the
@@ -246,7 +223,7 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	}
 
 	// Prepare resistance sensitivity and radial/adaptation denominators
-	// before Batch 2 simultaneous inversion (one VDIV for all four!).
+	// before Batch 2, one division for all four.
 	float za = f->z_alpha + r_dt * i_alpha;
 	float zb = f->z_beta + r_dt * i_beta;
 	float zd = c * za + s * zb;

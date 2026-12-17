@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Opt-in bench drive for a secured, unloaded motor. One USB request owns
+// On-board calibration of a secured, unloaded motor. One USB request owns
 // that motor's ADC interrupts until completion, cancellation or a watchdog
-// trip. There is no interception of normal motor commands outside a bench
-// operation.
+// trip. Normal motor commands are intercepted only while a calibration runs.
 #include "mcpwm_foc.h"
 #include "hal.h"
 #include "hfi_lab.h"
@@ -20,7 +19,7 @@
 // with low-side shunts (DUET XS60).
 #if !defined(HW_HAS_3_SHUNTS) || defined(DISABLE_HW_LIMITS) || defined(HW_HAS_DUAL_PARALLEL) || \
 	defined(HW_HAS_DUAL_MOTORS) == defined(HW_HAS_PHASE_SHUNTS)
-#error "The bench drive needs three shunts and hardware limits, on one phase-shunt or two low-side motors"
+#error "Calibration needs three shunts and hardware limits, on one phase-shunt or two low-side motors"
 #endif
 
 #ifdef HW_HAS_PHASE_SHUNTS
@@ -29,15 +28,12 @@
 #define LAB_LOW_SIDE true
 #endif
 
-// Operations 2 to 4 were bench moves and stay retired on the wire.
+// Operation codes on the wire. Codes 2 to 4 are reserved.
 enum { LAB_STATUS, LAB_CALIBRATE, LAB_STOP = 5, LAB_FLUX };
 enum { LAB_IDLE, LAB_BUSY, LAB_SUCCESS, LAB_FAILED };
 // Codes 0..6 have the same values as hfi_cal_result_t.
 enum { LAB_CONFIG = 7, LAB_NOT_IDLE, LAB_TIMING, LAB_LIMIT, LAB_FAULT, LAB_TIMEOUT };
 
-// Timer counts that both ends of a half period keep clear of switching,
-// for the shunt amplifiers to settle.
-#define LAB_MARGIN 960U
 // The supply may move this far from its value at the start of a test.
 #define LAB_BUS_SAG .89f
 #define LAB_BUS_RISE 1.07f
@@ -93,6 +89,7 @@ motor_all_state_t *volatile hfi_lab_motor;
 #define LAB_DRV_FAULT() IS_DRV_FAULT()
 #endif
 
+// Out of line: calibration code is built for size.
 static __attribute__((noinline)) float min_f(float a, float b) {
 	return a < b ? a : b;
 }
@@ -144,7 +141,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		vals[4] = sqrtf(drive.peak2);
 		vals[5] = drive.snr;
 		vals[6] = drive.saliency;
-		// The last value was the travel of a bench move.
+		// The eighth value is reserved and reported as zero.
 		count = 8;
 	}
 	for (int k = 0; k < count; k++) {
@@ -153,7 +150,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	reply(out, sizeof(out));
 }
 
-// Read requests may proceed during a bench operation. A drive command
+// Read requests may proceed during a calibration. A drive command
 // cancels the test and is consumed here. Always pass on an emergency stop.
 // A forwarded packet passes: it comes back here once unwrapped for the
 // second motor, and any other controller is not part of the test.
@@ -246,8 +243,10 @@ static bool output(bool v7, hfi_vec_t volts, float bus) {
 	compare_t p;
 	foc_svm(norm * volts.x, norm * volts.y, drive.motor, p.v, p.v + 1, p.v + 2);
 	// Unsigned subtraction checks both ends of the sampling window.
-	uint32_t span = drive.top - 2U * LAB_MARGIN;
-	if (p.v[0] - LAB_MARGIN > span || p.v[1] - LAB_MARGIN > span || p.v[2] - LAB_MARGIN > span) {
+	uint32_t span = drive.top - 2U * HFI_SAT_SETTLE_TICKS;
+	if (p.v[0] - HFI_SAT_SETTLE_TICKS > span ||
+			p.v[1] - HFI_SAT_SETTLE_TICKS > span ||
+			p.v[2] - HFI_SAT_SETTLE_TICKS > span) {
 		finish(LAB_LIMIT);
 		return false;
 	}
@@ -590,7 +589,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	d->samples_ms = (uint32_t)(c->foc_f_zv * .001f + .5f);
 	d->top = SYSTEM_CORE_CLOCK / (uint32_t)c->foc_f_zv;
 	d->inv_top = 1.f / d->top;
-	d->span = (1.f - 2.f * LAB_MARGIN * d->inv_top) * ONE_BY_SQRT3;
+	d->span = (1.f - 2.f * HFI_SAT_SETTLE_TICKS * d->inv_top) * ONE_BY_SQRT3;
 	*d->cfg = (hfi_settings_t){.dt = d->motor->p_dt,
 			.ld = d->motor->p_ld, .lq = d->motor->p_lq, .flux = c->foc_motor_flux_linkage,
 			.resistance = c->foc_motor_r, .deadtime = HW_DEAD_TIME_NSEC * 1e-9f, .low_side = LAB_LOW_SIDE};

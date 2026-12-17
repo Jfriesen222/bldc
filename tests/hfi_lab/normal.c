@@ -61,7 +61,6 @@ static void setup(float angle, int rate, int observer) {
 	c->foc_current_ki = 50.f;
 	c->foc_sl_erpm_hfi = 3000;
 	c->foc_observer_type = observer;
-#ifdef FOC_FLUX_OBSERVER
 	if (loaded_gain || getenv("FLUX")) {
 		c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 		c->foc_observer_gain = 1e3f / SQ(c->foc_motor_flux_linkage);
@@ -69,7 +68,6 @@ static void setup(float angle, int rate, int observer) {
 		c->foc_sat_comp = .106f;
 		c->foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
 	}
-#endif
 	c->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
 	foc_precalc_values(&d.motor);
 	d.motor.m_gamma_now = 4.f * MCCONF_FOC_OBSERVER_GAIN * MCCONF_FOC_OBSERVER_GAIN_SLOW;
@@ -123,10 +121,8 @@ static bool tick(bool v7, float target) {
 					&m->m_observer_state, &m->m_phase_now_observer, m);
 			m->m_phase_now_observer += m->m_pll_speed * m->p_dt * (.5f + c->foc_observer_offset);
 			utils_norm_angle_rad(&m->m_phase_now_observer);
-#ifdef FOC_FLUX_OBSERVER
 		} else {
 			m->m_flux.tracking = false;
-#endif
 		}
 		st->phase = m->m_phase_now_observer;
 		utils_fast_sincos_better(st->phase, &st->phase_sin, &st->phase_cos);
@@ -510,10 +506,6 @@ static void reenter(int rate, hfi_response_t mode, int direction) {
 	assert(hfi_foc_sample(&m_sat, &d.motor, NULL, 24.4f, 360e-9f));
 	assert(m_sat.observer && !m_sat.injecting);
 	d.motor.m_speed_est_fast = direction * 200.f;
-	if (!HFI_SAT_EXTENDED && mode != HFI_AXIS && mode != HFI_AXIS_SIX && mode != HFI_ECHO) {
-		assert(!tick(true, direction * 5.f));
-		return;
-	}
 	assert(tick(true, direction * 5.f));
 	assert(tick(false, direction * 5.f));
 	assert(!m_sat.observer && m_sat.injecting);

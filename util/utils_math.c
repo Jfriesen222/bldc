@@ -216,6 +216,8 @@ void utils_fast_sincos(float angle, float *sin, float *cos) {
 	*cos = utils_fast_sin_parabola(angle);
 }
 
+// Out-of-line copies of the inline functions above, for code that runs
+// rarely and is built for size.
 #if defined(__GNUC__) && !defined(__clang__)
 #define UTILS_COLD __attribute__((optimize("Os")))
 #else

@@ -6,13 +6,23 @@
 #include "foc_math.h"
 #include "hfi_saturation.h"
 
+// The HFI current loop and handover use the saturated flux observer.
+#if defined(HFI_SAT_FOC) && !defined(FOC_FLUX_OBSERVER)
+#error "HFI_SAT_FOC requires FOC_FLUX_OBSERVER"
+#endif
+
 // Only an immediate PWM restart can need extra undriven samples.
 #define HFI_COAST_TIME .005f
 
+// Electrical rad/s above which HFI always hands over to the observer.
+// The margin lets the tracker lead the filtered speed on acceleration.
+#define HFI_FOC_HANDOVER_LIMIT (HFI_SAT_MAX_SPEED - 25.f)
+
 #ifdef HW_HAS_DUAL_MOTORS
-// Above 30 kHz f_zv (tim_top < 5500 at 168 MHz), interleave dual-motor HFI
-// halves onto alternating V0 ISRs (2x sub-rate = 10 kHz carrier at 40 kHz)
-// while keeping full-rate 40 kHz flux observer above handover.
+// Above about 30 kHz (timer top below 5500 at 168 MHz) the two motors
+// cannot both run HFI in every interrupt. Each motor then runs the
+// estimator on alternate V0 interrupts, which gives a 10 kHz carrier at
+// 40 kHz. The flux observer above the handover speed keeps the full rate.
 #define HFI_SUBRATE_TOP_LIM 5500u
 static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
 	return m->p_svm_top < HFI_SUBRATE_TOP_LIM;
@@ -31,22 +41,16 @@ typedef struct {
 		hfi_vec_t next; // V7 preload while injecting
 		hfi_vec_t lag;  // Filtered terminal voltages while coasting
 	};
-#ifdef FOC_FLUX_OBSERVER
 	float vq, vq_last, iq_last, emf_speed, emf_lag;
-#endif
 	float coast_time;
 	// At each trigger the observed half is the one written at the
 	// previous trigger of the SAME kind, due to timer preload.
 	float duty[2][3];
 	float inv_top, ceiling, ceiling_s3, crossover;
 	float inv_vbus, reserve_base, r_inv_pm, mod_mag;
-#ifdef FOC_FLUX_OBSERVER
 	float emf_k, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
-#endif
 	bool injecting, observer, locked, scanned, transfer;
-#ifdef FOC_FLUX_OBSERVER
 	bool emf_valid;
-#endif
 	uint8_t prime;
 	uint8_t stagger;
 } hfi_foc_t;

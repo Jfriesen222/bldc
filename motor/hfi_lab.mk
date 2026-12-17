@@ -1,4 +1,4 @@
-# Engineering build of hfi_sat.mk with on-board calibration of the HFI
+# hfi_sat.mk with on-board calibration of the HFI
 # profile and of the flux observer. Calibration drives the bridge itself,
 # so it is enabled only where it has been qualified.
 HFI_LAB_TARGETS = 60_mk3 duet_xs60

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Host test of the bench drive. The timer, bridge, USB and RTOS are
+// Host test of the calibration drive. The timer, bridge, USB and RTOS are
 // stand-ins. The estimator, calibration, PI, modulation and protocol are
 // production C. No ports are opened. With phase shunts it is the MK3:
 // one motor, and three recorded ADC scans that use the original offset
@@ -576,7 +576,7 @@ static void faults(int op) {
 
 #ifdef HW_HAS_DUAL_MOTORS
 int main(void) {
-	// Only the bench drive calls the current loop here.
+	// Only the calibration drive calls the current loop here.
 	(void)control_loop_off;
 	packet_check();
 	setup_6374(30000);
@@ -701,17 +701,15 @@ int main(void) {
 		for (int k = 0; k <= 3; k++) {
 			flux_test(rate, k);
 		}
-		if (HFI_SAT_EXTENDED) {
-			const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};
-			for (unsigned k = 0; k < sizeof(current) / sizeof(current[0]); k++) {
-				select_response(rate, "interior", HFI_AXIS, current[k], current[k] / 31.);
-			}
-			select_response(rate, "salient", HFI_ROTATING, 31.f, 1.);
-			select_response(rate, "roundpm", HFI_CURVATURE, 31.f, 1.);
-			select_response(rate, "lrk", HFI_SLOTS, 14.f, 1.);
-			select_response(rate, "lrk_ac", HFI_ECHO, 14.f, 1.);
-			select_response(rate, "wide", HFI_AXIS_SIX, 31.f, 1.);
+		const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};
+		for (unsigned k = 0; k < sizeof(current) / sizeof(current[0]); k++) {
+			select_response(rate, "interior", HFI_AXIS, current[k], current[k] / 31.);
 		}
+		select_response(rate, "salient", HFI_ROTATING, 31.f, 1.);
+		select_response(rate, "roundpm", HFI_CURVATURE, 31.f, 1.);
+		select_response(rate, "lrk", HFI_SLOTS, 14.f, 1.);
+		select_response(rate, "lrk_ac", HFI_ECHO, 14.f, 1.);
+		select_response(rate, "wide", HFI_AXIS_SIX, 31.f, 1.);
 	}
 	return 0;
 }

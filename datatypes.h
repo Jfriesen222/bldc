@@ -66,7 +66,7 @@ typedef enum {
 	FOC_SENSOR_MODE_HFI_V4,
 	FOC_SENSOR_MODE_HFI_V5,
 	FOC_SENSOR_MODE_ENCODER_AB,
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+#ifdef HFI_SAT_FOC
 	FOC_SENSOR_MODE_HFI_SAT
 #endif
 } mc_foc_sensor_mode;
@@ -604,8 +604,9 @@ typedef struct {
 
 	// Protect from flash corruption.
 	uint16_t crc;
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
-	// Leave the complete 8.00 EEPROM record, including its CRC, in place.
+#ifdef HFI_SAT_FOC
+	// Appended after the complete 8.00 EEPROM record, including its CRC.
+	// See hfi_storage.h.
 	float foc_hfi_sat_a;
 	float foc_hfi_sat_b;
 	float foc_hfi_sat_current;
@@ -615,10 +616,8 @@ typedef struct {
 	bool foc_hfi_sat_invert;
 	uint8_t hfi_selected;
 	uint8_t hfi_format;
-#ifdef FOC_FLUX_OBSERVER
 	uint8_t foc_flux_lq; // Unsaturated Lq as a percentage of detected Lq (35 to 255)
 	uint8_t flux_selected;
-#endif
 	uint16_t hfi_crc;
 #elif defined(FOC_FLUX_OBSERVER)
 	uint8_t foc_flux_lq;

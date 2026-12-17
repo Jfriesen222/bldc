@@ -17,6 +17,7 @@ static float square(float x) {
 	return x * x;
 }
 
+// Out of line: calibration code is built for size.
 static __attribute__((noinline)) float min_f(float a, float b) {
 	return a < b ? a : b;
 }
@@ -469,9 +470,6 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 		if (h.n && h.forward > .012f * h.n && forward > .01f * (i + 1) && forward > .22f * fabsf(cross)) {
 			continue;
 		}
-		if (!HFI_SAT_EXTENDED) {
-			continue;
-		}
 		code = measure_center(d, &a, &b);
 		if (code == HFI_CAL_OK) {
 			a_sum += a;
@@ -518,9 +516,6 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (direct) {
 		result->a = chi;
 		return HFI_CAL_OK;
-	}
-	if (!HFI_SAT_EXTENDED) {
-		return HFI_CAL_UNSUPPORTED;
 	}
 	if (fits < 3) {
 		// A forward line can dominate the individual probes enough to
@@ -717,13 +712,11 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			// A large spatial harmonic can overstate the mean saliency.
 			// Require the measured inductances to confirm it before the tilt fit.
 			code = settle_sign(d, &found, false);
-		} else if (HFI_SAT_EXTENDED) {
+		} else {
 			code = motion_sign(d, &found);
 			if (code == HFI_CAL_OK) {
 				code = measure_tilt(d, &found);
 			}
-		} else {
-			code = HFI_CAL_UNSUPPORTED;
 		}
 	}
 	// A long pulse can mean limited bus voltage. Let the measured

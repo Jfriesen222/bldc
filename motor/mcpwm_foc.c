@@ -78,6 +78,7 @@ FOC_CCMRAM static volatile int m_isr_motor;
 
 // Private functions
 static void control_current(motor_all_state_t *motor, float dt);
+// Two-motor HFI builds leave the RAM code section to the HFI interrupt path.
 #if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
 static __attribute__((noinline)) void hfi_inject(motor_all_state_t *motor, float dt, float voltage_normalize);
 #else
@@ -260,8 +261,8 @@ void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
 	}
 }
 
-// Standstill calibration/lab PI kept separate from control_current so that
-// control_current has a single caller (control_loop) and inlines cleanly.
+// Current PI of the calibration drive. It is kept separate from
+// control_current, so that control_current has one caller and is inlined.
 __attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(motor_all_state_t *motor) {
 	motor_state_t *state_m = &motor->m_motor_state;
 	mc_configuration *conf_now = motor->m_conf;
@@ -780,8 +781,9 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 			"[en]",
 			terminal_plot_hfi);
 
-#if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
-	// Stagger M2 scan start by 1 tick so dual-motor resolve() never collides with pair-32 accumulate().
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+	// Start the second motor's scan one sample later, so that the resolve
+	// step of one motor never meets the accumulate step of the other.
 	m_sat[1].stagger = 1;
 #endif
 	m_init_done = true;
@@ -3166,7 +3168,7 @@ static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
 
 static __attribute__((noinline)) void hfi_sat_subrate_reenter(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_second_motor) {
-	if (UTILS_UNLIKELY(fabsf(m->m_speed_est_fast) < (HFI_SAT_MAX_SPEED - 25.0f))) {
+	if (UTILS_UNLIKELY(fabsf(m->m_speed_est_fast) < HFI_FOC_HANDOVER_LIMIT)) {
 		if (!hfi_foc_reenter(sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
 			mcpwm_foc_stop_pwm(is_second_motor);
 		} else if (sat->injecting) {
@@ -3267,8 +3269,8 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	motor_all_state_t *motor_other = is_second_motor ? (motor_all_state_t*)&m_motor_1 : (motor_all_state_t*)&m_motor_2;
 	m_isr_motor = is_second_motor ? 2 : 1;
 #ifdef HFI_LAB
-	// This is the V7 instant of the other motor. The bench drive writes the
-	// second half of its pulse now. Low-side shunts carry no current here.
+	// This is the V7 instant of the other motor. The calibration drive writes
+	// the second half of its pulse now. Low-side shunts carry no current here.
 	if (UTILS_UNLIKELY(hfi_lab_motor == motor_other)) {
 		hfi_lab_adc(true, NULL);
 	}
@@ -3307,7 +3309,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 	bool skip_interpolation = motor_other->m_cc_was_hfi;
 
-#if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
 	hfi_foc_t *sat_other = M_SAT(motor_other);
 	hfi_subrate_t *sub_other = &m_sat_sub[is_second_motor ? 0 : 1];
 	bool run_other_seven = false;
@@ -3321,8 +3323,8 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	if (sat_other->injecting) {
 		skip_interpolation = true;
 		if (hfi_foc_is_subrate(motor_other)) {
-			// 2x sub-rate interleaved HFI: V7 only latches the 3 precomputed
-			// CCRs (~12 cycles) so both motors never run heavy HFI in one ISR.
+			// At the halved HFI rate V7 only writes the compares that V0
+			// staged, so that one interrupt never runs HFI for both motors.
 			if (sub_other->staged) {
 				sub_other->staged = false;
 				if (is_second_motor) {
@@ -3458,7 +3460,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	m_isr_motor = 1;
 #endif
 
-#if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
 	{
 		hfi_foc_t *sat_now = M_SAT(motor_now);
 		hfi_subrate_t *sub_now = &m_sat_sub[is_second_motor ? 1 : 0];
@@ -3474,7 +3476,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	// The control loop is a function of its own, so that the interrupts that return
 	// above do not have to save and restore the registers that it uses.
 	control_loop(motor_now, is_second_motor, is_v7);
-#if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
 	if (run_other_seven) {
 		hfi_sat_dual_v7_finish(sat_other, motor_other, is_second_motor, current_other_ptr, pwm_other);
 	}
@@ -3569,8 +3571,8 @@ static __attribute__((noinline)) void shunt_pick_high_current(
 }
 #endif
 
-// Cached reciprocal of lo_current_max in regular SRAM (0 B CCMRAM) to avoid a
-// 14-cycle VDIV on every V0 control_loop tick while remaining exact if mutated.
+// Reciprocal of lo_current_max, recomputed when the setting changes. This
+// saves a division in every control loop. It uses no CCM RAM.
 static float m_lo_cur_max_cache[2];
 static float m_lo_cur_max_inv[2];
 
@@ -3691,7 +3693,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		ema_step(&state_now->v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
 		hfi_lab_adc(false, currents);
 		mc_interface_mc_timer_isr(is_second_motor, dt);
-#ifdef HW_HAS_DUAL_MOTORS
+#if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 		m_isr_motor = 0;
 #endif
 		return;
@@ -4288,9 +4290,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	mc_interface_mc_timer_isr(is_second_motor, dt);
 
-#if defined(HFI_SAT_FOC) && defined(HW_HAS_DUAL_MOTORS)
-	// In 2x sub-rate dual-motor mode (> 30 kHz), handle observer->HFI reentry
-	// on this motor's own V0 ISR so peer V7 stays free of heavy work.
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+	// At the halved HFI rate the return from the observer to HFI runs in
+	// this motor's own V0 interrupt, which keeps the other motor's V7 short.
 	if (UTILS_UNLIKELY(running && sat_now->observer && hfi_foc_is_subrate(motor_now))) {
 		hfi_sat_subrate_reenter(sat_now, motor_now, is_second_motor);
 	}
@@ -4307,9 +4309,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 // Private functions
 
-// Keep the interrupt at its normal optimization level. The worker
-// threads can share a smaller build on the extended image.
-#ifdef FOC_FLUX_OBSERVER
+// The functions from here to pid_thread run in threads, not in the
+// interrupt. HFI builds compile them for size to make room for the estimator.
+#ifdef HFI_SAT_FOC
 #pragma GCC push_options
 #pragma GCC optimize ("Os")
 #endif
@@ -4923,7 +4925,7 @@ static THD_FUNCTION(pid_thread, arg) {
 	}
 }
 
-#ifdef FOC_FLUX_OBSERVER
+#ifdef HFI_SAT_FOC
 #pragma GCC pop_options
 #endif
 
@@ -5811,7 +5813,7 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 					utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples));
 			break;
 		case FOC_SENSOR_MODE_SENSORLESS:
-#if defined(HFI_LAB) || defined(HFI_SAT_FOC)
+#ifdef HFI_SAT_FOC
 		case FOC_SENSOR_MODE_HFI_SAT:
 #endif
 			state_now->phase = motor_now->m_phase_now_observer;
