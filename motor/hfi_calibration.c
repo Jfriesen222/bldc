@@ -186,9 +186,10 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 		if (fabsf(drift) > .24f) {
 			return HFI_CAL_MOTION;
 		}
-		// Cogging can pull the rotor the same way after both impulses.
-		// The smaller signed excursion must also clear the noise floor.
-		if (fabsf(swing) > max_f(.048f, fabsf(drift) + .015f)) {
+		// A short kick can spring back past the starting point. Require
+		// five electrical degrees on average before trusting the sign.
+		// Both excursions must also clear the noise floor after drift.
+		if (fabsf(swing) > max_f(.09f, fabsf(drift) + .015f)) {
 			result->invert = swing < 0;
 			return HFI_CAL_OK;
 		}
