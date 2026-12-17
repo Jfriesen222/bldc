@@ -62,7 +62,7 @@ typedef struct {
 	hfi_drive_t command;
 	compare_t applied, preload;
 	hfi_vec_t other;
-	uint32_t ticks, settle, finish, last_cycle;
+	uint32_t ticks, settle, finish, last_cycle, brake_until;
 	uint32_t top, samples_ms;
 	float inv_top, span, bus;
 	float peak2, angle, snr, saliency;
@@ -284,7 +284,9 @@ static void pulse_gain(drive_t *d, motor_state_t *st) {
 	float lq = hfi_sat_pulse_lq(cfg, q, st->iq_target, d->command.mode == HFI_PROBE_FAST);
 	float k = .22f * lq / cfg->dt;
 	float feed = 0.f;
-	if (d->command.mode == HFI_WIND) {
+	if (d->command.mode == HFI_PROBE_FAST) {
+		feed = hfi_cal_probe_feed(cfg, st->v_bus, st->iq_target * k);
+	} else if (d->command.mode == HFI_WIND) {
 		feed = d->est->sat.speed * (cfg->flux + st->id_target * cfg->ld);
 		k *= 1.2f;
 	}
@@ -354,11 +356,26 @@ void hfi_lab_adc(bool v7, const float *sample) {
 		return;
 	}
 	if (!d->ticks) {
-		if (norm2 > 1.f || ticks_left(false) < 1800) {
+		// The largest Clarke vector due to rounding three ADCs is 2/3 count.
+		float idle = 1.f + (2.f / 3.f) * FAC_CURRENT;
+		if (norm2 > idle * idle || ticks_left(false) < 1800) {
 			finish(LAB_NOT_IDLE);
 			return;
 		}
 		mcpwm_foc_hfi_switch(m, true);
+	}
+	// A free, light rotor can coast through the next polarity check.
+	// Hold the all-low zero vector briefly, still checking every V0.
+	// Centered PWM at zero volts leaves dead-time gaps at low current.
+	if (p.mode == HFI_END) {
+		if (d->ticks >= d->brake_until) {
+			finish(HFI_CAL_OK);
+			return;
+		}
+		st->i_abs = sqrtf(norm2);
+		st->duty_now = 0.f;
+		mcpwm_foc_hfi_duty(m, 0, 0, 0);
+		goto check_time;
 	}
 	// V7 must write its pending half before reducing the last scan.
 	compare_t applied = d->applied;
@@ -463,8 +480,7 @@ void hfi_lab_adc(bool v7, const float *sample) {
 		int k = (d->ticks - d->settle + 1) / 2;
 		d->command = d->step(d->fixture, d->pattern, k);
 		if (d->command.mode == HFI_END) {
-			finish(HFI_CAL_OK);
-			return;
+			d->brake_until = d->ticks + 110 * d->samples_ms;
 		}
 	}
 check_time:
@@ -507,7 +523,7 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 		return false;
 	}
 	d->settle = d->command.mode == HFI_PROBE && d->est->sat.status == HFI_ACQUIRING ? 32 : 0;
-	d->finish = (step ? 1430 : 3600) * d->samples_ms;
+	d->finish = (step ? 1550 : 3600) * d->samples_ms;
 	d->error = guard();
 	if (d->error) {
 		return false;
@@ -545,9 +561,17 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	__DMB();
 	// Give the undriven observer time to settle before the next test.
 	if (operation == LAB_CALIBRATE && !d->error) {
-		for (int i = 0; i < 24 && !d->error; i++) {
+		int stable = 0;
+		for (int i = 0; i < 75 && !d->error; i++) {
 			chThdSleepMilliseconds(10);
 			d->error = guard();
+			stable = fabsf(mc_interface_get_rpm()) < 10.f ? stable + 1 : 0;
+			if (i >= 15 && stable >= 3) {
+				break;
+			}
+		}
+		if (!d->error && stable < 3) {
+			d->error = LAB_NOT_IDLE;
 		}
 	}
 	return !d->error;

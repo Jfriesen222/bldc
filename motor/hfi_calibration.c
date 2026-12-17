@@ -164,7 +164,7 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 	// rotate the saliency line past a quadrant and alias the sign.
 	float dwell = .5f * min_f(.020f, 100.f * dt);
 	float level = .15f * d->cfg->current;
-	for (int trial = 0; trial < 4; trial++) {
+	for (int trial = 0; trial < 6; trial++) {
 		float swing = 0, drift = 0;
 		int width = ceil_i(dwell / dt);
 		for (int side = 0; side < 2; side++) {
@@ -193,6 +193,10 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 			return HFI_CAL_OK;
 		}
 		dwell *= trial ? 1.6f : 2.f;
+		// Try longer impulses before raising torque to overcome cogging.
+		if (trial >= 3) {
+			level *= 1.3f;
+		}
 	}
 	return HFI_CAL_MOTION;
 }
@@ -247,7 +251,9 @@ static hfi_cal_result_t measure_tilt(hfi_fixture_t *d, hfi_cal_t *result) {
 		utils_norm_angle_rad_call(&s->angle);
 	}
 	s->cal.mode = HFI_ROTATING;
-	float width = c->lq * c->current / (.48f * d->bus) + 6.f * c->dt;
+	// A 0.42 modulation limit allows about 0.24 bus volts on q.
+	// Include the settling tail when choosing a whole carrier period.
+	float width = c->lq * c->current / (.27f * d->bus) + 6.f * c->dt;
 	int period = 7 * (int)max_f(3.f, (float)ceil_i(width / (7.f * c->dt)));
 	fit_t combined = {0};
 	int terms = 5;
@@ -349,7 +355,7 @@ static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal, bool retry
 }
 
 static hfi_drive_t center_step(hfi_fixture_t *d, void *pattern, int k) {
-	static const float level[] = {0, .49f, -.49f, -.49f, .49f, 0, .31f, -.31f, -.31f, .31f, 0};
+	static const float level[] = {0, .40f, -.40f, -.40f, .40f, 0, .31f, -.31f, -.31f, .31f, 0};
 	hfi_sat_t *s = d->state;
 	hfi_carrier_t *t = &s->carrier;
 	if (k > 7 && t->fresh) {
@@ -493,7 +499,10 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 	// A strong reversed line crosses zero as magnetizing current
 	// increases. Acquire the spatial harmonic above that crossing.
 	bool reversed = forward < -.65f * peak && peak > .012f * PASSES && peak < .05f * PASSES;
-	bool flat = chi < .070f && peak < .008f * PASSES;
+	// With strong odd curvature the pole is observable even when
+	// the second harmonic is almost absent. Weaker poles still need
+	// the independent check over a complete turn.
+	bool flat = chi < .060f && peak < .008f * PASSES;
 	bool direct = peak >= .010f * PASSES && forward > .78f * peak && h.n && h.forward > .006f * h.n &&
 			forward > fabsf(chi) * PASSES * .12f;
 	bool faint = !direct && forward > .62f * peak && peak > .003f * PASSES && peak < .017f * PASSES && chi < .02f;
@@ -591,7 +600,7 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	float u = (i - 3 * n) * c->dt;
 	float scale = smooth((z - .06f) / (.57f * time0)) * smooth(1.f - (u - .06f) / (.57f * time0));
 	float id = w->bias * smooth(z / .04f) * smooth((time0 - u) / .04f);
-	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * .55f * wave(27.f * speed * t).y : 0;
+	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * .51f * wave(27.f * speed * t).y : 0;
 	s->angle = w->angle = w->next;
 	s->speed = speed * scale;
 	w->next += c->dt * speed * scale;

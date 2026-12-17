@@ -63,7 +63,7 @@ static bool estop;
 static double seen_theta;
 static unsigned char response[44];
 enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, UNBALANCED, FAULTED, KILLED, NO_ISR, ORDER,
-	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT, ESTOP, HELD_ESTOP };
+	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT, ESTOP, HELD_ESTOP, BRAKE_STOP, BRAKE_CURRENT };
 static int event;
 
 // No compare value can reach this, so a write to the idle timer shows.
@@ -202,7 +202,12 @@ void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint
 	assert(m == &board->motor);
 	tim_t *t = &timer[unit_of(m)];
 	uint32_t last = t->ARR - 960;
-	assert(a >= 960 && b >= 960 && c >= 960 && a <= last && b <= last && c <= last);
+	if (!a && !b && !c) {
+		assert(operation == LAB_CALIBRATE && drive.command.mode == HFI_END);
+		assert(drive.ticks < drive.brake_until && drive.brake_until < drive.finish);
+	} else {
+		assert(a >= 960 && b >= 960 && c >= 960 && a <= last && b <= last && c <= last);
+	}
 	t->CCR1 = a;
 	t->CCR2 = b;
 	t->CCR3 = c;
@@ -275,8 +280,12 @@ static void chThdSleepMilliseconds(unsigned delay) {
 				supply = row[6] * (3.3f / 4095) * (41200.f / 2200);
 #endif
 			}
-			if (inject) {
-				if (event == CANCEL) {
+			bool braking = drive.command.mode == HFI_END && !v7 && !tim->CCR1 && !tim->CCR2 && !tim->CCR3;
+			if (braking && event == BRAKE_CURRENT) {
+				amps[0] = 40.f;
+			}
+			if (inject || (braking && event == BRAKE_STOP)) {
+				if (event == CANCEL || event == BRAKE_STOP) {
 					const uint8_t stop[] = {'H', 'F', 'I', 1, LAB_STOP};
 					assert(!hfi_lab_request(stop, 5, comm_usb_send_packet, true));
 				}
@@ -632,6 +641,10 @@ static void inject(int op, int test, int result, int expected_starts) {
 // Interrupt faults that need no recorded current. Each but the lost
 // interrupt and heartbeat ends the first start at the 45th interrupt.
 static void faults(int op) {
+	if (op == LAB_CALIBRATE) {
+		inject(op, BRAKE_STOP, HFI_CAL_ABORTED, 1);
+		inject(op, BRAKE_CURRENT, LAB_LIMIT, 1);
+	}
 	inject(op, CANCEL, HFI_CAL_ABORTED, 1);
 	inject(op, ESTOP, LAB_FAULT, 1);
 	inject(op, HELD_ESTOP, HFI_CAL_ABORTED, 0);

@@ -2659,7 +2659,7 @@ HFI_COLD static void pulse_scan(
 	// first. Leave a quiet cycle and discard the pilot before the DFT.
 	if (w->sent == 4 && !s->sweep.stage && !s->sweep.scale) {
 		float peak = sqrtf(w->peak_squared);
-		float target = (hfi_sat_low_side(c) ? .32f : .38f) * c->current;
+		float target = (hfi_sat_low_side(c) ? .32f : HFI_PROBING(s) ? .35f : .38f) * c->current;
 		s->sweep.scale = peak > target ? target / peak : 1.f;
 		// Defer the accumulator zeroing to the idle V7 of this quiet cycle.
 		w->sent = -1;

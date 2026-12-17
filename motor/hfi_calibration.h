@@ -25,8 +25,15 @@ typedef struct {
 
 typedef struct hfi_fixture hfi_fixture_t;
 // At k=0 supply the first command. After each V7 consume the preceding
-// observation and return the next command, or HFI_END to stop the bridge.
+// observation and return the next command, or HFI_END to end the sequence.
 typedef hfi_drive_t (*hfi_step_t)(hfi_fixture_t *drive, void *pattern, int k);
+
+// Compensate blanking during short q-axis pulses. Ramp the correction
+// across zero so it cannot exceed the requested proportional voltage.
+static inline float hfi_cal_probe_feed(const hfi_settings_t *cfg, float bus, float demand) {
+	float limit = .68f * bus * cfg->deadtime / cfg->dt;
+	return demand > limit ? limit : demand < -limit ? -limit : demand;
+}
 
 struct hfi_fixture {
 	hfi_sat_t *state;

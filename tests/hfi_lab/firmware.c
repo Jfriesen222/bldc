@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "controller.h"
+#include "hfi_calibration.h"
 #include "mcconf_default.h"
 
 _Static_assert(sizeof(1.0) == sizeof(float), "Firmware requires single-precision constants");
@@ -302,6 +303,8 @@ pwm_t current_tick(controller_t *d, bool v7, const float abc[3], float bus, floa
 		float gain = d->wind ? d->sat.speed * (c->foc_motor_flux_linkage + d->align_current * m->p_ld) : 0;
 		if (d->wind) {
 			kq *= 1.2f;
+		} else if (!d->align) {
+			gain = hfi_cal_probe_feed(&d->cfg, s->v_bus, kq * iq);
 		}
 		s->vq_int =
 				gain + c->foc_motor_r * iq + (kq - c->foc_current_kp - c->foc_current_ki * m->p_dt) * (iq - q);
