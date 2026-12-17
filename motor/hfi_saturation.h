@@ -171,6 +171,12 @@ typedef struct {
 	float noise, speed, target, age;
 } hfi_level_t;
 
+enum {
+	HFI_PULSE_NORMAL,
+	HFI_PULSE_PAIR,  // Match opposite V0 samples on one axis
+	HFI_PULSE_SPLIT  // Divide each voltage step between two physical halves
+};
+
 typedef struct {
 	hfi_vec_t zero[2], seven[2], positive, negative, base;
 	hfi_vec_t rho, operating, voltage[2], sum, dc;
@@ -205,7 +211,7 @@ typedef struct {
 	bool fresh;
 	bool flip;
 	uint8_t ready; // One-based index of the sample to finish at V7.
-	bool paired; // Opposite V0 excursions on the same axis.
+	uint8_t shape;
 	float phase;
 	uint32_t rand;
 } hfi_carrier_t;

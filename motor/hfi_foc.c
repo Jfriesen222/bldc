@@ -45,6 +45,7 @@ HFI_COLD_OS bool hfi_foc_config_ok(const volatile mc_configuration *c, float amp
 
 HFI_COLD_OS static void release(hfi_foc_t *h) {
 	h->injecting = h->observer = h->locked = false;
+	h->split_pending = false;
 	h->coast_time = 0.f;
 	h->lag = (hfi_vec_t){0};
 }
@@ -147,6 +148,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 		h->iq_last = st->iq;
 	}
 	h->transfer = false;
+	h->split_pending = false;
 	h->prime = moving ? 0 : (uint8_t)(4 + h->stagger);
 	// A seeded tracker can still be measuring its zero-load reference.
 	h->locked = h->sat.status == HFI_TRACKING;
@@ -427,6 +429,15 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float 
 static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
 	float inv = h->inv_top;
 	float *dst = h->duty[v7];
+#ifdef HFI_FOC_SPLIT
+	if (h->split_pending) {
+		// Dead-time correction works on the mean applied voltage.
+		for (int i = 0; i < 3; i++) {
+			dst[i] = (duty[i] + h->follow[i]) * (.5f * inv);
+		}
+		return;
+	}
+#endif
 	dst[0] = duty[0] * inv;
 	dst[1] = duty[1] * inv;
 	dst[2] = duty[2] * inv;
@@ -445,6 +456,41 @@ HFI_ICODE static __attribute__((noinline)) bool svm_and_window(
 	}
 	return true;
 }
+
+#ifdef HFI_FOC_SPLIT
+// At half rate a probe spans four physical halves. Shape the cumulative
+// flux at their ends as [-.45, 1, -.45, 0]. The negative side lobes
+// cancel most low-frequency ripple. If voltage runs out, reduce the side
+// lobes while preserving both the measured peak and zero net volt-seconds.
+static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, bool down, uint32_t duty[3]) {
+	const motor_state_t *st = &m->m_motor_state;
+	const hfi_pulse_t *p = &h->sat.pending;
+	float room = (h->ceiling_s3 - h->mod_mag) * st->v_bus * (2.f / 3.f);
+	float v = down ? -p->volts : p->volts;
+	float inner = clamp_abs_f(2.9f * v, room);
+	float outer = 2.f * v - inner;
+	float first = down ? inner : outer;
+	float second = down ? outer : inner;
+	float norm = 1.5f * h->inv_vbus;
+	float x = p->axis.x * norm, y = p->axis.y * norm;
+	hfi_vec_t a = {st->mod_alpha_raw + x * first, st->mod_beta_raw + y * first};
+	hfi_vec_t b = {st->mod_alpha_raw + x * second, st->mod_beta_raw + y * second};
+	uint32_t next[3];
+	if (!svm_and_window(h, m, a, down ? HFI_SAT_WINDOW_UP : 0, duty) ||
+			!svm_and_window(h, m, b, down ? 0 : HFI_SAT_WINDOW_UP, next)) {
+		return false;
+	}
+	for (int i = 0; i < 3; i++) {
+		h->follow[i] = next[i];
+	}
+	h->split_pending = true;
+	return true;
+}
+
+static inline bool split_active(const hfi_foc_t *h) {
+	return h->locked && h->sat.carrier.shape == HFI_PULSE_SPLIT && h->sat.pending.volts != 0.f;
+}
+#endif
 
 // Keep the fundamental modulation separate for the flux observer. Only
 // the timer compares carry the high-frequency voltages.
@@ -465,6 +511,15 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 			return false;
 		}
 	}
+#ifdef HFI_FOC_SPLIT
+	if (split_active(h)) {
+		if (!split_pulse(h, m, false, duty)) {
+			return false;
+		}
+		remember(h, false, duty);
+		return true;
+	}
+#endif
 	float norm = 1.5f * h->inv_vbus;
 	hfi_vec_t mod = {x + up.x * norm, y + up.y * norm};
 	h->next = (hfi_vec_t){x + down.x * norm, y + down.y * norm};
@@ -476,6 +531,11 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 }
 
 HFI_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
+#ifdef HFI_FOC_SPLIT
+	if (split_active(h)) {
+		return split_pulse(h, m, true, duty);
+	}
+#endif
 	return svm_and_window(h, m, h->next, 0u, duty);
 }
 

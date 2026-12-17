@@ -337,8 +337,13 @@ HFI_COLD static void prepare_window(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->carrier.ax6_win_mult = ax6_win_mult_slow(s, hfi_sat_low_side(c));
 	// Keep the pair rate above 6 kHz. A slower carrier needs the
 	// overlapping differences to preserve the angle loop bandwidth.
-	s->carrier.paired = hfi_sat_low_side(c) && axis_mode(s->cal.mode) && c->dt <= 1.f / 12000.f &&
-			!HFI_PROBING(s) && !HFI_WIND(s);
+	if (hfi_sat_low_side(c) && axis_mode(s->cal.mode) && !HFI_PROBING(s) && !HFI_WIND(s)) {
+		if (c->spare_v7) {
+			s->carrier.shape = HFI_PULSE_SPLIT;
+		} else if (c->dt <= 1.f / 12000.f) {
+			s->carrier.shape = HFI_PULSE_PAIR;
+		}
+	}
 }
 
 HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain) {
@@ -495,10 +500,13 @@ HFI_ICODE HFI_HOT bool hfi_sat_window3(
 		switch (s->cal.mode) {
 		case HFI_AXIS:
 		case HFI_AXIS_SIX:
-			if (low && s->carrier.paired) {
+			if (low && s->carrier.shape != HFI_PULSE_NORMAL) {
 				// Move the edges 72% toward V0 within the available
 				// window, after reserving the shunt settling time.
 				target = (limit * 184u) >> 8;
+				if (target < floor) {
+					target = floor;
+				}
 			} else if (st == HFI_TRACKING && s->cal.mode == HFI_AXIS_SIX) {
 				uint32_t mult = s->carrier.ax6_win_mult;
 				if (UTILS_UNLIKELY(mult == 0u)) {
@@ -727,7 +735,7 @@ static HFI_NOINLINE bool adc_v7_work(hfi_sat_t *s, const hfi_settings_t *c) {
 		return true;
 	}
 	if (UTILS_LIKELY(s->status == HFI_TRACKING && !HFI_PROBING(s) && !HFI_WIND(s))) {
-		bool pair = hfi_sat_low_side(c) && s->carrier.paired && s->pending.volts;
+		bool pair = hfi_sat_low_side(c) && s->carrier.shape == HFI_PULSE_PAIR && s->pending.volts;
 		// Hold the amplitude and bias through both halves of a pair.
 		if (pair && !(s->stage & 1)) {
 			return true;
@@ -1885,7 +1893,7 @@ static HFI_NOINLINE bool reduce_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	int slot = t->ready - 1;
 	hfi_pair_t *p = &t->pairs[slot];
 	float in_volts = t->input.volts;
-	bool paired = hfi_sat_low_side(c) && t->paired;
+	bool paired = hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR;
 	if (p->volts * in_volts < 0.f && (!paired || !(s->stage & 1))) {
 		float sign = in_volts > 0.f ? 1.f : -1.f;
 		hfi_vec_t ax = conj_v(scale(add(t->input.axis, p->axis), .5f));
@@ -2568,7 +2576,9 @@ HFI_COLD static void pulse_axis_idle(hfi_sat_t *s, const hfi_settings_t *c, floa
 	if (s->prev.volts) {
 		float last = s->prev.volts;
 		float residual = (long_pulse(s, c) ? -.85f : .5f) * last;
-		if (hfi_sat_low_side(c) && t->paired) {
+		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
+			residual = 0.f;
+		} else if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR) {
 			residual = ((last > 0.f) == t->flip ? .7f : -.3f) * last;
 		}
 		*up = scale(s->prev.axis, clip(residual, -room, room));
@@ -2588,7 +2598,7 @@ static HFI_NOINLINE void pulse_axis(hfi_sat_t *s, const hfi_settings_t *c, float
 	hfi_pulse_t *p = &s->pending;
 	hfi_carrier_t *t = &s->carrier;
 	int k = s->stage;
-	if (hfi_sat_low_side(c) && t->paired && (k & 1)) {
+	if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR && (k & 1)) {
 		// The second V0 peak cancels the first. Pick the next pair's
 		// sign here, so its first edge can start in the down half.
 		s->stage = (k + 1) & 7;
@@ -2635,7 +2645,7 @@ static HFI_NOINLINE void pulse_axis(hfi_sat_t *s, const hfi_settings_t *c, float
 		}
 	}
 	s->stage = (k + 1) & 7;
-	if (hfi_sat_low_side(c) && t->paired) {
+	if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR) {
 		// Put the axis at the midpoint of the two V0 samples. Between
 		// peaks x and y, aim for -.5*y - .2*x at V7. This shifts ripple
 		// upward without changing the current seen at either sample.
@@ -2656,6 +2666,11 @@ static HFI_NOINLINE void pulse_axis(hfi_sat_t *s, const hfi_settings_t *c, float
 		float a = min_f(HFI_WIND(s) ? v : .85f * v, room * (1.f / 1.85f));
 		p->volts = t->flip ? a : -a;
 		float prev = clip_f(s->prev.volts, -a, a);
+		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
+			*up = scale(p->axis, p->volts);
+			*down = scale(*up, -1.f);
+			return;
+		}
 		*up = sub(scale(p->axis, p->volts), scale(s->prev.axis, .85f * prev));
 		*down = scale(p->axis, -.15f * p->volts);
 	} else {

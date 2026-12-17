@@ -18,6 +18,10 @@
 // The margin lets the tracker lead the filtered speed on acceleration.
 #define HFI_FOC_HANDOVER_LIMIT (HFI_SAT_MAX_SPEED - 25.f)
 
+#if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_PHASE_SHUNTS)
+#define HFI_FOC_SPLIT
+#endif
+
 #ifdef HW_HAS_DUAL_MOTORS
 // Above about 30 kHz (timer top below 5500 at 168 MHz) the two motors
 // cannot both run HFI in every interrupt. Each motor then runs the
@@ -50,6 +54,7 @@ typedef struct {
 	hfi_settings_t cfg;
 	union {
 		hfi_vec_t next; // V7 preload while injecting
+		uint16_t follow[3]; // Second compare of a split pulse
 		hfi_vec_t lag;  // Filtered terminal voltages while coasting
 	};
 	float vq, vq_last, iq_last, emf_speed, emf_lag;
@@ -61,7 +66,7 @@ typedef struct {
 	float inv_vbus, reserve_base, r_inv_pm, mod_mag;
 	float emf_k, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
 	bool injecting, observer, locked, scanned, transfer;
-	bool emf_valid;
+	bool emf_valid, split_pending;
 	uint8_t prime;
 	uint8_t stagger;
 } hfi_foc_t;

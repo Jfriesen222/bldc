@@ -3539,6 +3539,19 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	{
 		hfi_foc_t *sat_now = M_SAT(motor_now);
 		hfi_subrate_t *sub_now = &m_sat_sub[is_second_motor ? 1 : 0];
+#ifdef HFI_FOC_SPLIT
+		// The preceding V7 loaded the first compare. The next extremum
+		// must latch the second before this motor changes its command.
+		if (sat_now->split_pending) {
+			const uint16_t *pwm = sat_now->follow;
+			sat_now->split_pending = false;
+			if (is_second_motor) {
+				TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
+			} else {
+				TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
+			}
+		}
+#endif
 		if (sat_now->injecting && hfi_foc_is_subrate(motor_now) && sub_now->odd) {
 			sub_now->odd = false;
 			sub_now->skipped = true;
@@ -4121,7 +4134,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			} else if (sat_now->locked && hfi_foc_pair_pi(motor_now)) {
 				// A doublet must start on a PI update, including after
 				// a pause. Other waveforms simply alternate updates.
-				sub->odd = !sat_now->sat.carrier.paired || !(sat_now->sat.stage & 1);
+				sub->odd = sat_now->sat.carrier.shape != HFI_PULSE_PAIR || !(sat_now->sat.stage & 1);
 			}
 #endif
 			bool use_observer = !sat_now->injecting && !motor_now->m_phase_override;
