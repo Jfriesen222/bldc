@@ -214,6 +214,7 @@ double stop_advance(const machine_t *m, const state_t *a, state_t *b, double dt)
 bool static_flux(machine_t m, double theta, double iq, vec_t *flux);
 field_t magnetic_field(const machine_t *m, state_t x);
 void initialize(plant_t *p, double theta, double speed);
+void open_circuit_ms(plant_t *p);
 vec_t predict_current(const plant_t *p, vec_t v, double dt);
 void apply_voltage(plant_t *p, vec_t v, double dt);
 void phase_currents(vec_t ab, double abc[3]);

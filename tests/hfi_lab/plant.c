@@ -724,3 +724,31 @@ void apply_voltage(plant_t *p, vec_t v, double dt) {
 		}
 	}
 }
+
+// The bridge is off for hundreds of milliseconds between independent scans.
+// Neglect the short flyback, preserve clutch state, evolve the mechanical
+// load and detent torque, and let the phase currents and ADC input relax.
+void open_circuit_ms(plant_t *p) {
+	const double dt = .001 / 8.;
+	p->time += .001;
+	for (int i = 0; i < 8; i++) {
+		double angle = p->x.theta, w = p->x.speed;
+		gearbox_t gear = p->gear;
+		initialize(p, angle + .5 * w * dt, w);
+		p->gear = gear;
+		state_t q = advance(p, (vec_t){0}, p->x, p->at, dt);
+		q.theta = angle + .5 * (w + q.speed) * dt;
+		if (gear.inertia) gearbox_step(p, &q, dt);
+		p->x.theta = q.theta;
+		p->x.speed = q.speed;
+	}
+	gearbox_t gear = p->gear;
+	initialize(p, p->x.theta, p->x.speed);
+	p->gear = gear;
+	p->sensed = (vec_t){0};
+	for (int i = 0; i < 3; i++) {
+		p->inv.shunt[i] = 0;
+		p->inv.kick[i] = 0;
+		p->inv.conducting[i] = false;
+	}
+}

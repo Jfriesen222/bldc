@@ -242,15 +242,20 @@ observer-grid: grid-layout
 # Phase shunts are the single-motor MK3 with its recorded scans. Low-side
 # shunts are the dual-motor DUET XS60.
 ADAPTER_BOARD := $(if $(filter 1,$(LOW)),-DHFI_SAT_LOW_SIDE=1 -DHW_HAS_DUAL_MOTORS,-DHFI_SAT_LOW_SIDE=0)
-adapter: $(BUILD)/production.inc $(BOARD_PLANT)
-	sed -n '/^static void release_timeout_brake(/,/^}/p; /^void mcpwm_foc_hfi_release_brake(/,/^}/p' \
+adapter: adapter-series
+	$(if $(filter 1,$(LOW)),$(BUILD)/adapter </dev/null,gzip -dc data/mk3_scans.txt.gz | $(BUILD)/adapter)
+
+.PHONY: adapter-series
+adapter-series: $(BUILD)/production.inc $(BOARD_PLANT)
+	sed -n -e 's/^__attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(/static void drive_pi(/' \
+		-e '/^static void release_timeout_brake(/,/^}/p; /^void mcpwm_foc_hfi_release_brake(/,/^}/p' \
+		-e '/^static void drive_pi(/,/^}/p' \
 		$(ROOT)/motor/mcpwm_foc.c >$(BUILD)/adapter.inc
 	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >>$(BUILD)/adapter.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
 		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
 		$(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(ROOT)/util/buffer.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/adapter
-	$(if $(filter 1,$(LOW)),$(BUILD)/adapter </dev/null,gzip -dc data/mk3_scans.txt.gz | $(BUILD)/adapter)
 
 $(BUILD):
 	mkdir -p $@

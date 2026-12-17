@@ -17,7 +17,8 @@
 #ifdef HW_HAS_DUAL_MOTORS
 #define MOTORS 2
 // The XS60 dead time.
-#define HW_DEAD_TIME_NSEC 200
+static float series_dead = 200.f;
+#define HW_DEAD_TIME_NSEC series_dead
 static hfi_foc_t m_sat[2];
 typedef struct {
 	uint16_t pwm[3];
@@ -33,7 +34,8 @@ static motor_all_state_t m_motor_2;
 #define ADC_V_L6_VOLTS ADC_V_L3_VOLTS
 #else
 #define MOTORS 1
-#define HW_DEAD_TIME_NSEC 360
+static float series_dead = 360.f;
+#define HW_DEAD_TIME_NSEC series_dead
 static hfi_foc_t m_sat;
 #endif
 // Only an injecting estimator stops PWM from the current loop. A stopped
@@ -88,7 +90,9 @@ static int event;
 #define GET_CURRENT2() adc[1]
 #define GET_CURRENT3() adc[2]
 // The MK3 shunt step, also that of the XS60.
-#define FAC_CURRENT .0805860758f
+static float series_step = .0805860758f, series_bus;
+static bool series_tone;
+#define FAC_CURRENT series_step
 #define FAC_CURRENT1 FAC_CURRENT
 #define FAC_CURRENT2 FAC_CURRENT
 #define FAC_CURRENT3 FAC_CURRENT
@@ -101,7 +105,7 @@ static inline mc_fault_code mc_interface_get_fault_or_estop(void) {
 #define mc_interface_get_state() board->motor.m_state
 #define mc_interface_get_motor_thread() thread
 #define mc_interface_try_input() motor_locked
-#define mc_interface_get_rpm() (simulated ? RADPS2RPM_f((float)plant.x.speed) : 0.f)
+#define mc_interface_get_rpm() (simulated ? RADPS2RPM_f(board->motor.m_pll_speed) : 0.f)
 #define mc_interface_lock() (motor_locked = true)
 #define mc_interface_unlock() (motor_locked = false)
 #define mc_interface_temp_fet_filtered() 25.f
@@ -128,6 +132,27 @@ static void other_port(unsigned char *data, unsigned len) {
 }
 
 static void chThdSleepMilliseconds(unsigned delay);
+
+// With the bridge off the firmware reads speed from its observer on the
+// phase voltages. A separate generator leaves the current noise unchanged.
+static uint32_t voltage_noise;
+static void undriven_ms(void) {
+	motor_all_state_t *m = &board->motor;
+	const double step = fmax(3.3 * 41200. / 2200., 1.8 * plant.inv.bus) / 4095.;
+	const int n = round(.001 / m->p_dt);
+	const double w = plant.x.speed, emf = plant.m.pm * w;
+	for (int k = 1 - n; k <= 0; k++) {
+		double theta = plant.x.theta + k * w * m->p_dt, v[3];
+		phase_currents((vec_t){-sin(theta) * emf, cos(theta) * emf}, v);
+		double clamp = fmin(0., fmin(v[0], fmin(v[1], v[2])) + .18);
+		for (int i = 0; i < 3; i++) {
+			double offset = .5 - .5 * i + random_signed(&voltage_noise);
+			phase_voltage[i] = step * fmax(0., fmin(4095., round((v[i] - clamp) / step + offset)));
+		}
+		control_loop_off(m, m->p_dt, false);
+		speed_update(m, m->m_motor_state.phase);
+	}
+}
 // The host motor factory and the private driver routine share a name.
 #define prepare prepare_drive
 #define m_motor_1 boards[0].motor
@@ -217,7 +242,7 @@ void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
 	assert(m == &board->motor);
 	assert(fabsf(m->m_motor_state.id_target) <= .40f * drive.cfg->current);
 	assert(fabsf(m->m_motor_state.iq_target) <= (operation == LAB_CALIBRATE ? .68f * drive.cfg->current : 5.f));
-	control_current(m, m->p_dt);
+	drive_pi(m);
 }
 
 // Step the interrupts while the actual blocking driver is asleep.
@@ -227,11 +252,8 @@ static void chThdSleepMilliseconds(unsigned delay) {
 		// Between calibration stages the bridge is off for 240 ms.
 		// Decay shaft speed under friction and relax the windings.
 		if (simulated && operation == LAB_CALIBRATE && !hfi_lab_motor && stops) {
-			double w = plant.x.speed;
-			double drag = plant.friction * w / plant.m.pairs + plant.coulomb * tanh(2 * w / plant.m.pairs);
-			double drop = .001 * drag * plant.m.pairs / plant.m.inertia;
-			w -= copysign(fmin(fabs(w), fabs(drop)), w);
-			initialize(&plant, plant.x.theta + .001 * w, w);
+			open_circuit_ms(&plant);
+			undriven_ms();
 		}
 		ms++;
 		if (event != UNPLUG && ms % 100 == 0) {
@@ -258,6 +280,9 @@ static void chThdSleepMilliseconds(unsigned delay) {
 			}
 			if (simulated) {
 				double sample[3];
+				if (series_tone) {
+					plant.inv.bus = supply = series_bus * supply_ripple(plant.time);
+				}
 				sample_adc(&plant, v7, sample);
 				for (int j = 0; j < 3; j++) {
 					amps[j] = sample[j];
@@ -328,6 +353,7 @@ static void job(int op, int test, int result, int expected_starts) {
 	starts = stops = drv_reads[0] = drv_reads[1] = 0;
 	supply = test == MODEL ? plant.inv.bus : 24.4f;
 	event = test;
+	voltage_noise = 7919;
 	// Without recorded scans, low-side faults are injected on the plant.
 	simulated = test == MODEL || (MOTORS > 1 && test != NO_SIGNAL);
 	memset(response, 0, sizeof(response));
@@ -338,6 +364,9 @@ static void job(int op, int test, int result, int expected_starts) {
 	const motor_all_state_t *m = &board->motor;
 	assert(!motor_locked && !hfi_lab_motor && operation == LAB_STATUS && bridge_idle(m));
 	assert(response[0] == 160 && !memcmp(response + 1, request, sizeof(request)));
+	if (result < 0) {
+		result = response[7];
+	}
 	if (response[7] != result || (expected_starts >= 0 && starts != (unsigned)expected_starts)) {
 		fprintf(stderr, "motor %u op %d test %d result %u expected %d starts %u stops %u\n",
 				thread, op, test, response[7], result, starts, stops);
@@ -675,10 +704,75 @@ static void faults(int op) {
 	inject(op, UNPLUG, LAB_TIMEOUT, op == LAB_FLUX ? 1 : -1);
 }
 
+// The two timer layouts use synthetic front ends with enough headroom
+// for each plant. No MK3 or XS60 voltage or current rating is implied.
+static int controller_series(void) {
+	load_noise();
+	load_map("data/lrk.bin");
+	puts("layout,motor,env,seed,hz,operation,error,mode,invert,a,b,ref,peak_sensed,peak_true,ms,"
+			"engagements,outside,early,theta,speed,limit,ld,lq,state,stage,polarity,adc,dead,"
+			"resistance,r_fit,dead_fit,pulsed,est_pm");
+	for (;;) {
+		job_t j = {.method = "new", .profile = "hold", .volts = 1., .gain = .3, .samples = 16};
+		double a, current, r, dead;
+		int n = scanf("%31s %31s %d %d %lf %lf %lf %lf %lf %lf %lf",
+				j.motor, j.env, &j.seed, &j.board, &a, &j.freq, &current, &r, &dead, &j.ld, &j.lq);
+		if (n == EOF) return 0;
+		if (n != 11 || !isfinite(a) || !valid_rate(j.freq) ||
+				!(current > 0. && r > 0. && dead >= 0. && j.ld > 0. && j.ld <= j.lq && j.lq < 1.)) {
+			return 2;
+		}
+		bool drift = !strcmp(j.motor, "drift");
+		if (drift) strcpy(j.motor, "skate");
+		j.angle = a;
+		setup_t s = {0};
+		plant = (plant_t){0};
+		prepare(&j, &plant, &s);
+		s.r = r;
+		s.max_current = current;
+		s.bus = plant.inv.bus;
+		plant.driven = false;
+		plant.friction = (plant.m.model == LRK || plant.m.model == TEN || plant.m.model == LRK_AC ||
+				plant.m.model == TEN_AC) ? .000012 : rc_motor(plant.m.model) ? 4.7e-6 : .00015;
+		initialize(&plant, j.angle * M_PI / 180., 0.);
+		thread = MOTORS == 2 && j.board % 1000 >= 100 ? 2 : 1;
+		setup_board(s);
+		if (drift) strcpy(j.motor, "drift");
+		seen_theta = 0.;
+		if (dead > 0.) board->conf.foc_dt_us = dead;
+		board->conf.l_min_vin = .5f * s.bus;
+		board->conf.l_max_vin = 1.25f * s.bus;
+		board->conf.l_abs_current_max = 1.5f * s.max_current;
+		series_step = plant.inv.adc_step;
+		// One constant sets the timer and the estimator. DEAD_ERR scales only
+		// the bridge, for the gate delays the firmware does not know.
+		series_dead = s.deadtime * 1e9;
+		plant.inv.dead = s.deadtime * (getenv("DEAD_ERR") ? atof(getenv("DEAD_ERR")) : 1.);
+		series_tone = stress_supply(&j);
+		series_bus = s.bus;
+		unsigned begin = ms;
+		int op = getenv("FLUX") ? LAB_FLUX : LAB_CALIBRATE;
+		job(op, MODEL, -1, -1);
+		int32_t pos = 12;
+		float v[8];
+		for (int i = 0; i < 8; i++) {
+			v[i] = buffer_get_float32_auto(response, &pos);
+		}
+		printf("%s,%s,%s,%d,%.8g,%d,%u,%u,%u,%.8g,%.8g,%.8g,%.8g,%.8g,%u,%u,%d,%d,"
+				"%.8g,%.8g,%.8g,%.8g,%.8g,%d,%d,%.8g,%.8g,%.8g,%.9g,%.9g,%.9g,%.8g,%.9g\n",
+				MOTORS == 1 ? "phase" : "low", j.motor, j.env, j.board, s.f_zv, op, response[7],
+				response[8], response[9], v[0], v[1], v[2], v[4], plant.max_current, ms - begin, starts,
+				plant.outside, plant.inv.early, plant.x.theta, plant.x.speed, s.max_current, j.ld, j.lq,
+				drive.error, drive.command.mode, seen_theta, series_step, series_dead, r, v[5], v[3], v[6], s.pm);
+		fflush(stdout);
+	}
+}
+
 #ifdef HW_HAS_DUAL_MOTORS
 int main(void) {
-	// Only the calibration drive calls the current loop here.
-	(void)control_loop_off;
+	if (getenv("SERIES")) {
+		return controller_series();
+	}
 	packet_check();
 	setup_6374(30000);
 	test_brake();
@@ -714,6 +808,9 @@ int main(void) {
 }
 #else
 int main(void) {
+	if (getenv("SERIES")) {
+		return controller_series();
+	}
 	(void)control_loop_off;
 	packet_check();
 	for (int i = 0; i < 3; i++) {
