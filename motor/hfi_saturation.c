@@ -2069,7 +2069,8 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 		tilt = clip_f(tilt, -limit, limit);
 		hfi_vec_t r1 = small_rot(-tilt);
 		hfi_vec_t err = mul(t->rho, mul(r1, r1));
-		float line = max_f(length(err), .05f);
+		float mag = length(err);
+		float line = max_f(mag, .05f);
 		// A strong negative tilt can carry the incremental line
 		// across quadrature. If the observed line is now more than
 		// 45 degrees from the fit, steer toward negative d current
@@ -2081,6 +2082,30 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 			err.y += w * (y - err.y);
 		}
 		e = .5f * err.y / line;
+
+		// A shallow negative fit can approach an exchange of the
+		// incremental d and q axes. Only use the small-angle model
+		// within the tracker's projected doubled-angle limit.
+		float projected = s->cal.a + s->cal.b * (1.f / 3.f);
+		if (!rising && projected < 0.f && fabsf(t->operating.y * projected) < .5f * TRACK_LIMIT) {
+			if (s->lq_i_over_flux > 2.5f) {
+				// At high q flux the signed slope can reverse. Blend
+				// back to ordinary tracking on a strong line.
+				float rest = s->saliency / (2.f - s->saliency);
+				float floor = max_f(.05f, .25f * rest);
+				if (line < 2.f * floor) {
+					float w = min_f(1.f, 2.f - line / floor);
+					float norm = max_f(line, floor);
+					e += w * (.5f * err.x * err.y / (norm * norm) - e);
+				}
+			} else if (s->saliency <= .55f) {
+				// On a modest line, the PLL floor also attenuates
+				// the fitted tilt. Restore it at half the floor and
+				// taper to zero as the measurement vanishes.
+				float r = min_f(1.f, mag * (1.f / .05f));
+				e -= 4.f * tilt * r * (1.f - r);
+			}
+		}
 	}
 	adjust(s, c, e, 7.f, 1.f / 7.f);
 }
