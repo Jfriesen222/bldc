@@ -519,7 +519,7 @@ HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float ab
 		return sample_cold(h, m, deadtime);
 	}
 	hfi_sat_t *s = &h->sat;
-	if (UTILS_UNLIKELY(!hfi_sat_process_v0(s, &h->cfg, abc, h->duty[0], bus, HFI_V0_READ_AND_FILTER))) {
+	if (UTILS_UNLIKELY(!hfi_sat_v0(s, &h->cfg, abc, h->duty[0], bus))) {
 		return false;
 	}
 	motor_state_t *st = &m->m_motor_state;

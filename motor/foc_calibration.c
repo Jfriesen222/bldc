@@ -430,9 +430,10 @@ void foc_calibration_adc(bool v7, const float *sample) {
 		for (int i = 0; i < 3; i++) {
 			duty[i] = applied.v[i] * d->inv_top;
 		}
-		hfi_sat_adc(s, cfg, v7, sample, duty, bus);
-		if (!v7) {
-			hfi_sat_sample(s, cfg);
+		if (v7) {
+			hfi_sat_v7(s, cfg, sample, duty, bus);
+		} else {
+			hfi_sat_v0(s, cfg, sample, duty, bus);
 		}
 		// An inconclusive scan ends at V7. Let scan() decide on a repeat.
 		if (!hfi_sat_active(s) && !(v7 && s->status == HFI_INCONCLUSIVE)) {

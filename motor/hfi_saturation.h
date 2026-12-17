@@ -236,6 +236,8 @@ typedef struct {
 			float gain2;
 			hfi_vec_t edge, lag0, div[2], mix;
 			float slot_load, slot_drive, slot_factor;
+			float tilt_k, tilt_b, tilt_range;
+			bool rising;
 		};
 		struct {
 			hfi_vec_t direction, echo_v[3], echo_cur[4];
@@ -250,7 +252,7 @@ typedef struct {
 	uint8_t next, stage, missing, burst, rest, steer_ticks;
 	bool v0_only, configured, angle_unit_valid, wide_deadtime;
 	bool hold_pi; // V0 still samples and injects, with the previous PI voltage.
-	bool slot_mode;
+	bool slot_mode, need_bias;
 #ifndef HFI_SAT_NO_PROBING
 	bool probing, wind, follow_axis;
 #endif
@@ -284,6 +286,7 @@ typedef struct {
 	// Diagnostic and calibration outputs.
 	float pole, saliency, cross, saturation, confidence, snr;
 	hfi_vec_t spatial, correction;
+	float clarke_m[4];
 
 	hfi_sample_t sample[2];
 	hfi_vec_t artifact[2], last_delta[2], last_dv;
@@ -446,16 +449,10 @@ bool hfi_sat_window3(const hfi_sat_t *s, uint32_t duty[3], uint32_t top_up, uint
 bool hfi_sat_window(
 		const hfi_sat_t *s, bool up, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t top, uint32_t margin);
 
-// FOC consumes V0 immediately. Calibration can separate the read and filter.
-typedef enum {
-	HFI_V0_READ_AND_FILTER,
-	HFI_V0_READ,
-	HFI_V0_FILTER
-} hfi_v0_action_t;
-
-// Return false on a terminal status, including a fault during this step.
-bool hfi_sat_process_v0(hfi_sat_t *s, const hfi_settings_t *c,
-		const float abc[3], const float duty[3], float bus, hfi_v0_action_t action);
+// Each trigger consumes its sample immediately. On false, discard
+// queued duties and check the latched status before continuing.
+bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c,
+		const float abc[3], const float duty[3], float bus);
 bool hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c,
 		const float abc[3], const float duty[3], float bus);
 
