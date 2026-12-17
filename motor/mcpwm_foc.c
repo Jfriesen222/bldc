@@ -3564,7 +3564,7 @@ static inline __attribute__((always_inline)) void control_legacy_hfi_phase(
 			motor_now);
 }
 
-#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC) && !defined(HW_HAS_PHASE_SHUNTS)
+#if defined(HW_HAS_3_SHUNTS) && defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC) && !defined(HW_HAS_PHASE_SHUNTS)
 static __attribute__((noinline)) void shunt_pick_high_current(
 		float *curr0_p, float *curr1_p, float *curr2_p) {
 	float curr0 = *curr0_p, curr1 = *curr1_p, curr2 = *curr2_p;
