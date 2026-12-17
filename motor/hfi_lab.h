@@ -35,6 +35,7 @@ void hfi_lab_adc(bool v7, const float *sample);
 // Private entry points into mcpwm_foc. The first returns the motor selected
 // for the calling thread, provided that every bridge on the board is idle.
 motor_all_state_t *mcpwm_foc_hfi_idle(void);
+void mcpwm_foc_hfi_release_brake(float current);
 // With two motors, the one that shares the interrupt with m.
 const motor_all_state_t *mcpwm_foc_hfi_peer(const motor_all_state_t *m);
 // A stopped motor does not use its run-time estimator. The calibration

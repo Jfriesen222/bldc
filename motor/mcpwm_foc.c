@@ -195,6 +195,26 @@ static bool hfi_bridge_idle(const volatile motor_all_state_t *m) {
 			!m->m_duty_next_set && !m->m_phase_override && m->m_audio.mode == MC_AUDIO_OFF;
 }
 
+static void release_timeout_brake(volatile motor_all_state_t *m, float current) {
+	// The timeout thread brakes both motors. Leave any other command
+	// alone, including a brake that is still slowing a moving motor.
+	if (m->m_state == MC_STATE_RUNNING && m->m_control_mode == CONTROL_MODE_CURRENT_BRAKE &&
+			fabsf(m->m_iq_set) == fabsf(current) && fabsf(RADPS2RPM_f(m->m_pll_speed)) < 10.f &&
+			!m->m_phase_override && m->m_audio.mode == MC_AUDIO_OFF) {
+		m->m_iq_set = 0.0f;
+		m->m_motor_released = true;
+	}
+}
+
+void mcpwm_foc_hfi_release_brake(float current) {
+	utils_sys_lock_cnt();
+	release_timeout_brake(&m_motor_1, current);
+#ifdef HW_HAS_DUAL_MOTORS
+	release_timeout_brake(&m_motor_2, current);
+#endif
+	utils_sys_unlock_cnt();
+}
+
 motor_all_state_t *mcpwm_foc_hfi_idle(void) {
 	if (!m_init_done || !m_dccal_done || virtual_motor_is_connected() || !hfi_bridge_idle(&m_motor_1)) {
 		return NULL;

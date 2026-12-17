@@ -78,6 +78,7 @@ FOC_CCMRAM static drive_t drive;
 #endif
 static volatile unsigned operation;
 static volatile bool cancelled;
+static bool timeout_brake;
 static volatile systime_t heartbeat;
 motor_all_state_t *volatile hfi_lab_motor;
 
@@ -182,6 +183,7 @@ static void reserve(unsigned op) {
 	cancelled = false;
 	heartbeat = chVTGetSystemTimeX();
 	operation = op;
+	timeout_brake = timeout_has_timeout() && !timeout_kill_sw_active();
 	timeout_reset();
 }
 
@@ -625,6 +627,11 @@ __attribute__((cold)) void hfi_lab_execute(hfi_reply_t reply) {
 	CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
 	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 	uint32_t t = DWT->CYCCNT;
+	// A new heartbeat stops the timeout thread from braking, but the
+	// previous current command stays latched until the motor is released.
+	if (timeout_brake && !cancelled && !timeout_kill_sw_active() && supported(mc_interface_get_configuration())) {
+		mcpwm_foc_hfi_release_brake(timeout_get_brake_current());
+	}
 	chThdSleepMilliseconds(25);
 	unsigned code = DWT->CYCCNT == t ? LAB_TIMING : prepare(&drive);
 	bool locked = !code;

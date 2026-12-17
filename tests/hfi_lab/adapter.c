@@ -102,7 +102,8 @@ static int event;
 #define mc_interface_temp_fet_filtered() 25.f
 #define timeout_kill_sw_active() kill
 #define timeout_has_timeout() timed_out
-#define timeout_reset() ((void)0)
+#define timeout_reset() (timed_out = false)
+#define timeout_get_brake_current() 5.f
 #define utils_read_hall(...) 2
 
 static bool drv_fault(int i) {
@@ -124,7 +125,11 @@ static void other_port(unsigned char *data, unsigned len) {
 static void chThdSleepMilliseconds(unsigned delay);
 // The host motor factory and the private driver routine share a name.
 #define prepare prepare_drive
+#define m_motor_1 boards[0].motor
+#define m_motor_2 boards[1].motor
 #include "adapter.inc"
+#undef m_motor_1
+#undef m_motor_2
 #undef prepare
 
 #ifdef HW_HAS_PHASE_SHUNTS
@@ -471,6 +476,40 @@ static void setup_6374(int rate) {
 	}
 }
 
+static void test_brake(void) {
+	for (int i = 0; i < MOTORS; i++) {
+		motor_all_state_t *m = &boards[i].motor;
+		m->m_state = MC_STATE_RUNNING;
+		m->m_control_mode = CONTROL_MODE_CURRENT_BRAKE;
+		m->m_iq_set = i ? -5.f : 5.f;
+		m->m_pll_speed = -2.f;
+		m->m_motor_released = false;
+	}
+	mcpwm_foc_hfi_release_brake(5.f);
+	for (int i = 0; i < MOTORS; i++) {
+		motor_all_state_t *m = &boards[i].motor;
+		assert(!m->m_motor_released && fabsf(m->m_iq_set) == 5.f);
+		m->m_pll_speed = 0.f;
+	}
+	mcpwm_foc_hfi_release_brake(4.f);
+	for (int i = 0; i < MOTORS; i++) {
+		motor_all_state_t *m = &boards[i].motor;
+		assert(!m->m_motor_released && fabsf(m->m_iq_set) == 5.f);
+		m->m_control_mode = CONTROL_MODE_CURRENT;
+	}
+	mcpwm_foc_hfi_release_brake(5.f);
+	for (int i = 0; i < MOTORS; i++) {
+		motor_all_state_t *m = &boards[i].motor;
+		assert(!m->m_motor_released && fabsf(m->m_iq_set) == 5.f);
+		m->m_control_mode = CONTROL_MODE_CURRENT_BRAKE;
+	}
+	mcpwm_foc_hfi_release_brake(5.f);
+	for (int i = 0; i < MOTORS; i++) {
+		assert(boards[i].motor.m_motor_released && boards[i].motor.m_iq_set == 0.f);
+	}
+	setup_6374(30000);
+}
+
 static void flux_test(int rate, int level) {
 	setup_skate();
 	machine_t *m = &plant.m;
@@ -606,6 +645,7 @@ int main(void) {
 	(void)control_loop_off;
 	packet_check();
 	setup_6374(30000);
+	test_brake();
 	refused();
 	load_map("data/lrk.bin");
 	for (thread = 1; thread <= 2; thread++) {
@@ -664,6 +704,7 @@ int main(void) {
 	job(LAB_CALIBRATE, NO_SIGNAL, HFI_CAL_WEAK, 1);
 	job(LAB_FLUX, CANCEL, HFI_CAL_ABORTED, 1);
 	job(LAB_FLUX, OVERCURRENT, LAB_LIMIT, 1);
+	test_brake();
 	assert(hfi_lab_sum_limit(FAC_CURRENT) == 4.5f);
 	assert(hfi_lab_sum_limit(.25f) == 12.f);
 	job(LAB_FLUX, UNBALANCED, LAB_LIMIT, 1);

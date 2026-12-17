@@ -243,7 +243,9 @@ observer-grid: grid-layout
 # shunts are the dual-motor DUET XS60.
 ADAPTER_BOARD := $(if $(filter 1,$(LOW)),-DHFI_SAT_LOW_SIDE=1 -DHW_HAS_DUAL_MOTORS,-DHFI_SAT_LOW_SIDE=0)
 adapter: $(BUILD)/production.inc $(BOARD_PLANT)
-	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >$(BUILD)/adapter.inc
+	sed -n '/^static void release_timeout_brake(/,/^}/p; /^void mcpwm_foc_hfi_release_brake(/,/^}/p' \
+		$(ROOT)/motor/mcpwm_foc.c >$(BUILD)/adapter.inc
+	sed '/^#include /d' $(ROOT)/motor/hfi_lab.c >>$(BUILD)/adapter.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_LAB -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
 		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
 		$(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
