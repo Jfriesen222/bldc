@@ -3274,7 +3274,7 @@ static __attribute__((noinline)) void hfi_sat_subrate_reenter(
 	}
 }
 
-static __attribute__((noinline)) bool hfi_sat_dual_v7_pwm(
+FOC_ICODERAM static __attribute__((noinline)) bool hfi_sat_dual_v7_pwm(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_other_m1, uint32_t pwm[3]) {
 	const mc_configuration *c = m->m_conf;
 	if (UTILS_UNLIKELY(m->m_state != MC_STATE_RUNNING || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
@@ -3294,7 +3294,7 @@ static __attribute__((noinline)) bool hfi_sat_dual_v7_pwm(
 	return true;
 }
 
-static __attribute__((noinline)) void hfi_sat_dual_v7_finish(
+FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_dual_v7_finish(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_other_m1, const float *current, const uint32_t pwm[3]) {
 	if (UTILS_UNLIKELY(sat->observer)) {
 		const mc_configuration *c = m->m_conf;

@@ -65,6 +65,7 @@ typedef struct {
 	float inv_top, ceiling, ceiling_s3, crossover;
 	float inv_vbus, reserve_base, r_inv_pm, mod_mag;
 	float emf_k, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
+	float lq_fs, emf_last_iq, emf_inv_den;
 	bool injecting, observer, locked, scanned, transfer;
 	bool emf_valid, split_pending;
 	uint8_t prime;

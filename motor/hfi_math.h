@@ -22,7 +22,7 @@
 
 // Setup and mode changes, built for size even in objects built for speed.
 #if defined(__GNUC__) && !defined(__clang__)
-#define HFI_COLD_OS __attribute__((cold, optimize("Os")))
+#define HFI_COLD_OS __attribute__((cold, optimize("Os", "no-align-functions")))
 #else
 #define HFI_COLD_OS __attribute__((cold))
 #endif

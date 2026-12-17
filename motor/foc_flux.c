@@ -267,8 +267,11 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float d_rad = sensitivity * sensitivity + (1.f + gq_n2);
 	bool do_lambda = conf->foc_sat_comp_mode >= SAT_COMP_LAMBDA;
 	float pm = conf->foc_motor_flux_linkage;
-	float load = lq0 * iq * inv_pm;
-	float d_load = do_lambda ? (1.f + load * load) : 1.f;
+	float d_load = 1.f;
+	if (do_lambda) {
+		float load = lq0 * iq * inv_pm;
+		d_load = 1.f + load * load;
+	}
 	float drop = r_iq * r_iq;
 	float em_w = .38f * pm * omega;
 	float d_rbias = drop + em_w * em_w + .001f;
@@ -287,15 +290,25 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *obs, float *phase
 	float ge = gain * error;
 	float fs = motor->p_fs;
 	float new_spd = spd + .25f * gain * fs * ge;
-	f->speed = clip_f(new_spd, -1.5f * fs, 1.5f * fs);
+	float max_spd = 1.5f * fs;
+	if (UTILS_UNLIKELY(fabsf(new_spd) > max_spd)) {
+		new_spd = new_spd > 0.f ? max_spd : -max_spd;
+	}
+	f->speed = new_spd;
 	f->angle = angle + ge;
 
 	// Track sensitivity to a relative resistance error. Project out the
 	// angular component before correcting either resistance or PM flux.
-	float decay = min_f(1.f, dt * (24.f + .56f * max_f(omega, .7f * copper)));
-	float parallel = (ga * za + gb * zb) * norm;
+	float decay = dt * (24.f + .56f * max_f(omega, .7f * copper));
 	// Limit the step to avoid alternating signs above 0.5 per sample.
-	float d2 = min_f(1.f, 2.f * decay);
+	float d2 = 2.f * decay;
+	if (UTILS_UNLIKELY(d2 > 1.f)) {
+		d2 = 1.f;
+		if (decay > 1.f) {
+			decay = 1.f;
+		}
+	}
+	float parallel = (ga * za + gb * zb) * norm;
 	f->z_alpha = za - d2 * (za - parallel * ga);
 	f->z_beta = zb - d2 * (zb - parallel * gb);
 
@@ -344,7 +357,9 @@ void foc_flux_advance(motor_all_state_t *motor) {
 	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
 		lead *= .75f;
 	}
-	lead = clip_f(lead, -.7f, .7f);
+	if (UTILS_UNLIKELY(fabsf(lead) > .7f)) {
+		lead = lead > 0.f ? .7f : -.7f;
+	}
 	float u = lead * lead;
 	float s = lead * (1.f + u * (u * (1.f / 120.f) - 1.f / 6.f));
 	float c = 1.f + u * (u * (1.f / 24.f) - .5f);

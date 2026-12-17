@@ -253,6 +253,7 @@ typedef struct {
 	uint8_t next, steer_ticks;
 	bool v0_only, configured, angle_unit_valid, wide_deadtime;
 	bool hold_pi; // V0 still samples and injects, with the previous PI voltage.
+	bool slot_mode;
 #ifndef HFI_SAT_NO_PROBING
 	bool probing, wind, follow_axis;
 #endif
@@ -406,29 +407,10 @@ static inline bool hfi_sat_large_tilt(const hfi_sat_t *s) {
 // The rotating carrier uses several currents to suppress ripple. With a
 // slow PWM rate and Lq much larger than Ld, a PI tuned to their mean can
 // be unstable through that delay. Limit its proportional term on this path.
+float hfi_sat_rotating_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp);
 static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
-	if (s->cal.mode == HFI_ROTATING && !HFI_PROBING(s) && s->status == HFI_TRACKING) {
-		float limit = .38f * c->ld * (s->inv_dt > 0.f ? s->inv_dt : (1.f / c->dt));
-		if (hfi_sat_large_tilt(s)) {
-			// Use the larger of measured and commanded q. A step can
-			// outrun the seven-sample carrier update in either direction.
-			float target = fabsf(s->target) * s->inv_current;
-			float q = fabsf(s->carrier.operating.y);
-			float load = target > q ? target : q;
-			float x = load * s->lq_i_over_flux;
-			// A voltage-limited probe can stop well below the operating
-			// current. Use running q flux for the damping threshold.
-			if (x > 2.5f) {
-				float gain = .46f / (1.f + x);
-				float bound = (gain > .065f ? gain : .065f) * (c->ld * s->inv_dt);
-				if (bound < limit) {
-					limit = bound;
-				}
-			}
-		}
-		if (kp > limit) {
-			return limit;
-		}
+	if (__builtin_expect(s->cal.mode == HFI_ROTATING && !HFI_PROBING(s) && s->status == HFI_TRACKING, 0)) {
+		return hfi_sat_rotating_kp(s, c, kp);
 	}
 	return kp;
 }
