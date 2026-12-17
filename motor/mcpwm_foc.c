@@ -182,22 +182,54 @@ static volatile bool pid_thd_stop;
 #endif
 
 #ifdef HFI_LAB
-motor_all_state_t *mcpwm_foc_hfi_idle(void) {
-	motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
-	if (!m_init_done || !m_dccal_done || virtual_motor_is_connected() ||
-			m->m_state != MC_STATE_OFF || m->m_pwm_mode != FOC_PWM_DISABLED ||
-			m->m_duty_next_set || m->m_phase_override || m->m_audio.mode != MC_AUDIO_OFF) {
-		return NULL;
-	}
-	return m;
+static bool hfi_bridge_idle(const volatile motor_all_state_t *m) {
+	return m->m_state == MC_STATE_OFF && m->m_pwm_mode == FOC_PWM_DISABLED &&
+			!m->m_duty_next_set && !m->m_phase_override && m->m_audio.mode == MC_AUDIO_OFF;
 }
 
-FOC_ICODERAM void mcpwm_foc_hfi_duty(uint32_t a, uint32_t b, uint32_t c) {
+motor_all_state_t *mcpwm_foc_hfi_idle(void) {
+	if (!m_init_done || !m_dccal_done || virtual_motor_is_connected() || !hfi_bridge_idle(&m_motor_1)) {
+		return NULL;
+	}
+#ifdef HW_HAS_DUAL_MOTORS
+	if (!hfi_bridge_idle(&m_motor_2)) {
+		return NULL;
+	}
+	if (mc_interface_get_motor_thread() == 2) {
+		return (motor_all_state_t*)&m_motor_2;
+	}
+#endif
+	return (motor_all_state_t*)&m_motor_1;
+}
+
+const motor_all_state_t *mcpwm_foc_hfi_peer(const motor_all_state_t *m) {
+#ifdef HW_HAS_DUAL_MOTORS
+	return (const motor_all_state_t*)(m == &m_motor_1 ? &m_motor_2 : &m_motor_1);
+#else
+	(void)m;
+	return NULL;
+#endif
+}
+
+hfi_foc_t *mcpwm_foc_hfi_state(const motor_all_state_t *m) {
+	(void)m;
+	return M_SAT(m);
+}
+
+void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c) {
+#ifdef HW_HAS_DUAL_MOTORS
+	if (m != &m_motor_1) {
+		TIMER_UPDATE_DUTY_M2(a, b, c);
+		return;
+	}
+#else
+	(void)m;
+#endif
 	TIMER_UPDATE_DUTY_M1(a, b, c);
 }
 
-void mcpwm_foc_hfi_switch(bool run) {
-	motor_all_state_t *m = (motor_all_state_t*)&m_motor_1;
+void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run) {
+	bool second = m != &m_motor_1;
 	m->m_motor_released = !run;
 	m->m_phase_override = run;
 	m->m_phase_now_override = 0;
@@ -208,21 +240,29 @@ void mcpwm_foc_hfi_switch(bool run) {
 	if (run) {
 		m->m_control_mode = CONTROL_MODE_OPENLOOP_PHASE;
 		m->m_state = MC_STATE_RUNNING;
-		CURRENT_FILTER_OFF();
+		if (second) {
+			CURRENT_FILTER_OFF_M2();
+		} else {
+			CURRENT_FILTER_OFF();
+		}
 		start_pwm_hw(m);
 	} else {
-		mcpwm_foc_stop_pwm(false);
+		uint32_t mid = m->p_svm_top / 2;
+		mcpwm_foc_stop_pwm(second);
 		m->m_duty_next_set = false;
 		m->m_motor_state.duty_now = 0;
-		mcpwm_foc_hfi_duty(TIM1->ARR / 2, TIM1->ARR / 2, TIM1->ARR / 2);
-		CURRENT_FILTER_ON();
+		mcpwm_foc_hfi_duty(m, mid, mid, mid);
+		if (second) {
+			CURRENT_FILTER_ON_M2();
+		} else {
+			CURRENT_FILTER_ON();
+		}
 	}
 }
 
 // Standstill calibration/lab PI kept separate from control_current so that
 // control_current has a single caller (control_loop) and inlines cleanly.
-__attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(void) {
-	motor_all_state_t *motor = (motor_all_state_t*)&m_motor_1;
+__attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(motor_all_state_t *motor) {
 	motor_state_t *state_m = &motor->m_motor_state;
 	mc_configuration *conf_now = motor->m_conf;
 	float dt = motor->p_dt;
@@ -3226,6 +3266,13 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	motor_all_state_t *motor_now = is_second_motor ? (motor_all_state_t*)&m_motor_2 : (motor_all_state_t*)&m_motor_1;
 	motor_all_state_t *motor_other = is_second_motor ? (motor_all_state_t*)&m_motor_1 : (motor_all_state_t*)&m_motor_2;
 	m_isr_motor = is_second_motor ? 2 : 1;
+#ifdef HFI_LAB
+	// This is the V7 instant of the other motor. The bench drive writes the
+	// second half of its pulse now. Low-side shunts carry no current here.
+	if (UTILS_UNLIKELY(hfi_lab_motor == motor_other)) {
+		hfi_lab_adc(true, NULL);
+	}
+#endif
 #else
 	motor_all_state_t *motor_other = (motor_all_state_t*)&m_motor_1;
 	motor_all_state_t *motor_now = (motor_all_state_t*)&m_motor_1;
@@ -3249,7 +3296,7 @@ FOC_ICODERAM void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	}
 #endif
 #ifdef HFI_LAB
-	if (UTILS_UNLIKELY(hfi_lab_active && is_v7)) {
+	if (UTILS_UNLIKELY(hfi_lab_motor && is_v7)) {
 		hfi_lab_adc(true, NULL);
 		return;
 	}
@@ -3636,14 +3683,17 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #define SHUNT_PICK_THR 900
 
 #ifdef HFI_LAB
-	if (UTILS_UNLIKELY(hfi_lab_active)) {
+	if (UTILS_UNLIKELY(hfi_lab_motor == motor_now)) {
 		const float currents[] = {curr0, curr1, curr2};
-		ADC_curr_norm_value[0] = curr0;
-		ADC_curr_norm_value[1] = curr1;
-		ADC_curr_norm_value[2] = curr2;
+		ADC_curr_norm_value[0 + norm_curr_ofs] = curr0;
+		ADC_curr_norm_value[1 + norm_curr_ofs] = curr1;
+		ADC_curr_norm_value[2 + norm_curr_ofs] = curr2;
 		ema_step(&state_now->v_bus, GET_INPUT_VOLTAGE(), motor_now->p_alpha_v_bus);
 		hfi_lab_adc(false, currents);
-		mc_interface_mc_timer_isr(false, dt);
+		mc_interface_mc_timer_isr(is_second_motor, dt);
+#ifdef HW_HAS_DUAL_MOTORS
+		m_isr_motor = 0;
+#endif
 		return;
 	}
 #endif
@@ -5108,12 +5158,6 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 	FOC_PROFILE_LINE_FINE();
 
-#ifdef HFI_LAB
-	// The lab driver adds the carrier and checks the compare deadline.
-	if (UTILS_UNLIKELY(hfi_lab_active)) {
-		return;
-	}
-#endif
 #ifdef HFI_SAT_FOC
 	if (sat->injecting) {
 		uint32_t pwm[3];

@@ -242,7 +242,7 @@ typedef struct {
 	struct {
 		hfi_vec_t emf;
 		float delta, scale;
-		int stage, width;
+		int16_t stage, width;
 	} sweep;
 	union {
 		hfi_evidence_t prior;

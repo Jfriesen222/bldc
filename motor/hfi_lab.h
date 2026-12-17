@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Single-motor MK3 lab adapter. The standalone estimator has no board state.
+// Bench calibration drive. The standalone estimator has no board state.
 #ifndef HFI_LAB_H_
 #define HFI_LAB_H_
 
-#include "foc_math.h"
+#include "hfi_foc.h"
 
 // The MK3's 4.5 A sum check corresponds to about 56 ADC counts.
-// Keep it unchanged here. On simulated higher-range shunts allow for
-// gain mismatch, common-mode pickup and quantization in the same units.
+// Keep it unchanged here. On higher-range shunts allow for gain
+// mismatch, common-mode pickup and quantization in the same units.
 static inline float hfi_lab_sum_limit(float amps_per_count) {
 	float allowance = 48.f * amps_per_count;
 	return allowance > 4.5f ? allowance : 4.5f;
@@ -19,15 +19,24 @@ typedef void (*hfi_reply_t)(unsigned char *data, unsigned int len);
 bool hfi_lab_request(const uint8_t *data, unsigned len, hfi_reply_t reply, bool busy);
 void hfi_lab_alive(hfi_reply_t reply);
 bool hfi_lab_allow(uint8_t id);
-bool hfi_lab_config_ok(const mc_configuration *c);
 void hfi_lab_execute(hfi_reply_t reply);
 
-// ADC interrupt and its private entry points into mcpwm_foc.
-extern volatile bool hfi_lab_active;
+// The motor whose bridge the bench drive owns, otherwise NULL. The ADC
+// interrupt passes that motor's V0 and V7 instants to hfi_lab_adc. On
+// low-side shunts there is no V7 sample.
+extern motor_all_state_t *volatile hfi_lab_motor;
 void hfi_lab_adc(bool v7, const float *sample);
+
+// Private entry points into mcpwm_foc. The first returns the motor selected
+// for the calling thread, provided that every bridge on the board is idle.
 motor_all_state_t *mcpwm_foc_hfi_idle(void);
-void mcpwm_foc_hfi_switch(bool run);
-void mcpwm_foc_hfi_pi(void);
-void mcpwm_foc_hfi_duty(uint32_t a, uint32_t b, uint32_t c);
+// With two motors, the one that shares the interrupt with m.
+const motor_all_state_t *mcpwm_foc_hfi_peer(const motor_all_state_t *m);
+// A stopped motor does not use its run-time estimator. The bench drive
+// borrows that memory and must reset it before the motor runs again.
+hfi_foc_t *mcpwm_foc_hfi_state(const motor_all_state_t *m);
+void mcpwm_foc_hfi_switch(motor_all_state_t *m, bool run);
+void mcpwm_foc_hfi_pi(motor_all_state_t *m);
+void mcpwm_foc_hfi_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c);
 
 #endif
