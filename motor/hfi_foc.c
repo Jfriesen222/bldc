@@ -3,6 +3,7 @@
 #include "conf_general.h"
 #endif
 #include "hfi_foc.h"
+#include "hfi_window.h"
 #include "ema.h"
 #include "hfi_math.h"
 
@@ -547,16 +548,11 @@ static inline void remember(hfi_foc_t *h, bool v7, const uint32_t duty[3]) {
 
 // One copy of foc_svm and the settling window for both halves of the PWM period.
 HFI_ICODE static __attribute__((noinline)) bool svm_and_window(
-		const hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t mod, uint32_t up_mask, uint32_t duty[3]) {
+		const hfi_foc_t *h, motor_all_state_t *m, hfi_vec_t mod, bool up, uint32_t duty[3]) {
 	foc_svm(mod.x, mod.y, m, duty, duty + 1, duty + 2);
 	uint32_t top = m->p_svm_top;
 	uint32_t margin = hfi_sat_margin(&h->sat, &h->cfg, top);
-	if (margin) {
-		if (UTILS_UNLIKELY(!hfi_sat_window3(&h->sat, duty, top | up_mask, margin))) {
-			return false;
-		}
-	}
-	return true;
+	return !margin || hfi_sat_place(&h->sat, duty, top, margin, up);
 }
 
 #ifdef HFI_FOC_SPLIT
@@ -579,8 +575,8 @@ HFI_COLD_OS static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, bool dow
 	hfi_vec_t a = {ma + x * first, mb + y * first};
 	hfi_vec_t b = {ma + x * second, mb + y * second};
 	uint32_t next[3];
-	if (UTILS_UNLIKELY(!svm_and_window(h, m, a, down ? HFI_SAT_WINDOW_UP : 0u, duty) ||
-			!svm_and_window(h, m, b, down ? 0u : HFI_SAT_WINDOW_UP, next))) {
+	if (UTILS_UNLIKELY(!svm_and_window(h, m, a, down, duty) ||
+			!svm_and_window(h, m, b, !down, next))) {
 		return false;
 	}
 	h->follow[0] = (uint16_t)next[0];
@@ -634,7 +630,7 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 	float norm = h->voltage_normalize;
 	hfi_vec_t mod = {x + up.x * norm, y + up.y * norm};
 	h->next = (hfi_vec_t){x + down.x * norm, y + down.y * norm};
-	if (UTILS_UNLIKELY(!svm_and_window(h, m, mod, HFI_SAT_WINDOW_UP, duty))) {
+	if (UTILS_UNLIKELY(!svm_and_window(h, m, mod, true, duty))) {
 		return false;
 	}
 	remember(h, false, duty);
@@ -647,7 +643,7 @@ HFI_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 		return split_pulse(h, m, true, duty);
 	}
 #endif
-	return svm_and_window(h, m, h->next, 0u, duty);
+	return svm_and_window(h, m, h->next, false, duty);
 }
 
 HFI_COLD_OS static __attribute__((noinline)) float emf_update_inv_den(hfi_foc_t *h, float iq_target) {

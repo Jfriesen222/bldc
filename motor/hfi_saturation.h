@@ -190,7 +190,7 @@ typedef struct {
 	float trim, moving, extra, inv_sal;
 	float noise, speed, target, age;
 	float spread;
-	bool center, releasing;
+	bool center, releasing, precise;
 } hfi_level_t;
 
 enum {
@@ -229,7 +229,7 @@ typedef struct {
 			hfi_vec_t edge, lag0, div[2], mix;
 		};
 		struct {
-			hfi_vec_t direction, walsh_i[3], walsh_v[3], echo_cur[4];
+			hfi_vec_t direction, echo_v[3], echo_cur[4];
 			hfi_vec_t last_direction;
 			float last_reduction;
 		};
@@ -366,11 +366,16 @@ static inline bool hfi_sat_near_sample(const hfi_sat_t *s) {
 // Only low-side hardware needs the full amplifier settling window.
 // A phase-shunt axis probe just needs the current sampling aperture.
 static inline uint32_t hfi_sat_margin(const hfi_sat_t *s, const hfi_settings_t *c, uint32_t top) {
-	if (hfi_sat_low_side(c) || (s->status != HFI_ACQUIRING && !HFI_PROBING(s) &&
-			(s->cal.mode == HFI_CURVATURE || s->cal.mode == HFI_ECHO))) {
+	if (hfi_sat_low_side(c)) {
 		return HFI_SAT_SETTLE_TICKS;
 	}
-	return hfi_sat_near_sample(s) ? top / 32 : 0;
+	if (s->cal.mode == HFI_AXIS_SIX) {
+		return hfi_sat_near_sample(s) ? top / 32 : 0;
+	}
+	if (s->cal.mode == HFI_CURVATURE || s->cal.mode == HFI_ECHO) {
+		return s->status != HFI_ACQUIRING && !HFI_PROBING(s) ? HFI_SAT_SETTLE_TICKS : 0;
+	}
+	return 0;
 }
 
 // Optional hint: supply already-computed (cos(s->angle), sin(s->angle)) from the
