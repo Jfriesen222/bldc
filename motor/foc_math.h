@@ -215,9 +215,11 @@ typedef struct {
 	float m_duty_abs_filtered;
 	float m_duty_filtered;
 	bool m_was_control_duty;
-	float m_duty_i_term;
 	bool duty_was_pi;
+	float m_duty_i_term;
 	float duty_pi_duty_last;
+	float duty_pi_iq;
+	float duty_pi_limit;
 	float m_openloop_angle;
 	float m_x1_prev;
 	float m_x2_prev;
@@ -288,6 +290,7 @@ typedef struct {
 
 	// Values for foc_svm, see foc_precalc_svm
 	uint32_t p_svm_top; // Top value of the PWM timer
+	float p_svm_half_top;
 	float p_svm_alpha_gain; // -1/3 * p_svm_top
 	float p_svm_beta_gain; // ONE_BY_SQRT3 * p_svm_top
 	int p_svm_t_max; // Highest compare value, from l_max_duty
@@ -429,7 +432,7 @@ static inline void foc_svm(float alpha, float beta, const motor_all_state_t *mot
 	if (!(middle >= middle_min)) {
 		middle = middle_min;
 	}
-	const float offset = 0.5 * ((float)motor->p_svm_top + middle);
+	const float offset = motor->p_svm_half_top + 0.5f * middle;
 
 	// PWM timings
 	int tA = va + offset;
@@ -716,13 +719,18 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 
 static inline void foc_norm_rad_fast(float *angle) {
 	if (UTILS_UNLIKELY(fabsf(*angle) >= (float)M_PI)) {
-		utils_norm_angle_rad_call(angle);
+		// Only the wrap path needs an address. Keep the PLL state in registers.
+		float wrapped = *angle;
+		utils_norm_angle_rad_call(&wrapped);
+		*angle = wrapped;
 	}
 }
 
-static inline void foc_sincos_fast(float angle, float *s_out, float *c_out) {
+// Return the wrapped angle as well so callers can reuse it.
+static inline float foc_sincos_fast(float angle, float *s_out, float *c_out) {
 	foc_norm_rad_fast(&angle);
 	utils_fast_sincos_normalized(angle, s_out, c_out);
+	return angle;
 }
 
 static inline void foc_pll_run(float phase, float dt, float *phase_var,
