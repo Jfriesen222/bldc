@@ -25,6 +25,15 @@ The `i`, `t` and `p` columns use A, N·m and dimensionless linkage squared. For 
 
 [tones.c](tones.c) integrates the quadratic through each solver step's endpoints and midpoint, splitting each output bin at PWM edges and dead intervals. This avoids folding fast edges into quiet torque bands. Sixteen output samples per half-period are averaged before the FFT. The lab checks analytical ramps, squared signals, unit RMS, channel summation, transient energy and rejection of an out-of-band line. Changing 16 to 32 samples shifted main-band and peak amplitudes by under 0.02 dB on 48 phase and low-side cases across seven models. Refining the motor solver itself changed peak current by under 0.03 dB and peak torque by up to 1.25 dB on the same cases. These are numerical sensitivity checks. Electrical differences in dB do not predict a change in dB SPL.
 
+## Read the weighted columns
+
+For each signal, `_a` measures RMS over 500 Hz to 20 kHz after applying the [IEC 61672 A response](https://ansyshelp.ansys.com/public/Views/Secured/corp/v251/en/pdf/Ansys_Sound_Analysis_and_Specification_Users_Guide.pdf#page=185) normalized to 1 kHz. Multiply the power of each bin by the **square** of the amplitude response. The lower cutoff keeps the normal drive fundamental out of a low-speed test. The upper cutoff counts tones that move above 16 kHz.
+
+* `_a_line` and `_a_freq` give the strongest weighted interval and its center frequency, with the same 25 or 250 Hz width as `line`.
+* `_a_erb` gives the strongest weighted band with a width of one [equivalent rectangular bandwidth](https://ltfat.org/doc/auditory/audfiltbw.html), 24.7 × (1 + 0.00437 f) Hz at center frequency f in Hz. It catches groups of sidebands that might evade a narrow interval.
+
+Compare runs with 20 log10(new RMS / baseline RMS). Report tracking failures before pairing the successful rows. The dB differences describe electrical or torque signals. Converting them into sound pressure or perceived loudness would require a motor, mounting and acoustic measurement.
+
 ## Short acquisition
 
 Swapping the two excursions of a diameter leaves its endpoint, even harmonics and number of samples unchanged in the memoryless limit. Dynamic effects still matter. Each pair of identical bytes in `0x4d4d7e7e` preserves opposite directions eight samples apart. The mask distributes the largest Fourier components of the two rotating scan sequences across frequencies. Only the shortest phase and V0 sweeps use the change. They also use 92% of the original voltage to limit the extra peak that can occur when successive excursions approach the same pole. Longer voltage-limited sweeps, calibration and the already coded slot scan keep their ordering and level.

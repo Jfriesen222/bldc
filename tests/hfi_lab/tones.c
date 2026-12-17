@@ -140,6 +140,53 @@ static spectrum_t measure(const double *p, double df, bool scan) {
 	return s;
 }
 
+// Apply the shape of the IEC 61672 A response to powers. The reference
+// is a 1 kHz signal of the same electrical quantity, never 20 micropascals.
+static double a_response(double hz) {
+	double x = hz * hz;
+	return x / (x + 20.6 * 20.6) * (12194. * 12194. / (x + 12194. * 12194.))
+			* x / sqrt((x + 107.7 * 107.7) * (x + 737.9 * 737.9));
+}
+
+typedef struct {
+	double total, line, erb, frequency;
+} weighted_t;
+
+// Keep the existing 500 Hz lower cutoff to separate injection from drive
+// and mechanical harmonics. Include energy moved above 16 kHz. The two
+// maxima distinguish a narrow whistle from a broad but concentrated band.
+static weighted_t weighted(const double *p, double df, bool scan) {
+	weighted_t out = {0};
+	double norm = 1. / a_response(1000.);
+	double narrow = 0., broad = 0.;
+	int start = (int)ceil(500. / df);
+	int left = start;
+	int span = (int)fmax(1., round((scan ? 250. : 25.) / df));
+	// 24.7 * (1 + 4.37 * f_kHz) is the Glasberg-Moore equivalent
+	// rectangular bandwidth. Use the midpoint of the current interval.
+	for (int k = start; k < N / 2 && k * df < 20000.; k++) {
+		double a = norm * a_response(k * df);
+		double power = p[k] * a * a;
+		out.total += power;
+		narrow += power;
+		if (k - start >= span) {
+			double b = norm * a_response((k - span) * df);
+			narrow -= p[k - span] * b * b;
+		}
+		if (narrow > out.line && k - start + 1 >= span) {
+			out.line = narrow;
+			out.frequency = df * (k - .5 * (span - 1));
+		}
+		broad += power;
+		while ((k - left + 1) * df > 24.7 * (1. + .00437 * .5 * (k + left) * df) && left < k) {
+			double b = norm * a_response(left * df);
+			broad -= p[left++] * b * b;
+		}
+		out.erb = fmax(out.erb, broad);
+	}
+	return out;
+}
+
 static double spec[3][N / 2];
 
 void tones_check(void) {
@@ -164,6 +211,10 @@ void tones_check(void) {
 	power(x, p, false, false);
 	spectrum_t a = measure(p, df, false);
 	assert(fabs(a.band - 1.) < 1e-9 && fabs(a.line - 1.) < 1e-9 && fabs(a.hz - 10000) < 12.5);
+	weighted_t high = weighted(p, df, false);
+	assert(fabs(10. * log10(high.total) + 2.49) < .02);
+	assert(fabs(high.total - high.line) < 1e-9 && fabs(high.total - high.erb) < 1e-9);
+	assert(fabs(high.frequency - 10000.) < 12.5);
 	power(x, p, true, false);
 	assert(fabs(measure(p, df, false).band - 2.) < 1e-9);
 	// A 10 ms burst at the same RMS should have unit energy
@@ -177,7 +228,14 @@ void tones_check(void) {
 	power(x, p, false, false);
 	a = measure(p, df, false);
 	assert(a.band < 1e-12 && fabs(a.carrier - .5) < 1e-9);
-	puts("Tone, burst energy and out-of-band checks passed");
+	// Two equally strong lines 100 Hz apart are inside one auditory
+	// band near 4 kHz but resolved by the 25 Hz sliding interval.
+	memset(p, 0, sizeof(spec[0]));
+	p[(int)round(4000. / df)] = p[(int)round(4100. / df)] = 1.;
+	weighted_t pair = weighted(p, df, false);
+	assert(fabs(pair.total - pair.erb) < 1e-9 && pair.line < .51 * pair.total);
+	assert(fabs(20. * log10(a_response(100.) / a_response(1000.)) + 19.14) < .02);
+	puts("Tone, burst energy, weighting and out-of-band checks passed");
 }
 
 void tones_report(const job_t *j, double rms, bool failed, double ready, double peak) {
@@ -209,6 +267,15 @@ void tones_report(const job_t *j, double rms, bool failed, double ready, double 
 			}
 		}
 	}
-	printf(",%.7g,%.7g,%d\n", ready * 1000, peak, scan);
+	printf(",%.7g,%.7g,%d", ready * 1000, peak, scan);
+	for (int i = 0; i < 3; i++) {
+		if (failed) {
+			printf(",nan,nan,nan,nan");
+		} else {
+			weighted_t a = weighted(spec[i], 1. / (record.step * N), scan);
+			printf(",%.7g,%.7g,%.7g,%.3f", sqrt(a.total), sqrt(a.line), sqrt(a.erb), a.frequency);
+		}
+	}
+	putchar('\n');
 	fflush(stdout);
 }

@@ -567,7 +567,8 @@ int main(int argc, char **argv) {
 	if (output == TONES) {
 		puts("motor,method,env,seed,mode,load,erpm,rate,rms,failed,i_band,i_line,i_freq,i_upper,i_carrier,"
 			 "t_band,t_line,t_freq,t_upper,t_carrier,p_band,p_line,p_freq,p_upper,p_carrier,"
-			 "i_bass,i_width,t_bass,t_width,p_bass,p_width,ready_ms,peak_pu,scan");
+			 "i_bass,i_width,t_bass,t_width,p_bass,p_width,ready_ms,peak_pu,scan,"
+			 "i_a,i_a_line,i_a_erb,i_a_freq,t_a,t_a_line,t_a_erb,t_a_freq,p_a,p_a_line,p_a_erb,p_a_freq");
 	} else if (output == SPECTRUM) {
 		puts("time,torque,id,iq,error,dt");
 	} else if (detection) {
