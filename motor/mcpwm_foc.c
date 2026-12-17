@@ -5190,6 +5190,19 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 		motor->m_cc_was_hfi = true;
 		if (motor->m_pwm_mode != FOC_PWM_ENABLED && !virtual_motor_is_connected()) {
+#ifdef HW_HAS_DUAL_MOTORS
+			// COM enables the bridge at the next V7. At half rate the
+			// first staged compare only latches at the V0 after that.
+			// Drive zero voltage for V7 instead of replaying a stale duty.
+			if (hfi_foc_is_subrate(motor)) {
+				const uint32_t mid = motor->p_svm_top / 2;
+				if (motor == &m_motor_1) {
+					TIMER_UPDATE_DUTY_M1(mid, mid, mid);
+				} else {
+					TIMER_UPDATE_DUTY_M2(mid, mid, mid);
+				}
+			}
+#endif
 			start_pwm_hw(motor);
 		}
 	}
