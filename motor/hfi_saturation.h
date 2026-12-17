@@ -231,7 +231,7 @@ typedef struct {
 	union {
 		struct {
 			uint32_t ax6_win_mult;
-			float half_inv_current, dead_ratio, min_run, load_shape, mean_error;
+			float axis_slope, half_inv_current, dead_ratio, min_run, load_shape, mean_error;
 			float armature, tilt, slot_b1, slot_b2, slot_uk;
 			hfi_pair_t input;
 #if defined(HFI_SAT_LOW_SIDE) && HFI_SAT_LOW_SIDE

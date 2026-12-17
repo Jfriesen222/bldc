@@ -685,6 +685,7 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_carrier_t *t = &s->carrier;
 	hfi_response_t mode = s->cal.mode;
 	float a = s->cal.a, b = s->cal.b, sal = s->saliency;
+	t->axis_slope = a ? a : s->cross;
 	t->half_inv_current = .5f * s->inv_current;
 	t->dead_ratio = .9f * s->ld_over_lq;
 	t->min_run = .25f * c->run;
@@ -740,6 +741,23 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 				t->load_shape = clip(.23f * r - a, -.44f * a, .32f * a);
 				return;
 			}
+		}
+		// Compare the mixed response with the component expected from
+		// the unloaded saliency at the reference current. A weak mixed
+		// response can roll off under load. A dominant d-axis knee can
+		// produce the opposite curvature, so keep the existing fit there.
+		float axial = sal * r;
+		bool shallow = axial > 1.4f * a && s->saturation < 9.f * a;
+		bool knee = axial < .65f * a && s->saturation > 3.2f * a;
+		if (mode == HFI_AXIS && a > .02f && a < .18f * r && (shallow || knee)) {
+			float local = clip(s->cross, .5f * a, 1.6f * a);
+			t->axis_slope = shallow ? local : .5f * (local + a);
+			float bend = shallow ? (s->saturation < axial ? 2.5f : .5f) : .7f;
+			t->load_shape = -bend * r * r * t->axis_slope;
+			t->armature = bend * r * r;
+			// Bias in this residual is not evidence of acceleration.
+			p->adaptive = false;
+			return;
 		}
 		if (a < (b ? 0.f : -.005f)) {
 			t->load_shape = -r;
@@ -2121,7 +2139,7 @@ static float reduce_axis_neg(
 // in-phase response. A slot harmonic adds to the smooth mixed derivative.
 HFI_INLINE float axis_cross(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) {
 	hfi_carrier_t *t = &s->carrier;
-	float k = s->cal.a ? s->cal.a : s->cross;
+	float k = t->axis_slope;
 	bool slots = s->slot_mode;
 	float q2 = min_f(i.y * i.y, 1.f);
 	float harmonic = 0.f;
