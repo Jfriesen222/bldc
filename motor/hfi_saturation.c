@@ -2358,7 +2358,8 @@ static HFI_NOINLINE void reduce_carrier_block(hfi_sat_t *s, const hfi_settings_t
 		if (!HFI_PROBING(s)) {
 			track_spatial(s, c, d);
 		}
-	} else if (++s->missing >= 3) {
+	} else if (++s->missing >= 6) {
+		// A torque step can hide the response of a few blocks.
 		s->status = HFI_NO_RESPONSE;
 	}
 	t->positive = t->negative = t->base = (hfi_vec_t){0};

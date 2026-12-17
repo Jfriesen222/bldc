@@ -592,7 +592,10 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 	hfi_vec_t up, down;
 	if (UTILS_LIKELY(!h->prime)) {
 		float room = (h->ceiling_s3 - mag) * (st->v_bus * (2.f / 3.f));
-		s->target = st->iq_target;
+		// With duty clamped (including zero-duty braking), iq_target is
+		// a limit. Waiting for that current would suppress angle feedback.
+		bool duty_limited = m->m_was_control_duty && !m->duty_was_pi;
+		s->target = duty_limited ? st->iq_filter : st->iq_target;
 		hfi_sat_set_unit(s, st->phase_cos, st->phase_sin);
 		hfi_sat_pulse(s, &h->cfg, room, &up, &down);
 		if (UTILS_UNLIKELY(!hfi_sat_active(s))) {

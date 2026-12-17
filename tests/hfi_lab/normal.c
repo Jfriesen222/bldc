@@ -7,6 +7,7 @@
 static hfi_foc_t m_sat;
 static bool stopped;
 static float deadtime = 360e-9f;
+static float duty_cap = 1.f; // set by the duty and brake modes
 static void hfi_fault_stop(bool second, hfi_status_t reason) {
 	(void)second;
 	(void)reason;
@@ -130,7 +131,8 @@ static bool tick(bool v7, float target) {
 		utils_fast_sincos_better(st->phase, &st->phase_sin, &st->phase_cos);
 		st->id_target = 0;
 		st->iq_target = target;
-		st->max_duty = c->l_max_duty;
+		m->m_was_control_duty = duty_cap < c->l_max_duty;
+		st->max_duty = fminf(c->l_max_duty, duty_cap);
 		if (m_sat.injecting) {
 			hfi_foc_limits(&m_sat, st, &st->id_target, &st->iq_target);
 			assert(m_sat.locked || (!st->iq_target && !st->id_target));
@@ -556,6 +558,47 @@ static void reenter(int rate, hfi_response_t mode, int direction) {
 	assert(d.motor.m_motor_state.iq_target == (settle ? 0.f : direction * 5.f));
 }
 
+// Duty control and braking short the phases near standstill, with the
+// current limit as target. Turn the shaft back and forth in that state.
+static void shorted(int rate, int direction) {
+	setup(.8f * direction, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	mc_configuration *c = &d.conf;
+	plant.m.r = .05;
+	plant.m.ld = 60e-6;
+	plant.m.lq = 150e-6;
+	plant.m.pm = .012;
+	plant.m.rated = 60.;
+	c->foc_motor_r = plant.m.r;
+	c->foc_motor_l = .5f * (plant.m.ld + plant.m.lq);
+	c->foc_motor_ld_lq_diff = plant.m.lq - plant.m.ld;
+	c->foc_motor_flux_linkage = plant.m.pm;
+	c->foc_current_kp = c->foc_motor_l * 1000.f;
+	c->foc_current_ki = c->foc_motor_r * 1000.f;
+	c->foc_hfi_sat_mode = HFI_ROTATING + 1;
+	c->foc_hfi_sat_current = 40.f;
+	c->foc_hfi_sat_a = 0.f;
+	c->l_current_max = c->lo_current_max = 80.f;
+	c->l_current_min = c->lo_current_min = -80.f;
+	foc_precalc_values(&d.motor);
+	plant.driven = true;
+	initialize(&plant, .8 * direction, 0.);
+	double worst = 0.;
+	int start = 0;
+	for (int n = 0; n < rate * 4 / 5; n++) {
+		if (m_sat.locked && !start) {
+			start = n;
+			duty_cap = 0.f;
+		}
+		double t = (double)(n - start) / rate;
+		plant.acceleration = start ? direction * 1500. * cos(25. * t) : 0.;
+		assert(tick(n & 1, start ? direction * 80.f : 0.f));
+		if (start && !(n & 1)) worst = fmax(worst, fabs(error()));
+	}
+	duty_cap = 1.f;
+	printf("%dHz shorted %d worst %.1f deg at up to 60 rad/s\n", rate, direction, worst);
+	assert(start && worst < 20.);
+}
+
 // Start without an angle, demand torque, then reverse current. In the
 // free case only motor torque, inertia and mechanical load set the speed.
 enum { DYNO, FREE, STALL };
@@ -842,6 +885,7 @@ int main(int argc, char **argv) {
 		pulses(rate, false);
 		pulses(rate, true);
 		for (int dir = -1; dir <= 1; dir += 2) {
+			shorted(rate, dir);
 			for (int mode = HFI_AXIS; mode <= HFI_AXIS_SIX; mode++) {
 				reenter(rate, mode, dir);
 			}
