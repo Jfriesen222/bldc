@@ -292,6 +292,7 @@ HFI_COLD void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal) {
 HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 	float moving = 0.f;
 	float trim = .30f;
+	float gap = s->saliency;
 	if ((axis_mode(s->cal.mode) && !slot_axis(s)) || s->cal.mode == HFI_ROTATING) {
 		float inv = 1.f / max_c(.05f, s->saliency);
 		moving = clip(1.f - .11f * inv, 0.f, s->cal.mode == HFI_ROTATING ? .30f : .70f);
@@ -299,8 +300,15 @@ HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 	} else if (axis_mode(s->cal.mode)) {
 		// The sixth and twelfth harmonics can oppose the main slope.
 		// Bound their contribution using the same derivatives as slot_error.
-		float gap = s->saliency - (s->cal.mode == HFI_AXIS ? 6.45f : 1.5f) * fabsf(s->cal.b);
+		gap -= (s->cal.mode == HFI_AXIS ? 6.45f : 1.5f) * fabsf(s->cal.b);
 		trim = clip(.16f + 1.6f * gap, .20f, .38f);
+	}
+	if (hfi_sat_low_side(c) && s->carrier.shape == HFI_PULSE_PAIR) {
+		// Paired V0 samples cancel the common current. Reserve twice
+		// the angular signal while moving as at a steady hold.
+		float reserve = .06f / max_c(.02f, gap);
+		moving = max_c(moving, clip(1.f - reserve, 0.f, .8f));
+		trim = max_c(trim, clip(1.f - .5f * reserve, 0.f, .9f));
 	}
 	// A lower manual ceiling already accounts for some or all of the
 	// desired reduction. Never compound it with the full automatic cut.
@@ -314,6 +322,8 @@ HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->level.extra = trim - moving;
 	s->level.noise = s->level.speed = s->level.target = s->level.age = 0.f;
 	s->level.spread = 0.f;
+	s->level.center = false;
+	s->level.releasing = false;
 }
 
 static void configure_carrier(hfi_sat_t *s, const hfi_settings_t *c);
@@ -506,6 +516,10 @@ HFI_ICODE HFI_HOT bool hfi_sat_window3(
 				// Put the short pulses away from the sample so their
 				// dead interval cannot dominate a small current step.
 				target = floor;
+			} else if (low && s->level.center) {
+				// Preserve centered PWM while the paired probe has
+				// enough signal to do without the edge shift.
+				target = minimum;
 			} else if (low && s->carrier.shape != HFI_PULSE_NORMAL) {
 				// Move the edges 72% toward V0 within the available
 				// window, after reserving the shunt settling time.
@@ -700,6 +714,15 @@ HFI_INLINE float running_level(const hfi_sat_t *s) {
 static void regulate_level(hfi_sat_t *s, float dt) {
 	hfi_level_t *l = &s->level;
 	float step = s->target - l->target;
+	bool pair = s_v0_only(s) && s->carrier.shape == HFI_PULSE_PAIR;
+	// Restore the paired probe as soon as the current command changes
+	// sharply. Waiting for the polarity to reverse leaves a weak probe
+	// just as the phase currents cross zero.
+	l->releasing = false;
+	if (pair && fabsf(step) * s->inv_current > .25f) {
+		l->releasing = step * l->target < 0.f;
+		l->trim = min_f(l->trim, 0.f);
+	}
 	l->target += min_f(1.f, 275.f * dt) * step;
 	l->age += dt;
 	float speed = fabsf(l->speed);
@@ -709,10 +732,20 @@ static void regulate_level(hfi_sat_t *s, float dt) {
 		float stable = clip_f(1.6f - speed * (1.6f / 18.f), 0.f, 1.f);
 		limit += l->extra * stable * min_f(1.f, .35f + (.65f / 7.f) * load);
 	}
-	float quality = s->missing || l->age > .003f ? -2.f : 1.f - (l->moving + l->extra > .78f ? 16000.f : 2000.f) * l->noise;
+	// As the predicted cross response approaches the saliency, the
+	// load consumes the angle signal. Give back some of the reduction.
+	float cross = 0.f;
+	if (pair) {
+		cross = s->cal.a * fabsf(s->target * s->inv_current);
+		float fraction = cross / max_f(.05f, s->saliency);
+		limit = min_f(limit, clip_f(1.9f - 1.5f * fraction, .40f, .80f));
+	}
+	bool precise = !pair && l->moving + l->extra > .78f;
+	float quality = s->missing || l->age > .003f ? -2.f : 1.f - (precise ? 16000.f : 2000.f) * l->noise;
 	float v = min_f(quality, 23.f * (limit - l->trim));
 	float rate = v < 0.f ? 85.f : l->trim < l->moving ? 32.f : 18.f;
 	l->trim = clip_f(l->trim + dt * rate * max_f(v, -1.6f), -.23f, .90f);
+	l->center = pair && l->moving > 0.f && l->trim > .03f && cross < .8f * s->saliency;
 }
 
 static bool reduce_sample(hfi_sat_t *s, const hfi_settings_t *c);
@@ -1581,7 +1614,9 @@ HFI_ICODE_SINGLE static HFI_NOINLINE void adjust(hfi_sat_t *s, const hfi_setting
 		hfi_carrier_t *t = &s->carrier;
 		// A strong d-axis signal can reveal a load release sooner.
 		// Require a larger residual before widening its bandwidth.
-		float ceiling = (t->fast ? 1320.f : 825.f) * quiet;
+		// During a fast release the current slew leaks into the
+		// demodulated signal. Keep the normal gain until it settles.
+		float ceiling = l->releasing ? wn : (t->fast ? 1320.f : 825.f) * quiet;
 		float rate = t->fast ? ceiling : wn;
 		t->mean_error += rate * dt * (e - t->mean_error);
 		float lag = fabsf(t->mean_error) - (t->fast ? .055f : .02f);

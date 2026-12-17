@@ -182,6 +182,7 @@ typedef struct {
 	float trim, moving, extra;
 	float noise, speed, target, age;
 	float spread;
+	bool center, releasing;
 } hfi_level_t;
 
 enum {
