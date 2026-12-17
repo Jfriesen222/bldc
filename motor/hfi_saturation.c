@@ -581,6 +581,19 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	t->slot_b1 = (inverted ? 1.65f : .95f) * s->cal.b;
 	t->slot_b2 = s->cal.mode == HFI_AXIS_SIX ? 0.f : 1.65f * fabsf(t->slot_b1);
 	t->slot_uk = inverted ? .43f : .7f;
+	if (t->longitudinal) {
+		// A biased winding sweep can resolve a larger cross derivative
+		// than the stationary scan. Reciprocity gives the quadratic
+		// change in d response from this slope and the zero-bias term.
+		float x = s->cross;
+		t->armature = clip((s->cal.a - x) / HFI_SAT_D_BIAS, 0.f, .5f);
+		t->load_shape = .5f * (x * x + t->armature) / s->ld_over_lq;
+		// An unresolved change need not mean zero curvature. Bound
+		// the allowance for a dominant d-axis knee by the cross term.
+		float lower = clip(s->saturation - 6.f * x, 0.f, x);
+		t->load_shape = max_c(t->load_shape, lower);
+		return;
+	}
 	if (!HFI_WIND(s) && (s->cal.mode == HFI_AXIS_SIX || !s->cal.b)) {
 		// Lq I / flux estimates how far load can move the iron from
 		// the low-current point used to measure the mixed derivative.
@@ -1147,6 +1160,24 @@ HFI_COLD static void enter_carrier(hfi_sat_t *s, const hfi_settings_t *c, hfi_st
 	start_carrier(s, c);
 }
 
+// On a weakly salient motor, a frame error e changes the true d current
+// by -e*q. Rotation of the response contributes another 2*cross*e*q.
+// Use the in-phase response if at least half its slope survives this
+// cancellation and the loaded field can tilt past the saliency gap.
+static bool use_longitudinal(const hfi_sat_t *s, const hfi_settings_t *c) {
+	if (HFI_PROBING(s) || s->cal.mode != HFI_AXIS || s->cal.b || c->ld <= .90f * c->lq ||
+			s->saturation <= 4.f * s->cross || s->cross <= 0.f) {
+		return false;
+	}
+
+	float ratio = 1.f - max_f(.075f, s->saliency);
+	float r = s->lq_i_over_flux;
+	// Compare the biased winding sweep with the stationary mixed derivative.
+	float rise = HFI_SAT_D_BIAS * (s->saturation - 2.f * s->cross);
+	return s->cal.a >= (1.f - rise) * s->cross && s->cal.a <= 3.f * s->cross &&
+			r <= 1.f && ratio * ratio * (1.f + r * r) > 1.f;
+}
+
 HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_sweep_t *w = &s->scan;
 	const float inv = 1.f / SCAN;
@@ -1383,8 +1414,10 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->saliency = (gd - gq) * inv_gd;
 	s->cross = clip_f(2.f * (u - v) * c->current * inv_gdgq, -.3f, .3f);
 	s->saturation = clip_f((6.f * u + 2.f * v) * c->current * (inv_gd * inv_gd), -.8f, .8f);
-	bool settle = !HFI_PROBING(s) && (s->cal.mode == HFI_SLOTS || s->cal.mode == HFI_CURVATURE);
+	bool axial = use_longitudinal(s, c);
+	bool settle = axial || (!HFI_PROBING(s) && (s->cal.mode == HFI_SLOTS || s->cal.mode == HFI_CURVATURE));
 	enter_carrier(s, c, settle ? HFI_SETTLING : HFI_TRACKING);
+	s->carrier.longitudinal = axial;
 }
 
 // A pair spans 4n+2 half periods. The two zero half periods exchange the
@@ -1628,7 +1661,7 @@ static HFI_NOINLINE void reduce_echo(hfi_sat_t *s, const hfi_settings_t *c) {
 	}
 }
 
-HFI_COLD static void slot_update_tref(hfi_carrier_t *t, float g, float tr) {
+HFI_COLD static void axis_update_tref(hfi_carrier_t *t, float g, float tr) {
 	if (++t->ng > 6) {
 		t->tref += (g / (1.f + tr) - t->tref) / (float)(t->ng - 6);
 		t->inv_tref = t->tref > 0.f ? 1.f / t->tref : 0.f;
@@ -1692,7 +1725,7 @@ HFI_INLINE float slot_error(hfi_sat_t *s, const hfi_settings_t *c, bool low, flo
 	float inv_d3 = inv_d * d12;
 	if (use_long) {
 		if (UTILS_UNLIKELY(t->ng < 32 && fabsf(q) < .075f)) {
-			slot_update_tref(t, g, tr);
+			axis_update_tref(t, g, tr);
 			if (UTILS_UNLIKELY(t->ng == 13 && t->tref > 0.f)) {
 				dx = .17f * q - 5.f * b1 * v.y - 22.f * b2 * v.x * v.y;
 				d3 = max_f(dy * dy + xw * dx * dx, .015f);
@@ -1775,6 +1808,53 @@ HFI_COLD static float reduce_axis_neg(
 	return harmonic;
 }
 
+// Expected transverse response at the measured load, relative to the
+// in-phase response. A slot harmonic adds to the smooth mixed derivative.
+HFI_INLINE float axis_cross(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) {
+	hfi_carrier_t *t = &s->carrier;
+	float k = s->cal.a ? s->cal.a : s->cross;
+	bool slots = slot_axis(s);
+	float q2 = min_f(i.y * i.y, 1.f);
+	float harmonic = 0.f;
+	if (s->cal.mode == HFI_AXIS_SIX || !slots) {
+		k *= 1.04f - .08f * q2;
+		if (s->cal.a < -.005f && s->saliency < .29f) {
+			float r = -t->load_shape;
+			float chi = fabsf(i.y * r);
+			k += .062f * r * max_f(0.f, min_f(2.1f, chi) - .44f) + .42f * i.x;
+		} else if (s->cal.a < 0.f) {
+			harmonic = reduce_axis_neg(s, c, long_pulse(s, c), i.y, &k);
+		} else {
+			k += t->load_shape * (q2 - .17f);
+			k += t->tilt * clip_f(fabsf(i.y) - .55f, 0.f, .45f);
+		}
+	} else {
+		k *= 1.f + .18f * q2;
+	}
+	return k * i.y + harmonic;
+}
+
+// The transverse response can lose its restoring slope under load.
+// Project the two residuals onto their joint angle sensitivity. Keep
+// the voltage and current factors through both terms for one division.
+static HFI_NOINLINE float longitudinal_error(
+		hfi_sat_t *s, hfi_vec_t i, hfi_vec_t z, float volts, float dvq, float gap) {
+	hfi_carrier_t *t = &s->carrier;
+	float d = clip_f(i.x, -1.f, 1.f);
+	float q = clip_f(i.y, -2.f, 2.f);
+	float sat = s->saturation;
+	float x = s->cross;
+	if (UTILS_UNLIKELY(t->ng < 16 && fabsf(d) < .1f && fabsf(q) < .1f)) {
+		axis_update_tref(t, z.x / volts, sat * d);
+	}
+	float dx = t->ng >= 16 ? (sat - 2.f * x) * q : 0.f;
+	float dy = gap + (sat - x) * max_f(d, 0.f);
+	float k = x + t->armature * clip_f(d, 0.f, HFI_SAT_D_BIAS);
+	float ex = z.x * t->inv_tref - volts * (1.f + sat * d + t->load_shape * q * q);
+	float ey = (z.y - z.x * k * i.y) * volts - z.x * t->dead_ratio * dvq;
+	return (dy * ey + dx * z.x * ex) / (z.x * volts * (dy * dy + dx * dx));
+}
+
 static HFI_NOINLINE bool reduce_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	hfi_carrier_t *t = &s->carrier;
 	bool low = long_pulse(s, c);
@@ -1800,36 +1880,19 @@ static HFI_NOINLINE bool reduce_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 		float expected = s->dt_over_ld * fabsf(in_volts);
 		if (UTILS_LIKELY(z.x > .08f * expected)) {
 			s->missing = 0;
-			float k = s->cal.a ? s->cal.a : s->cross;
-			bool slots = slot_axis(s);
-			float q2 = min_f(i.y * i.y, 1.f);
-			float harmonic = 0.f;
-			if (s->cal.mode == HFI_AXIS_SIX || !slots) {
-				k *= 1.04f - .08f * q2;
-				if (s->cal.a < -.005f && s->saliency < .29f) {
-					float r = -t->load_shape;
-					float chi = fabsf(i.y * r);
-					k += .062f * r * max_f(0.f, min_f(2.1f, chi) - .44f) + .42f * i.x;
-				} else if (s->cal.a < 0.f) {
-					harmonic = reduce_axis_neg(s, c, low, i.y, &k);
-				} else {
-					k += t->load_shape * (q2 - .17f);
-					k += t->tilt * clip_f(fabsf(i.y) - .55f, 0.f, .45f);
-				}
-			} else {
-				k *= 1.f + .18f * q2;
-			}
 			float gap = max_f(s->saliency, .075f);
 			float dv_den = low ? max_f(t->min_run * running_level(s), v.x) : 1.f;
-			float y_sub = k * i.y + harmonic;
 			float err;
-			if (slots && !HFI_WIND(s)) {
-				err = slot_error(s, c, low, i.x, i.y, v, z, dv_den, y_sub, max_f(.06f, gap + .15f * i.x));
+			if (t->longitudinal) {
+				err = longitudinal_error(s, i, z, low ? dv_den : fabsf(in_volts), low ? v.y : 0.f, gap);
+			} else if (slot_axis(s) && !HFI_WIND(s)) {
+				err = slot_error(s, c, low, i.x, i.y, v, z, dv_den,
+						axis_cross(s, c, i), max_f(.06f, gap + .15f * i.x));
 			} else {
 				float gap_den = !HFI_WIND(s) ? gap : 1.f;
 				float p_zd = z.x * dv_den;
 				float inv_all = 1.f / (p_zd * gap_den);
-				float y = z.y * (inv_all * (dv_den * gap_den)) - y_sub;
+				float y = z.y * (inv_all * (dv_den * gap_den)) - axis_cross(s, c, i);
 				if (low) {
 					y -= t->dead_ratio * (v.y * (inv_all * (z.x * gap_den)));
 				}

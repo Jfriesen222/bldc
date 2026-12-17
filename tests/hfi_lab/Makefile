@@ -42,7 +42,18 @@ check: layout both settings adapter normal geared flux-check sensorless
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low adapter
 	$(BUILD)/lab check
 	$(BUILD)/lab_low check
-	$(MAKE) slot-fit
+	$(MAKE) slot-fit axial-fit
+
+# Weak saliency with strong d-axis saturation. The transverse response
+# alone loses its restoring slope at one or more of these loads.
+.PHONY: axial-fit
+axial-fit: both
+	set -e; for exe in lab lab_low; do \
+		env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=.5 DRAG=.006 SUB=1 SLICES=3 \
+			$(BUILD)/$$exe margin <data/axial-fit.txt >$(BUILD)/axial-$$exe.csv; \
+		$(AWK) -F, 'NR>1 && !$$9 && $$10==0 && $$32 {ok++} END {if (NR!=17 || ok!=16) exit 1}' \
+			$(BUILD)/axial-$$exe.csv; \
+	done
 
 # The initial scan falls between two classifiers. An independent winding
 # sweep must confirm the sixth harmonic before any of the eight drives.

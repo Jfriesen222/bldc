@@ -186,7 +186,7 @@ typedef struct {
 #else
 			hfi_pair_t pairs[4];
 #endif
-			bool settling, fast, slot_inv;
+			bool settling, fast, slot_inv, longitudinal;
 			float armature, tilt, slot_b1, slot_b2, slot_uk;
 			uint32_t ax6_win_mult;
 		};
