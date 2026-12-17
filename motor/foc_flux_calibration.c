@@ -51,6 +51,10 @@ static bool small_response(const foc_flux_test_t *t) {
 	return t->lq * t->current < .65f * t->pm && t->lq < 2.f * t->ld;
 }
 
+static bool magnet_dominant(const foc_flux_test_t *t) {
+	return t->lq * t->current < .20f * t->pm;
+}
+
 // Align on phase A so the signs of B and C are well defined. The transverse
 // circuit acts as an electrical damper while the rotor settles.
 static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float bus, float ia, float ib, float va,
@@ -61,6 +65,12 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 	if (t->stage == ALIGN) {
 		float u = min_f(1.f, (float)n / t->ramp);
 		t->level = u * u * t->high;
+		// A strong PM rotor starting opposite the field can break away
+		// late enough to trip the current guard. Start slightly off axis
+		// and return to phase A before either DC measurement.
+		if (small_response(t) && magnet_dominant(t)) {
+			ib -= 1.2f * t->high * u * (1.f - u);
+		}
 	} else {
 		float goal = t->stage == RELEASE ? 0.f :
 				(t->stage == CHECK_SLOPE ? .69f : .38f) * t->high;
@@ -123,7 +133,7 @@ static __attribute__((noinline)) foc_flux_result align(foc_flux_test_t *t, float
 	} else if (t->stage == RELEASE) {
 		bool small = small_response(t);
 		if (small) {
-			if (t->lq * t->current < .20f * t->pm || t->resistance * t->dt > .115f * t->lq) {
+			if (magnet_dominant(t) || t->resistance * t->dt > .115f * t->lq) {
 				t->stage = DAMP;
 				t->tick = 0;
 				*alpha = *beta = 0.f;

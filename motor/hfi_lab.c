@@ -66,6 +66,7 @@ typedef struct {
 	uint32_t top, samples_ms;
 	float inv_top, span, bus;
 	float peak2, angle, snr, saliency;
+	float wind_correction;
 	unsigned error;
 	bool second;
 } drive_t;
@@ -302,8 +303,14 @@ static void pulse_gain(drive_t *d, motor_state_t *st) {
 	if (d->command.mode == HFI_PROBE_FAST) {
 		feed = hfi_cal_probe_feed(cfg, st->v_bus, st->iq_target * k);
 	} else if (d->command.mode == HFI_WIND) {
-		feed = d->est->sat.speed * (cfg->flux + st->id_target * cfg->ld);
+		// The field turns in the positive direction. A heavy rotor can
+		// lag behind, so trim excess back-EMF feedforward with the mean
+		// q error. Never reverse the feed or exceed synchronous speed.
 		k *= 1.2f;
+		float emf = d->est->sat.speed * (cfg->flux + st->id_target * cfg->ld);
+		float trim = d->wind_correction + 65.f * cfg->dt * k * (st->iq_target - q);
+		d->wind_correction = trim < -emf ? -emf : trim > 0.f ? 0.f : trim;
+		feed = emf + d->wind_correction;
 	}
 	st->vq_int = feed + cfg->resistance * st->iq_target +
 			(k - c->foc_current_kp - c->foc_current_ki * cfg->dt) * (st->iq_target - q);
@@ -528,6 +535,7 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	motor_all_state_t *m = d->motor;
 	d->ticks = 0;
 	d->other = (hfi_vec_t){0};
+	d->wind_correction = 0.f;
 	uint32_t mid = d->top / 2;
 	d->applied = d->preload = (compare_t){{mid, mid, mid}};
 	d->fixture = fixture;
