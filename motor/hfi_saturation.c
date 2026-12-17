@@ -843,7 +843,7 @@ HFI_ICODE HFI_HOT void hfi_sat_adc_v0(
 	}
 	if (UTILS_LIKELY(s->status == HFI_TRACKING || s->status == HFI_SETTLING) &&
 			(!axis_mode(s->cal.mode) || long_pulse(s, c))) {
-		if (HFI_PROBING(s) || HFI_WIND(s)) {
+		if (HFI_PROBING(s) || HFI_WIND(s) || (hfi_sat_low_side(c) && s->hold_pi)) {
 			distortion(s, c, false, abc, duty, bus);
 		} else {
 			s->v0.abc[0] = abc[0];

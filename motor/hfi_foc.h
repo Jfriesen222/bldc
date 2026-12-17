@@ -21,7 +21,7 @@
 #ifdef HW_HAS_DUAL_MOTORS
 // Above about 30 kHz (timer top below 5500 at 168 MHz) the two motors
 // cannot both run HFI in every interrupt. Each motor then runs the
-// estimator on alternate V0 interrupts, which gives a 10 kHz carrier at
+// estimator on alternate V0 interrupts, which gives 10 kHz samples at
 // 40 kHz. The flux observer above the handover speed keeps the full rate.
 #define HFI_SUBRATE_TOP_LIM 5500u
 static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
@@ -33,6 +33,17 @@ static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
 	return false;
 }
 #endif
+
+// At 24–30 kHz a dual low-side board can still sample HFI on every
+// V0. One PI update per pair cancels the carrier in the feedback current.
+static inline bool hfi_foc_pair_pi(const motor_all_state_t *m) {
+#if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_PHASE_SHUNTS)
+	return !hfi_foc_is_subrate(m) && m->p_svm_top <= 7000u;
+#else
+	(void)m;
+	return false;
+#endif
+}
 
 typedef struct {
 	hfi_sat_t sat;

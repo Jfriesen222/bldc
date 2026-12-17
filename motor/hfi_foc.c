@@ -133,8 +133,9 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 		m->m_pll_phase = m->m_phase_before_speed_est = 0.f;
 		m->m_pll_speed = m->m_speed_est_fast = m->m_speed_est_faster = 0.f;
 	}
-	h->emf_k = min_f(.38f, 1800.f * hfi_dt);
-	h->emf_k2 = min_f(.48f, 2700.f * hfi_dt);
+	const float pi_dt = hfi_foc_pair_pi(m) ? 2.f * hfi_dt : hfi_dt;
+	h->emf_k = min_f(.38f, 1800.f * pi_dt);
+	h->emf_k2 = min_f(.48f, 2700.f * pi_dt);
 	float gain = h->sat.cal.mode == HFI_AXIS_SIX ? 1.30f :
 			h->sat.cal.mode == HFI_CURVATURE ? .86f : 1.15f;
 	h->emf_gain_k = gain * h->emf_k;
@@ -497,7 +498,7 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 	// Remove its repeatable part with a soft transition through zero.
 	float dead = h->emf_dead_scale * st->v_bus;
 	float sign = clamp_abs_f(st->iq * h->inv_cur4, 1.f);
-	float fs = hfi_foc_is_subrate(m) ? (.5f * m->p_fs) : m->p_fs;
+	float fs = hfi_foc_is_subrate(m) || hfi_foc_pair_pi(m) ? .5f * m->p_fs : m->p_fs;
 	float emf = .5f * (h->vq_last + h->vq) - m->m_conf->foc_motor_r * st->iq
 			- m->p_ld * st->id * h->sat.speed - m->p_lq * (st->iq - h->iq_last) * fs - dead * sign;
 	h->vq_last = h->vq;
@@ -529,7 +530,9 @@ HFI_ICODE bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc
 		hfi_sat_adc_v7(&h->sat, &h->cfg, abc, h->duty[1], bus);
 	}
 	remember(h, true, duty);
-	if ((h->locked || h->emf_valid) && flux_active(m)) {
+	if (hfi_sat_low_side(&h->cfg) && h->sat.hold_pi) {
+		h->sat.hold_pi = false;
+	} else if ((h->locked || h->emf_valid) && flux_active(m)) {
 		accelerate(h, m);
 	}
 	if (UTILS_LIKELY(h->locked)) {

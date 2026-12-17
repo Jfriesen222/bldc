@@ -3168,6 +3168,31 @@ static inline bool hfi_sat_v0_trip(const mc_configuration *c, bool second, const
 	return false;
 }
 
+// Keep the V0 and V7 probe waveforms running between PI updates. Both
+// shunt protection and the estimator still see every physical V0 sample.
+static __attribute__((noinline)) void hfi_sat_dual_hold(
+		hfi_foc_t *h, motor_all_state_t *m, bool second, const float curr[3]) {
+	h->sat.hold_pi = true;
+	if (UTILS_UNLIKELY(hfi_sat_v0_trip(m->m_conf, second, curr) ||
+			!hfi_foc_sample(h, m, curr, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f))) {
+		mcpwm_foc_stop_pwm(second);
+		return;
+	}
+
+	motor_state_t *st = &m->m_motor_state;
+	st->phase = m->m_phase_now_observer;
+	utils_fast_sincos_better(st->phase, &st->phase_sin, &st->phase_cos);
+
+	uint32_t pwm[3];
+	if (UTILS_UNLIKELY(!hfi_foc_voltage_v0(h, m, pwm))) {
+		mcpwm_foc_stop_pwm(second);
+	} else if (second) {
+		TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
+	} else {
+		TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
+	}
+}
+
 static __attribute__((noinline)) void hfi_sat_dual_subrate_odd(
 		hfi_foc_t *sat, motor_all_state_t *m, bool is_second_motor, hfi_subrate_t *sub) {
 	const mc_configuration *c = m->m_conf;
@@ -3768,6 +3793,20 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		hfi_abc[0] = curr0;
 		hfi_abc[1] = curr1;
 		hfi_abc[2] = curr2;
+#ifdef HW_HAS_DUAL_MOTORS
+		hfi_foc_t *h = M_SAT(motor_now);
+		if (sub->odd && h->injecting && hfi_foc_pair_pi(motor_now)) {
+			sub->odd = false;
+			if (!h->transfer && motor_now->m_state == MC_STATE_RUNNING &&
+					motor_now->m_pwm_mode == FOC_PWM_ENABLED && !motor_now->m_phase_override &&
+					motor_now->m_control_mode < CONTROL_MODE_HANDBRAKE) {
+				sub->skipped = true;
+				hfi_sat_dual_hold(h, motor_now, is_second_motor, hfi_abc);
+				m_isr_motor = 0;
+				return;
+			}
+		}
+#endif
 	}
 #endif
 
@@ -4079,6 +4118,10 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #ifdef HW_HAS_DUAL_MOTORS
 			if (!sat_now->injecting) {
 				hfi_subrate_clear(sub);
+			} else if (sat_now->locked && hfi_foc_pair_pi(motor_now)) {
+				// A doublet must start on a PI update, including after
+				// a pause. Other waveforms simply alternate updates.
+				sub->odd = !sat_now->sat.carrier.paired || !(sat_now->sat.stage & 1);
 			}
 #endif
 			bool use_observer = !sat_now->injecting && !motor_now->m_phase_override;
@@ -5072,6 +5115,16 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 	if (sat->injecting) {
 		kp = hfi_sat_current_kp(&sat->sat, &sat->cfg, kp);
+#ifdef HW_HAS_DUAL_MOTORS
+		// The command can be held across two V0 intervals. Keep the
+		// proportional step below 40% of the current error over both.
+		if (hfi_foc_is_subrate(motor) || hfi_foc_pair_pi(motor)) {
+			float limit = .20f * motor->p_ld * motor->p_fs;
+			if (kp > limit) {
+				kp = limit;
+			}
+		}
+#endif
 	}
 #endif
 #ifdef FOC_FLUX_OBSERVER

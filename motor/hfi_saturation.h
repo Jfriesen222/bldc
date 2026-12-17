@@ -232,6 +232,7 @@ typedef struct {
 	int16_t missing, stage, idle, burst, rest;
 	uint8_t next, steer_ticks;
 	bool v0_only, configured, angle_unit_valid;
+	bool hold_pi; // V0 still samples and injects, with the previous PI voltage.
 #ifndef HFI_SAT_NO_PROBING
 	bool probing, wind, follow_axis;
 #endif
