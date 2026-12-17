@@ -162,11 +162,12 @@ HFI_ICODE_SINGLE static HFI_FAST hfi_vec_t angle_offset(const hfi_sat_t *s, floa
 }
 
 // Word-wide zeroing in 0-wait-state RAM that avoids newlib-nano's byte memset in ISR.
-FOC_ICODERAM static HFI_NOINLINE void zero_u32(uint32_t *p, size_t words) {
+FOC_ICODERAM static HFI_NOINLINE void clear_words(void *data, size_t bytes) {
 #if defined(__arm__) && !defined(__clang__)
-	uint32_t *end = p + words;
-	uint32_t *limit = end - 8;
-	if (p <= limit) {
+	unsigned char *p = data;
+	unsigned char *end = p + bytes;
+	if (bytes >= 32) {
+		unsigned char *limit = end - 32;
 		__asm__ volatile(
 			"movs r2, #0\n\t"
 			"movs r3, #0\n\t"
@@ -180,17 +181,16 @@ FOC_ICODERAM static HFI_NOINLINE void zero_u32(uint32_t *p, size_t words) {
 			"stmia.w %0!, {r2, r3, r4, r5, r6, r7, r8, r12}\n\t"
 			"cmp %0, %1\n\t"
 			"bls 1b\n\t"
-			: "+r"(p)
+			: "+&r"(p)
 			: "r"(limit)
 			: "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r12", "cc", "memory");
 	}
 	while (p < end) {
-		*p++ = 0;
+		__builtin_memset(p, 0, 4);
+		p += 4;
 	}
 #else
-	for (size_t i = 0; i < words; i++) {
-		p[i] = 0;
-	}
+	memset(data, 0, bytes);
 #endif
 }
 
@@ -339,7 +339,7 @@ HFI_COLD void hfi_sat_init(hfi_sat_t *s, hfi_cal_t calibration) {
 	// This also runs on the observer-to-HFI crossing. The byte loop in
 	// newlib-nano memset alone takes more than a whole PWM half-period.
 	_Static_assert(sizeof(*s) % 4 == 0, "word-sized HFI state");
-	zero_u32((uint32_t *)s, sizeof(*s) / 4);
+	clear_words(s, sizeof(*s));
 	s->cal = calibration;
 }
 
@@ -1259,10 +1259,13 @@ HFI_COLD static void restart_scan(hfi_sat_t *s) {
 	_Static_assert(sizeof(*w) % 4 == 0, "word-sized sweep");
 	if (w->sent <= 8) {
 		// Pilot reset only touched blocks[0] and the scalar tail after blocks[3].
-		zero_u32((uint32_t *)&w->blocks[0], sizeof(w->blocks[0]) / 4);
-		zero_u32((uint32_t *)&w->linkage, (sizeof(*w) - offsetof(hfi_sweep_t, linkage)) / 4);
+		_Static_assert(sizeof(w->blocks[0]) % 4 == 0, "word-sized block");
+		_Static_assert(offsetof(hfi_sweep_t, linkage) % 4 == 0, "word-aligned sweep tail");
+		clear_words(&w->blocks[0], sizeof(w->blocks[0]));
+		size_t start = offsetof(hfi_sweep_t, linkage);
+		clear_words((unsigned char *)w + start, sizeof(*w) - start);
 	} else {
-		zero_u32((uint32_t *)w, sizeof(*w) / 4);
+		clear_words(w, sizeof(*w));
 	}
 	s->sweep.emf = (hfi_vec_t){0};
 	s->sweep.stage = s->sweep.width = 0;
@@ -1273,7 +1276,7 @@ HFI_COLD static void restart_scan(hfi_sat_t *s) {
 // Word stores also reset every pair validity flag before transitioning.
 HFI_COLD static void start_carrier(hfi_sat_t *s, const hfi_settings_t *c) {
 	_Static_assert(sizeof(s->carrier) % 4 == 0, "word-sized carrier");
-	zero_u32((uint32_t *)&s->carrier, sizeof(s->carrier) / 4);
+	clear_words(&s->carrier, sizeof(s->carrier));
 	s->v0.bus = 0.f;
 	s->carrier.zero[0] = s->current;
 	prepare_window(s, c);
@@ -2604,9 +2607,11 @@ HFI_COLD bool hfi_sat_valid(const hfi_settings_t *c, hfi_cal_t cal) {
 	// dt, current, ld, lq, flux, resistance, deadtime, sample_limit, startup, run, gain.
 	static const float lo[11] = {1e-6f, .01f, 1e-9f, 0.f, 1e-8f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 	static const float hi[11] = {.01f, 1e5f, 10.f, 10.f, 100.f, 1e30f, 1e30f, 1e30f, 1e30f, 1e30f, 1e30f};
-	const float *p = &c->dt;
+	_Static_assert(offsetof(hfi_settings_t, run_scale) == sizeof(lo), "update HFI input bounds");
+	const unsigned char *p = (const unsigned char *)c;
 	for (int i = 0; i < 11; i++) {
-		float v = p[i];
+		float v;
+		__builtin_memcpy(&v, p + sizeof(v) * i, sizeof(v));
 		if (!finite_f(v) || v < lo[i] || v > hi[i]) {
 			return false;
 		}
