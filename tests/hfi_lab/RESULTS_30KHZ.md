@@ -22,14 +22,16 @@ At the measured wizard current the 27 refusals were the four controls with no us
 
 The separate speed plan starts with a seeded angle and speed and uses a dynamometer. It tests tracking under heat, field weakening, braking and load reversals. It does not test blind acquisition. The regular observer got the same motion commands as the reference cases.
 
-| Method | Fixed 30 kHz passes / 7,452 | All distinct passes / 15,948 | Losses of lock, all rates |
+| Method | Fixed 30 kHz passes / 7,488 | All distinct passes / 15,984 | Losses of lock, all rates |
 |---|---:|---:|---:|
-| Stock | 5,029 | 10,199 | 4,155 |
-| Stock with matched settings | 5,297 | 10,726 | 4,151 |
-| Fitted saturation | 7,227 | 15,397 | 0 |
-| Encoder reference | 7,258 | 15,340 | 0 |
+| Stock | 5,030 | 10,200 | 4,189 |
+| Stock with matched settings | 5,298 | 10,730 | 4,190 |
+| Fitted saturation | 7,258 | 15,426 | 0 |
+| Encoder reference | 7,294 | 15,508 | 0 |
 
-The aggregate combines the 30 kHz and per-machine rate plans, counting 6,480 identical records once per method. It includes rates outside the on-board HFI calibration range. All methods use the same pass limits including current, which can reject an encoder run with perfect angle. The fitted observer had 297 exits from the available magnetic maps and 254 other misses. A map exit gives no evidence of tracking after the exit. For the two new configurations combined the fitted observer passed all 288 distinct drives. Those results cannot establish the saturation curve of either real motor.
+The aggregate combines the 30 kHz and per-machine rate plans. It counts the 6,480 overlapping cases once per method and includes rates outside the on-board HFI calibration range. All methods use the same pass limits including current, which can reject an encoder run with perfect angle. The fitted observer had 300 exits from the available magnetic maps and 258 other misses. A map exit gives no evidence of tracking after the exit. For the two new configurations combined the fitted observer passed all 288 distinct drives. Those results cannot establish the saturation curve of either real motor.
+
+The final replay regenerates all calibration inputs from the same firmware as the drive. It includes the 36 low-side Baldor drives that had been skipped when the older ramp stopped before the 70% crossing. The command plan contains all 104 models on both layouts, with three noise conditions and twelve drives per calibration.
 
 ## Reproduce on the host
 
