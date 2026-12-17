@@ -852,22 +852,19 @@ void mcpwm_foc_update_duty_norm(void) {
 }
 
 void mcpwm_foc_set_configuration(mc_configuration *configuration) {
+	motor_all_state_t *motor = (motor_all_state_t*)get_motor_now();
+	motor->m_conf = configuration;
+	foc_precalc_values(motor);
+
 #ifdef HFI_SAT_FOC
-	{
-		motor_all_state_t *m_cfg = (motor_all_state_t*)get_motor_now();
-		hfi_foc_t *sat = M_SAT(m_cfg);
-		// The injected carrier was set up for the old values. Above the
-		// handover speed the motor keeps running, as it does without HFI.
-		if (sat->injecting) {
-			utils_sys_lock_cnt();
-			mcpwm_foc_stop_pwm(m_cfg != &m_motor_1);
-			utils_sys_unlock_cnt();
-		}
-		sat->scanned = false;
+	// Current limits can be updated over CAN while holding torque.
+	// Stop only when the running injection no longer matches the motor.
+	utils_sys_lock_cnt();
+	if (!hfi_foc_reconfigure(M_SAT(motor), motor)) {
+		mcpwm_foc_stop_pwm(motor != &m_motor_1);
 	}
+	utils_sys_unlock_cnt();
 #endif
-	get_motor_now()->m_conf = configuration;
-	foc_precalc_values((motor_all_state_t*)get_motor_now());
 
 	// Below we check if anything in the configuration changed that requires stopping the motor.
 

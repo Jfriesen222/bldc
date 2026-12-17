@@ -66,6 +66,8 @@ bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_coun
 // Refuse the sensor mode when it is written, not when the motor fails to start.
 bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count);
 
+// After foc_precalc_values. False means the running carrier must stop.
+bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m);
 void hfi_foc_reset(hfi_foc_t *h);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);

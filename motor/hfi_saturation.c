@@ -260,12 +260,7 @@ HFI_COLD float hfi_sat_reference(const hfi_settings_t *c, float limit, float vol
 }
 
 HFI_COLD void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal) {
-	// Separate measurements on a round rotor can disagree in the
-	// last percent. Leave the axis decision to the directional scan.
-	// A resolved negative gap is unsupported and will fail validation.
-	if (c->ld > c->lq && c->ld <= 1.01f * c->lq) {
-		c->ld = c->lq = .5f * (c->ld + c->lq);
-	}
+	hfi_sat_normalize_axes(&c->ld, &c->lq);
 	// Standalone probes have a conservative bound. The FOC adapter
 	// supplies the configured absolute current limit for normal drive.
 	c->sample_limit = 4.f * c->current;

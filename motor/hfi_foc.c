@@ -54,6 +54,38 @@ HFI_COLD_OS void hfi_foc_reset(hfi_foc_t *h) {
 	h->scanned = false;
 }
 
+HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *m) {
+	const mc_configuration *c = m->m_conf;
+	h->crossover = clip_f(RPM2RADPS_f(c->foc_sl_erpm_hfi), 30.f, 340.f);
+	h->r_inv_pm = (flux_active(m) ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
+	h->emf_dead_scale = .35e-6f * c->foc_dt_us * c->foc_f_zv;
+}
+
+// Compare with the running carrier. The configuration may have been
+// overwritten in place, so comparing two configuration pointers is unsafe.
+HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
+	const mc_configuration *c = m->m_conf;
+	const hfi_settings_t *cfg = &h->cfg;
+	const hfi_cal_t *cal = &h->sat.cal;
+	bool sub = hfi_foc_is_subrate(m);
+	float ld = m->p_ld;
+	float lq = m->p_lq;
+	hfi_sat_normalize_axes(&ld, &lq);
+	update_crossover(h, m);
+	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 &&
+			cfg->dt == (sub ? 2.f * m->p_dt : m->p_dt) && cfg->spare_v7 == sub &&
+			cfg->ld == ld && cfg->lq == lq && cfg->flux == c->foc_motor_flux_linkage &&
+			cfg->resistance == c->foc_motor_r && cfg->sample_limit == c->l_abs_current_max &&
+			cfg->current == c->foc_hfi_sat_current && cfg->gain == c->foc_hfi_sat_gain &&
+			cfg->run_scale == c->foc_hfi_sat_scale && cal->mode + 1 == c->foc_hfi_sat_mode &&
+			cal->invert == c->foc_hfi_sat_invert && cal->a == c->foc_hfi_sat_a && cal->b == c->foc_hfi_sat_b) {
+		return true;
+	}
+	h->scanned = false;
+	return !h->injecting;
+}
+
 // Start with a zero-voltage pair on the stationary motor. On a falling
 // speed crossing use the existing observer pole and keep the PI running.
 HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime, bool moving) {
@@ -87,7 +119,6 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 	h->ceiling_s3 = h->ceiling * (float)SQRT3_BY_2;
 	h->inv_vbus = 1.f / st->v_bus;
 	h->reserve_base = .5f * cfg->run * (2.f * (float)SQRT3_BY_2);
-	h->r_inv_pm = (flux_active(m) ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
 	h->mod_mag = 0.f;
 	for (int i = 0; i < 3; i++) {
 		h->duty[0][i] = h->duty[1][i] = .5f;
@@ -108,7 +139,6 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 			h->sat.cal.mode == HFI_CURVATURE ? .86f : 1.15f;
 	h->emf_gain_k = gain * h->emf_k;
 	h->inv_cur4 = 4.f / cfg->current;
-	h->emf_dead_scale = .35e-6f * c->foc_dt_us * c->foc_f_zv;
 	h->lq_inv_pm = m->p_lq * m->p_flux_linkage_inv;
 	h->emf_valid = moving && flux_active(m);
 	if (h->emf_valid) {
@@ -313,8 +343,7 @@ HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadt
 // Startup and handover, kept out of hfi_foc_sample so that it stays small in RAM.
 HFI_COLD_OS static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, float deadtime) {
 	if (!h->injecting) {
-		h->crossover = RPM2RADPS_f(m->m_conf->foc_sl_erpm_hfi);
-		h->crossover = max_f(30.f, min_f(340.f, h->crossover));
+		update_crossover(h, m);
 		if (h->coast_time > 0.f ? catch_rotor(h, m) : fabsf(m->m_speed_est_fast) > 75.f) {
 			h->observer = true;
 			return true;

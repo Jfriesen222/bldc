@@ -288,6 +288,15 @@ hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, hfi_vec_t 
 // Store this current with the profile, including when drive limits rise.
 float hfi_sat_reference(const hfi_settings_t *c, float limit, float volts);
 
+// Independent measurements of a round rotor can disagree in the last
+// percent. Let the scan decide the axis in that case. A larger negative
+// gap is unsupported and fails validation.
+static inline void hfi_sat_normalize_axes(float *ld, float *lq) {
+	if (*ld > *lq && *ld <= 1.01f * *lq) {
+		*ld = *lq = .5f * (*ld + *lq);
+	}
+}
+
 // Use the motor measurements and automatic profile (zero for a first
 // scan). The only optional adjustments are running voltage and gain.
 void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal);

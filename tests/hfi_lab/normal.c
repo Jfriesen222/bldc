@@ -151,6 +151,27 @@ static double error(void) {
 	return remainder(d.motor.m_motor_state.phase - sample_theta, 2.0 * M_PI) * 180. / M_PI;
 }
 
+static void check_reconfigure(void) {
+	// A CAN limit write must not interrupt torque. Replacing a
+	// measured motor parameter or profile must stop this carrier.
+	mc_configuration *c = &d.conf;
+	float limit = c->l_in_current_max;
+	c->l_in_current_max -= 1.f;
+	foc_precalc_values(&d.motor);
+	assert(hfi_foc_reconfigure(&m_sat, &d.motor));
+	assert(m_sat.scanned && m_sat.injecting);
+	hfi_foc_t probe = m_sat;
+	c->foc_hfi_sat_invert = !c->foc_hfi_sat_invert;
+	assert(!hfi_foc_reconfigure(&probe, &d.motor) && !probe.scanned);
+	c->foc_hfi_sat_invert = !c->foc_hfi_sat_invert;
+	c->foc_motor_l *= 2.f;
+	foc_precalc_values(&d.motor);
+	assert(!hfi_foc_reconfigure(&probe, &d.motor));
+	c->foc_motor_l *= .5f;
+	c->l_in_current_max = limit;
+	foc_precalc_values(&d.motor);
+}
+
 static void run(int rate, int direction, bool ramp, int observer) {
 	setup(.81f * direction, rate, observer);
 	plant.driven = true;
@@ -171,6 +192,7 @@ static void run(int rate, int direction, bool ramp, int observer) {
 		if (!lock && m_sat.locked) {
 			lock = n;
 			assert(m_sat.scanned);
+			check_reconfigure();
 		}
 		if (lock) {
 			assert(m_sat.scanned);
