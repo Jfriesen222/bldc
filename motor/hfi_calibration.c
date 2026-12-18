@@ -6,6 +6,8 @@
 #include "utils_math.h"
 #include <stddef.h>
 #define PASSES 5
+#define WIND_ALIGN_BIAS .4f
+#define WIND_RAMP_TIME .48f
 
 typedef struct {
 	// Gram matrix with two right-hand sides. Reused for each pulse train.
@@ -527,7 +529,7 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 			forward > fabsf(chi) * PASSES * .12f;
 	bool faint = !direct && forward > .62f * peak && peak > .003f * PASSES && peak < .017f * PASSES && chi < .02f;
 	if ((chi > .012f && (reversed || flat)) || faint) {
-		return confirm_axis(d, result, chi, faint ? HFI_SAT_D_BIAS : .4f);
+		return confirm_axis(d, result, chi, faint ? HFI_SAT_D_BIAS : WIND_ALIGN_BIAS);
 	}
 	// The backward slot term and forward saliency can nearly cancel at a
 	// sampled position. A strong directional lag is independent evidence
@@ -593,7 +595,7 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 
 typedef struct {
 	fit_t fit;
-	float si, co, s2, c2, angle, next, speed, q, bias;
+	float si, co, s2, c2, angle, next, speed, q, bias, rise;
 	int n, ramp;
 } wind_t;
 
@@ -618,11 +620,11 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	if (i >= 3 * n + w->ramp || s->status != HFI_TRACKING) {
 		return (hfi_drive_t){.mode = HFI_END};
 	}
-	const float time0 = .48f;
+	const float time0 = WIND_RAMP_TIME;
 	float t = i * c->dt;
 	float z = t + time0;
 	float u = (i - 3 * n) * c->dt;
-	float scale = smooth((z - .06f) / (.57f * time0)) * smooth(1.f - (u - .06f) / (.57f * time0));
+	float scale = smooth((z - .06f) / w->rise) * smooth(1.f - (u - .06f) / w->rise);
 	float id = w->bias * smooth(z / .04f) * smooth((time0 - u) / .04f);
 	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * (w->bias > .3f ? .395f : .51f) * wave(27.f * speed * t).y : 0;
 	s->angle = w->angle = w->next;
@@ -643,16 +645,18 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	hfi_sat_t *s = d->state;
 	const hfi_settings_t *c = d->cfg;
 	float a = s->angle + (r->invert ? (float)M_PI : 0.f);
-	// A strongly salient motor with reversed tilt can lose the field
-	// under gearbox drag. Increase the synchronizing torque for the
-	// sweep while keeping peak vector current below the tilt test.
+	// A nearly round rotor can fall behind the winding field. Preserve
+	// the stronger bias requested by confirm_axis and use more of the
+	// existing ramp interval to accelerate before measuring the harmonic.
+	bool round_axis = c->ld > .965f * c->lq;
+	bool align = round_axis && bias == WIND_ALIGN_BIAS;
 	float speed = 100.f;
 	int n = (int)(4.f * (float)M_PI / (speed * c->dt) + .5f);
 	speed = 4.f * (float)M_PI / (n * c->dt);
 	hfi_sat_init(s, (hfi_cal_t){0});
 	s->status = HFI_TRACKING;
 	s->wind = true;
-	if (c->ld > .965f * c->lq && r->a > -.005f && r->a < .018f) {
+	if (round_axis && !align && r->a > -.005f && r->a < .018f) {
 		// On a nearly round rotor the stationary tilt can be smaller
 		// than its measurement error. Resolve its sign from the sweep.
 		r->a = max_f(0.f, r->a);
@@ -667,8 +671,8 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 		s->wind_voltage = min_f(.235f * step, 8.f * d->bus * c->deadtime / c->dt);
 	}
 	s->saliency = .15f;
-	wind_t w = {.next = a, .speed = speed, .n = n, .ramp = ceil_i(.48f / c->dt),
-			.bias = bias};
+	wind_t w = {.next = a, .speed = speed, .n = n, .ramp = ceil_i(WIND_RAMP_TIME / c->dt),
+			.bias = bias, .rise = align ? .40f : .57f * WIND_RAMP_TIME};
 	if (!play(d, wind_step, &w)) {
 		return HFI_CAL_ABORTED;
 	}
