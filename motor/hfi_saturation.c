@@ -477,6 +477,15 @@ HFI_COLD static void prepare_window(hfi_sat_t *s, const hfi_settings_t *c) {
 	// Overlaps the first carrier field of the slot, rotating and echo modes.
 	if (s->cal.mode == HFI_AXIS_SIX) {
 		s->carrier.ax6_win_mult = hfi_sat_ax6_win_mult(s, hfi_sat_low_side(c));
+		// Low saliency needs a larger d bias to resolve the axis when
+		// the sweep measured enough cross saturation. A weak mixed
+		// response needs less bias to see the voltage on a reversal.
+		if (s->saliency < .023f && s->cal.a >= HFI_SAT_WEAK_SLOPE) {
+			s->carrier.slot_inv = s->saliency < -.018f;
+			s->carrier.bias = s->carrier.slot_inv ? .95f : .4f;
+		} else {
+			s->carrier.bias = hfi_sat_weak_axis(s) ? .05f : (s->cal.a < -.005f ? .14f : HFI_SAT_D_BIAS);
+		}
 	} else if (s->cal.mode == HFI_ROTATING) {
 		prepare_tilt(s);
 	}
@@ -724,11 +733,9 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	if (s->wide_deadtime || (a < -.005f && sal < .29f)) {
 		p->limit = min_c(p->limit, 290.f);
 	}
-	bool inverted = mode == HFI_AXIS_SIX && sal < -.018f && a > .024f;
-	t->slot_inv = inverted;
-	t->slot_b1 = (inverted ? 1.65f : .95f) * b;
+	t->slot_b1 = (t->slot_inv ? 1.65f : .95f) * b;
 	t->slot_b2 = mode == HFI_AXIS_SIX ? 0.f : 1.65f * fabsf(t->slot_b1);
-	t->slot_uk = inverted ? .43f : .7f;
+	t->slot_uk = t->slot_inv ? .43f : .7f;
 	if (t->longitudinal) {
 		// A biased winding sweep can resolve a larger cross derivative
 		// than the stationary scan. Reciprocity gives the quadratic
@@ -943,14 +950,8 @@ static HFI_NOINLINE void adc_v7_bias(
 	float active = clip_f(max_f(
 			fabsf(s->target) * ((ax6 ? 30.f : 12.f) * s->inv_current),
 			(fabsf(s->speed) - (ax6 ? 5.f : 8.f)) * (ax6 ? .2f : .08f)), 0.f, 1.f);
-	float bias = .06f;
+	float bias = ax6 ? s->carrier.bias : .06f;
 	if (ax6) {
-		// On a weakly saturated axis, a full bias masks the q-voltage
-		// change when torque reverses. Retain a quarter of the bias.
-		bias = hfi_sat_weak_axis(s) ? .05f : (s->cal.a < -.005f ? .14f : HFI_SAT_D_BIAS);
-		if (s->saliency < .023f && s->cal.a > .024f) {
-			bias = s->saliency < -.018f ? .95f : .4f;
-		}
 		active = .25f + .75f * active;
 	}
 	float desired = active * bias * c->current;

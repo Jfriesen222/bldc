@@ -853,8 +853,8 @@ HFI_ICODE bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 
 // HFI follows the pole well at rest but lags on a fast reversal. Estimate
 // back EMF from the q-axis voltage balance over the preceding PWM period.
-// Only feed the change in filtered speed into the tracker. A steady error
-// in R, Lq or the bridge drop must never integrate into a false angle.
+// Use the change in filtered speed to reject steady voltage errors.
+// A strongly biased slot tracker also needs damping near standstill.
 HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 		hfi_foc_t *h, const motor_all_state_t *m) {
 	const motor_state_t *st = &m->m_motor_state;
@@ -871,6 +871,15 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 	// Remove its repeatable part with a soft transition through zero.
 	float dead = h->emf_dead_scale * bus;
 	float sign = iq * h->inv_cur4;
+	float bias_weight = 0.f;
+	if (UTILS_UNLIKELY(h->sat.cal.mode == HFI_AXIS_SIX && h->sat.carrier.bias > HFI_SAT_D_BIAS)) {
+		// At light torque the d bias dominates. A q reversal need not
+		// reverse the bridge drop. Fade the sign correction back in
+		// as torque current approaches the calibration current.
+		float q = h->sat.target * h->sat.inv_current;
+		bias_weight = clip_f(2.f * (1.f - q * q), 0.f, 1.f);
+		sign *= 1.f - bias_weight;
+	}
 	if (sign < 1.f) {
 		dead = sign <= -1.f ? -dead : dead * sign;
 	}
@@ -885,6 +894,11 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 	h->emf_speed += change;
 	float diff = h->emf_diff + change;
 	h->emf_diff = h->emf_decay * diff;
+	if (UTILS_UNLIKELY(bias_weight > 0.f)) {
+		// With little restoring slope near a slot, the PLL can drift
+		// even at standstill. Damp it toward the voltage estimate.
+		diff += .15f * bias_weight * (h->emf_speed - spd * (1.f / EMF_INNOVATION_LIMIT));
+	}
 	if (UTILS_UNLIKELY(fabsf(diff) > 1.f)) {
 		diff = diff > 0.f ? 1.f : -1.f;
 	}

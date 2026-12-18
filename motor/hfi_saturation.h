@@ -51,6 +51,7 @@ static inline bool hfi_sat_tuning_valid(float gain, float scale) {
 // identifying the axis under load. The single-harmonic tracker retains
 // this operating point because its saliency at zero bias can vanish.
 #define HFI_SAT_D_BIAS .20f
+#define HFI_SAT_WEAK_SLOPE .02f
 
 typedef struct {
 	float x, y;
@@ -344,7 +345,7 @@ hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, hfi_vec_t 
 float hfi_sat_reference(const hfi_settings_t *c, float limit, float volts);
 
 static inline bool hfi_sat_weak_axis(const hfi_sat_t *s) {
-	return s->cal.a >= 0.f && s->cal.a < .02f && s->ld_over_lq > .97f;
+	return s->cal.a >= 0.f && s->cal.a < HFI_SAT_WEAK_SLOPE && s->ld_over_lq > .97f;
 }
 
 // Independent measurements of a round rotor can disagree in the last
