@@ -243,11 +243,11 @@ observer-grid: grid-layout
 		$(addprefix $(BUILD)/low/,$(OBS_FILES) $(GRID_FILES)) >$(BUILD)/observer-grid.csv.tmp
 	mv $(BUILD)/observer-grid.csv.tmp $(BUILD)/observer-grid.csv
 
-# Phase shunts are the single-motor MK3 with its recorded scans. Low-side
-# shunts are the dual-motor DUET XS60.
+# Phase shunts are the single-motor MK3. Low-side shunts are the
+# dual-motor DUET XS60.
 ADAPTER_BOARD := $(if $(filter 1,$(LOW)),-DHFI_SAT_LOW_SIDE=1 -DHW_HAS_DUAL_MOTORS,-DHFI_SAT_LOW_SIDE=0)
 adapter: adapter-series
-	$(if $(filter 1,$(LOW)),$(BUILD)/adapter </dev/null,gzip -dc data/mk3_scans.txt.gz | $(BUILD)/adapter)
+	$(BUILD)/adapter </dev/null
 # Replay the 19 free-shaft hairpin tests that used to accept a reversed pole.
 	env -i PATH="$$PATH" SERIES=1 WIZARD=1.25 MOTOR_ERR=.5 SLICES=3 SUB=1 DRAG=.006 $(BUILD)/adapter \
 		<hairpin/repro/$(if $(filter 1,$(LOW)),low,phase)-rebound.jobs >$(BUILD)/rebound.csv

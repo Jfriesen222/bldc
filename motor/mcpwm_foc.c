@@ -3157,153 +3157,75 @@ static inline void read_phase_currents(motor_all_state_t *motor_now,
 #ifdef HFI_SAT_FOC
 // A lost sample or an uncertain pole invalidates this measurement. Release
 // the bridge so the next command starts with a new coast check and scan.
-static __attribute__((cold)) void hfi_stop(bool second, hfi_status_t reason) {
+static __attribute__((cold)) void hfi_stop(bool second) {
 	mcpwm_foc_stop_pwm(second);
-	if (reason == HFI_OVER_CURRENT) {
-		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, second, true);
-	}
 }
 
-#ifdef HW_HAS_DUAL_MOTORS
-static inline bool hfi_sat_dual_running(const motor_all_state_t *m) {
+static inline bool hfi_sat_running(const motor_all_state_t *m) {
 	return m->m_state == MC_STATE_RUNNING &&
 			m->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
 			!m->m_phase_override && m->m_control_mode < CONTROL_MODE_HANDBRAKE;
 }
 
-// A held PI still has a physical V0 sample. Preserve the fast
-// vector-current trip without advancing the filtered PI currents.
-// The squared Clarke norm below is multiplied by nine on both sides.
-static inline bool hfi_sat_v0_trip(const mc_configuration *c, bool second, const float curr[3]) {
-	if (c->l_slow_abs_current) {
-		return false;
-	}
-	float a = 2.f * curr[0] - curr[1] - curr[2];
-	float b = curr[1] - curr[2];
-	if (UTILS_UNLIKELY(a * a + 3.f * b * b > 9.f * SQ(c->l_abs_current_max))) {
-		hfi_stop(second, HFI_OVER_CURRENT);
-		return true;
-	}
-	return false;
-}
-
-// Keep the V0 and V7 probe waveforms running between PI updates. Both
-// shunt protection and the estimator still see every physical V0 sample.
-FOC_ICODERAM static inline void hfi_sat_dual_hold(
-		hfi_foc_t *h, motor_all_state_t *m, bool second) {
-	// The sample and PWM compares can share stack space.
-	{
-		const mc_configuration *conf_now = m->m_conf;
-		timeout_feed_WDT(THREAD_MCPWM);
-		float curr[3];
-		read_phase_currents(m, conf_now, second, &curr[0], &curr[1], &curr[2]);
-
-		h->sat.hold_pi = true;
-		if (UTILS_UNLIKELY(hfi_sat_v0_trip(conf_now, second, curr))) {
-			return;
-		}
-		if (UTILS_UNLIKELY(!hfi_foc_sample(h, m, curr, GET_INPUT_VOLTAGE(), HW_DEAD_TIME_NSEC * 1e-9f))) {
-			hfi_stop(second, h->sat.status);
-			return;
-		}
-	}
-
-	motor_state_t *st = &m->m_motor_state;
-	st->phase = m->m_phase_now_observer;
-	if (UTILS_UNLIKELY(!h->sat.angle_unit_valid ||
-			fabsf(st->phase - h->sat.angle_unit_ref) > 0.15f)) {
-		utils_fast_sincos_call(st->phase, &st->phase_sin, &st->phase_cos);
-		hfi_sat_set_unit(&h->sat, st->phase_cos, st->phase_sin);
-	}
-
+// The carrier returns between V7 and the next V0. Phase shunts also
+// sample its peak here.
+FOC_ICODERAM static void hfi_sat_v7_write(hfi_foc_t *h, motor_all_state_t *m, bool second, float curr[3]) {
+	(void)second;
+	(void)curr;
 	uint32_t pwm[3];
-	if (UTILS_UNLIKELY(!hfi_foc_voltage_v0(h, m, pwm))) {
-		hfi_stop(second, HFI_NO_ROOM);
-	} else {
-		TIMER_UPDATE_DUTY(second ? TIM8 : TIM1, pwm[0], pwm[1], pwm[2]);
-	}
-}
-
-// Hold only the current PI. Every V0 still measures and injects.
-FOC_ICODERAM static inline bool hfi_sat_dual_try_hold(motor_all_state_t *m, bool second) {
-	hfi_foc_t *h = M_SAT(m);
-	if (h->pi_step != HFI_PI_HOLD) {
-		return false;
-	}
-	// A lower live duty limit can invalidate the voltage we would hold.
-	// Recompute the fundamental and the probe together on this V0.
-	if (UTILS_UNLIKELY(foc_calibration_motor == m ||
-			!hfi_sat_dual_running(m) || !h->injecting || h->transfer || m->m_pwm_mode != FOC_PWM_ENABLED ||
-			h->ceiling_s3 > m->m_conf->l_max_duty * (float)SQRT3_BY_2)) {
-		return false;
-	}
-	h->pi_step = HFI_PI_RESUME;
-	hfi_sat_dual_hold(h, m, second);
-	m_isr_motor = 0;
-	return true;
-}
-
-#ifdef HW_HAS_PHASE_SHUNTS
-static inline void hfi_sat_dual_currents(const mc_configuration *c, bool second, float curr[3]) {
-	if (second) {
-		curr[0] = (GET_CURRENT1_M2() - c->foc_offsets_current[0]) * FAC_CURRENT1_M2;
-		curr[1] = (GET_CURRENT2_M2() - c->foc_offsets_current[1]) * FAC_CURRENT2_M2;
-		curr[2] = (GET_CURRENT3_M2() - c->foc_offsets_current[2]) * FAC_CURRENT3_M2;
-	} else {
-		curr[0] = (GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1;
-		curr[1] = (GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2;
-		curr[2] = (GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3;
-	}
-}
-#endif
-
-static __attribute__((noinline)) void hfi_sat_dual_v7_reenter(
-		hfi_foc_t *sat, motor_all_state_t *m, bool is_other_m1) {
-	if (UTILS_UNLIKELY(!hfi_sat_dual_running(m))) {
-		hfi_foc_reset(sat);
-		return;
-	}
-	if (!hfi_foc_reenter(sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
-		hfi_stop(!is_other_m1, sat->sat.status);
-	}
-}
+	hfi_foc_voltage_v7(h, m, pwm);
+#ifdef HW_HAS_DUAL_MOTORS
+	TIMER_UPDATE_DUTY(second ? TIM8 : TIM1, pwm[0], pwm[1], pwm[2]);
 #else
-FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_v7_isr(motor_all_state_t *m) {
-	const mc_configuration *c = m->m_conf;
-	if (UTILS_UNLIKELY(m->m_state != MC_STATE_RUNNING || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
-			m->m_phase_override || m->m_control_mode >= CONTROL_MODE_HANDBRAKE)) {
-		hfi_foc_reset(&m_sat);
-		return;
-	}
-	if (UTILS_UNLIKELY(m_sat.observer)) {
-		if (!hfi_foc_reenter(&m_sat, m, HW_DEAD_TIME_NSEC * 1e-9f)) {
-			hfi_stop(false, m_sat.sat.status);
-		}
-		return;
-	}
-	uint32_t pwm[3];
-	if (UTILS_UNLIKELY(!hfi_foc_voltage(&m_sat, m, true, pwm))) {
-		hfi_stop(false, HFI_NO_ROOM);
-		return;
-	}
 	TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
 #ifdef HW_HAS_DUAL_PARALLEL
 	// Both bridges drive the same phases. They must never differ.
 	TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
 #endif
-#ifdef HW_HAS_PHASE_SHUNTS
-	float current[3] = {
-		(GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1,
-		(GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2,
-		(GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3
-	};
-	const float *curr_ptr = current;
-#else
-	const float *curr_ptr = NULL;
 #endif
-	if (UTILS_UNLIKELY(!hfi_foc_seven(&m_sat, m, curr_ptr, GET_INPUT_VOLTAGE(), pwm))) {
-		hfi_stop(false, m_sat.sat.status);
+#ifdef HW_HAS_PHASE_SHUNTS
+	const mc_configuration *c = m->m_conf;
+#ifdef HW_HAS_DUAL_MOTORS
+	if (second) {
+		curr[0] = (GET_CURRENT1_M2() - c->foc_offsets_current[0]) * FAC_CURRENT1_M2;
+		curr[1] = (GET_CURRENT2_M2() - c->foc_offsets_current[1]) * FAC_CURRENT2_M2;
+		curr[2] = (GET_CURRENT3_M2() - c->foc_offsets_current[2]) * FAC_CURRENT3_M2;
+		return;
 	}
+#endif
+	curr[0] = (GET_CURRENT1() - c->foc_offsets_current[0]) * FAC_CURRENT1;
+	curr[1] = (GET_CURRENT2() - c->foc_offsets_current[1]) * FAC_CURRENT2;
+	curr[2] = (GET_CURRENT3() - c->foc_offsets_current[2]) * FAC_CURRENT3;
+#endif
+}
+
+// After the compare write. With the observer in charge V7 only decides
+// when to return to injection.
+static void hfi_sat_v7_finish(hfi_foc_t *h, motor_all_state_t *m, bool second, bool wrote, const float curr[3]) {
+	if (wrote) {
+#ifdef HW_HAS_PHASE_SHUNTS
+		hfi_foc_seven(h, m, curr);
+#else
+		(void)curr;
+		hfi_foc_seven(h, m, NULL);
+#endif
+	} else if (h->observer && !hfi_foc_reenter(h, m)) {
+		hfi_stop(second);
+	}
+}
+
+#ifndef HW_HAS_DUAL_MOTORS
+FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_v7_isr(motor_all_state_t *m) {
+	if (UTILS_UNLIKELY(!hfi_sat_running(m))) {
+		hfi_foc_reset(&m_sat);
+		return;
+	}
+	float curr[3];
+	bool wrote = m_sat.injecting;
+	if (wrote) {
+		hfi_sat_v7_write(&m_sat, m, false, curr);
+	}
+	hfi_sat_v7_finish(&m_sat, m, false, wrote, curr);
 }
 #endif
 #endif
@@ -3413,47 +3335,26 @@ FOC_ICODERAM static __attribute__((noinline)) void mcpwm_foc_adc_int_dual(
 	if (UTILS_UNLIKELY(foc_calibration_motor == motor_other)) {
 		foc_calibration_adc(true, NULL);
 	}
-	hfi_foc_t *pending_v7 = NULL;
-	uint32_t pwm[3];
-	const float *samples = NULL;
-#ifdef HW_HAS_PHASE_SHUNTS
-	float current[3];
-#endif
+	// Write the peer's compares before this motor's control, which can
+	// run past the peer's timer update.
+	float curr[3];
 	const bool injecting = sat_other->injecting;
-	if (injecting) {
-		if (UTILS_UNLIKELY(!hfi_sat_dual_running(motor_other))) {
-			hfi_foc_reset(sat_other);
-		} else if (UTILS_UNLIKELY(!hfi_foc_voltage_v7(sat_other, motor_other, pwm))) {
-			hfi_stop(!is_second_motor, HFI_NO_ROOM);
-		} else {
-			TIMER_UPDATE_DUTY(is_second_motor ? TIM1 : TIM8, pwm[0], pwm[1], pwm[2]);
-			pending_v7 = sat_other;
-#ifdef HW_HAS_PHASE_SHUNTS
-			hfi_sat_dual_currents(motor_other->m_conf, !is_second_motor, current);
-			samples = current;
-#endif
-		}
-	} else if (UTILS_UNLIKELY(sat_other->observer)) {
-		// No preload on re-entry. V0 may reset the observer before the final check.
-		pwm[0] = pwm[1] = pwm[2] = 0;
-		pending_v7 = sat_other;
+	bool pending = injecting || sat_other->observer;
+	if (pending && UTILS_UNLIKELY(!hfi_sat_running(motor_other))) {
+		hfi_foc_reset(sat_other);
+		pending = false;
+	} else if (injecting) {
+		hfi_sat_v7_write(sat_other, motor_other, !is_second_motor, curr);
 	}
 
 	adc_int_modulation(motor_now, motor_other, is_second_motor, injecting);
 #ifdef HW_HAS_DUAL_PARALLEL
 	m_isr_motor = 1;
 #endif
-	if (!hfi_sat_dual_try_hold(motor_now, is_second_motor)) {
-		control_loop(motor_now, is_second_motor, false);
-	}
+	control_loop(motor_now, is_second_motor, false);
 
-	if (pending_v7) {
-		if (UTILS_UNLIKELY(pending_v7->observer)) {
-			hfi_sat_dual_v7_reenter(pending_v7, motor_other, is_second_motor);
-		} else if (UTILS_UNLIKELY(!hfi_foc_seven(pending_v7, motor_other, samples,
-				GET_INPUT_VOLTAGE(), pwm))) {
-			hfi_stop(!is_second_motor, pending_v7->sat.status);
-		}
+	if (pending) {
+		hfi_sat_v7_finish(sat_other, motor_other, !is_second_motor, injecting, curr);
 	}
 }
 #else
@@ -3702,14 +3603,6 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	float dt = motor_now->p_dt;
 #ifdef HFI_SAT_FOC
 	hfi_foc_t *sat_now = M_SAT(motor_now);
-#ifdef HW_HAS_DUAL_MOTORS
-	// Integrate over both V0 intervals only if the PI was actually held.
-	if (sat_now->pi_step == HFI_PI_RESUME) {
-		dt *= 2.0f;
-		fs *= 0.5f;
-	}
-	sat_now->pi_step = HFI_PI_UPDATE;
-#endif
 #endif
 
 	FOC_PROFILE_LINE_FINE();
@@ -4040,18 +3933,8 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		{
 #ifdef HFI_SAT_FOC
 			if (use_sat) {
-#ifdef HW_HAS_DUAL_MOTORS
-				// Let the scans end three periods apart. Then the motion fit, resolve
-				// step and axis setup of one motor never meet a fit or resolve step
-				// of the other.
-				if (UTILS_UNLIKELY(!sat_now->injecting)) {
-					const hfi_foc_t *other = &m_sat[!is_second_motor];
-					int prime = (other->injecting ? other->prime : 0) + HFI_FOC_STAGGER;
-					sat_now->stagger = prime > HFI_FOC_PRIME ? prime - HFI_FOC_PRIME : 0;
-				}
-#endif
-				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc, v_in, HW_DEAD_TIME_NSEC * 1e-9f)) {
-					hfi_stop(is_second_motor, sat_now->sat.status);
+				if (!hfi_foc_sample(sat_now, motor_now, hfi_abc)) {
+					hfi_stop(is_second_motor);
 					mc_interface_mc_timer_isr(is_second_motor, dt);
 #if defined HW_HAS_DUAL_MOTORS || defined HW_HAS_DUAL_PARALLEL
 					m_isr_motor = 0;
@@ -4069,14 +3952,6 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				// saturation observer is used without low-speed injection.
 				hfi_foc_catch_rotor(sat_now, motor_now);
 			}
-#ifdef HW_HAS_DUAL_MOTORS
-			// Start each pulse pair with a PI update, including after
-			// a pause. Other waveforms alternate the PI updates.
-			if (sat_now->injecting && sat_now->locked && hfi_foc_pair_pi(motor_now) &&
-					(!sat_now->sat.carrier.paired || !(sat_now->sat.stage & 1))) {
-				sat_now->pi_step = HFI_PI_HOLD;
-			}
-#endif
 			bool use_observer = !sat_now->injecting && !motor_now->m_phase_override;
 #else
 			bool use_observer = !motor_now->m_phase_override;
@@ -5066,37 +4941,6 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #else
 	hfi_foc_t *sat = &m_sat;
 #endif
-	float q_kp_extra = 0.f;
-	if (sat->locked && sat->q_kp_extra > 0.f && motor->m_control_mode == CONTROL_MODE_CURRENT) {
-		if (sat->q_ki_max > ki) {
-			// Keep the q loop responsive through the HFI handover. Fade
-			// with load and speed up to the configured current bandwidth.
-			// Squaring the Ki weight keeps the nominal damping bound.
-			float q = state_m->iq_target * sat->q_inv_load;
-			float speed = motor->m_speed_est_fast * sat->q_inv_bw;
-			float weight = 1.f - q * q - speed * speed;
-			if (weight > 0.f) {
-				q_kp_extra = weight * sat->q_kp_extra;
-				float extra = MIN(5.f * ki, sat->q_ki_max - ki);
-				ki_dt += extra * dt * (weight * weight);
-			}
-		} else if (sat->injecting && sat->sat.cal.mode == HFI_AXIS_SIX) {
-			q_kp_extra = sat->q_kp_extra;
-		}
-	}
-	if (sat->injecting) {
-		kp = hfi_sat_current_kp(&sat->sat, &sat->cfg, kp);
-#ifdef HW_HAS_DUAL_MOTORS
-		// The command can be held across two V0 intervals. Keep the
-		// proportional step below 40% of the current error over both.
-		if (hfi_foc_pair_pi(motor)) {
-			float limit = .20f * motor->p_ld * motor->p_fs;
-			if (kp > limit) {
-				kp = limit;
-			}
-		}
-#endif
-	}
 #endif
 #ifdef FOC_FLUX_OBSERVER
 	bool use_flux = foc_flux_controls_angle(motor) && !do_hfi;
@@ -5130,18 +4974,12 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		if (motor->m_flux.lqq > 0.f) {
 			float limit = rate_limit * motor->m_flux.lqq;
 			kp = MIN(kp, limit);
-#ifdef HFI_SAT_FOC
-			q_kp_extra = MIN(q_kp_extra, limit - kp);
-#endif
 		}
 	}
 #endif
 #endif
 	state_m->vq_int += Ierr_q * ki_dt;
 	float vd = state_m->vd_int + Ierr_d * kp;
-#ifdef HFI_SAT_FOC
-	kp += q_kp_extra;
-#endif
 	float vq = state_m->vq_int + Ierr_q * kp;
 
 	// Decoupling. Using feedforward this compensates for the fact that the equations of a PMSM
@@ -5258,15 +5096,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	//    voltage_normalize = 1/(2/3*V_bus)
 	// This includes overmodulation and therefore cannot be made in any direction.
 	// Note that this scaling is different from max_v_mag, which is without over modulation.
-	float voltage_normalize;
-#ifdef HFI_SAT_FOC
-	if (sat->injecting) {
-		voltage_normalize = sat->voltage_normalize;
-	} else
-#endif
-	{
-		voltage_normalize = 1.5f / state_m->v_bus;
-	}
+	float voltage_normalize = 1.5f / state_m->v_bus;
 	state_m->mod_d = vd * voltage_normalize;
 	state_m->mod_q = vq * voltage_normalize;
 	UTILS_NAN_ZERO(state_m->mod_q_filter);
@@ -5303,11 +5133,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #ifdef HFI_SAT_FOC
 	if (sat->injecting) {
 		uint32_t pwm[3];
-		if (!hfi_foc_voltage(sat, motor, false, pwm)) {
+		if (!hfi_foc_voltage_v0(sat, motor, pwm)) {
 #ifdef HW_HAS_DUAL_MOTORS
-			hfi_stop(motor != &m_motor_1, sat->sat.status);
+			hfi_stop(motor != &m_motor_1);
 #else
-			hfi_stop(false, sat->sat.status);
+			hfi_stop(false);
 #endif
 			return;
 		}
@@ -6180,20 +6010,8 @@ static float control_mode_other(motor_all_state_t *motor_now, const mc_configura
 	// braking current reaches the set or maximum value, then go back to current control
 	// mode. Stay in duty=0 for at least 10 cycles to avoid jumping in and out of that mode rapidly
 	// around the threshold.
-#ifdef HFI_SAT_FOC
-	bool brake_bias = false;
-#endif
 	if (control_mode == CONTROL_MODE_CURRENT_BRAKE) {
 		float brake_current = state_now->i_abs_filter;
-#ifdef HFI_SAT_FOC
-		// Counting d-axis sensing current as braking torque can cycle
-		// between the phase short and powered current control.
-		const hfi_foc_t *h = M_SAT(motor_now);
-		brake_bias = h->injecting && h->locked && h->sat.need_bias;
-		if (brake_bias) {
-			brake_current = fabsf(state_now->iq_filter);
-		}
-#endif
 		if ((SIGN(speed_fast_now) != SIGN(motor_now->m_br_speed_before) ||
 				SIGN(vq_now) != SIGN(motor_now->m_br_vq_before) ||
 				fabsf(motor_now->m_duty_filtered) < 0.001 || motor_now->m_br_no_duty_samples < 10) &&
@@ -6293,13 +6111,6 @@ static float control_mode_other(motor_all_state_t *motor_now, const mc_configura
 		} else {
 			// If the duty cycle is less than or equal to the set duty cycle just limit
 			// the modulation and use the maximum allowed current.
-#ifdef HFI_SAT_FOC
-			// Keep the d-axis sensing current when the q axis is shorted.
-			if (brake_bias) {
-				duty_pi_track(motor_now, current_max_for_duty);
-				return 0.0f;
-			}
-#endif
 			state_now->max_duty = duty_set;
 			if (duty_set > 0.0) {
 				iq_set_tmp = current_max_for_duty;

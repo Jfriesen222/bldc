@@ -163,9 +163,9 @@ static void control_loop_off(motor_all_state_t *, float, bool);
 static void stop_pwm_hw(motor_all_state_t *);
 static void update_hfi_samples(foc_hfi_samples, volatile motor_all_state_t *);
 // V7 must receive no shunt data on a low-side board.
-static bool check_seven(hfi_foc_t *h, motor_all_state_t *m, const float *abc, float v, const uint32_t *d) {
+static void check_seven(hfi_foc_t *h, motor_all_state_t *m, const float *abc) {
 	assert((abc == NULL) == HFI_SAT_LOW_SIDE);
-	return hfi_foc_seven(h, m, abc, v, d);
+	hfi_foc_seven(h, m, abc);
 }
 
 // Calibration is run separately, before the saved configuration is replayed.

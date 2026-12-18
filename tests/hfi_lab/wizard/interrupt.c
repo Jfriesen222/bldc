@@ -202,6 +202,11 @@ static void tick(run_t *r, int channels, int k, float t, float hz) {
 			else
 				a->holds++;
 			double e = fabs(remainder(m->m_motor_state.phase - p->x.theta, 2. * M_PI) * 180. / M_PI);
+			if (getenv("HFI_TRACE"))
+				fprintf(stderr, "%.6f %.3f %.3f %.3f %.2f %.2f %.3f %.3f %.3f %d\n", t,
+				        remainder(m->m_motor_state.phase - p->x.theta, 2. * M_PI) * 180. / M_PI, p->at.id,
+				        p->at.iq, p->x.speed, h->sat.speed, h->sat.volts,
+				        h->sat.ripple, m->m_motor_state.iq_target, h->observer);
 			a->sum += e * e;
 			a->samples++;
 			a->worst = fmax(a->worst, e);

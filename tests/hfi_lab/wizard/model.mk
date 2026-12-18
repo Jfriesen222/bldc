@@ -16,8 +16,11 @@ wizard-tools: $(BUILD)/wizard.plan $(WIZARD_TOOLS)
 
 # The command-line runner chooses the rate. Generate only one assembly for
 # each motor and noise level, independently of legacy test rate overrides.
-$(BUILD)/wizard.plan: $(BUILD)/lab sensorless.awk wizard/model.mk
-	$(BUILD)/lab limits >$(BUILD)/wizard-limits.csv
+$(BUILD)/limits: limits.c $(BOARD_PLANT) $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/wizard.plan: $(BUILD)/limits sensorless.awk wizard/model.mk
+	$(BUILD)/limits >$(BUILD)/wizard-limits.csv
 	$(AWK) -v fixed=1 -f sensorless.awk $(BUILD)/wizard-limits.csv >$@.tmp
 	mv $@.tmp $@
 

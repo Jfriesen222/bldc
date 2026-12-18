@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Bridge between the saturation estimator and normal FOC in V0 mode.
+// Bridge between the injection estimator and normal FOC in V0 mode.
 #ifndef HFI_FOC_H_
 #define HFI_FOC_H_
 
@@ -15,59 +15,22 @@
 #define HFI_COAST_TIME .005f
 
 // Electrical rad/s above which HFI always hands over to the observer.
-// The margin lets the tracker lead the filtered speed on acceleration.
-#define HFI_FOC_HANDOVER_LIMIT (HFI_SAT_MAX_SPEED - 25.f)
-#define HFI_FOC_PRIME 4
-#define HFI_FOC_STAGGER 3 // PWM periods between the scans of two motors
+#define HFI_FOC_HANDOVER_LIMIT 400.f
 
-// Each motor samples HFI on every V0. Dual controllers also have to
-// service the other motor's V7 before the next timer update.
+// Dual controllers also service the other motor's V7 in each interrupt.
 #ifdef HW_HAS_DUAL_MOTORS
 #define HFI_FOC_MAX_KHZ 30
-
-enum { HFI_PI_UPDATE, HFI_PI_HOLD, HFI_PI_RESUME };
 #else
 #define HFI_FOC_MAX_KHZ 40
 #endif
 
-// At 24–30 kHz the low-side pair uses one PI update for two V0 samples.
-static inline bool hfi_foc_pair_pi(const motor_all_state_t *m) {
-#if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_PHASE_SHUNTS)
-	return m->p_svm_top <= 7000u;
-#else
-	(void)m;
-	return false;
-#endif
-}
-
 typedef struct {
-	// Keep the adapter state at short offsets for Thumb loads and stores.
-	bool injecting, observer, locked, scanned, transfer;
-	uint8_t prime;
-	bool emf_valid;
-#ifdef HW_HAS_DUAL_MOTORS
-	uint8_t pi_step;
-#endif
-	uint8_t stagger;
-	bool flux_obs, temp_comp, holdoff;
+	bool injecting, observer, locked, scanned, transfer, flux_obs;
 	hfi_settings_t cfg;
-	union {
-		hfi_vec_t next; // V7 preload while injecting
-		hfi_vec_t lag;  // Filtered terminal voltages while coasting
-	};
-	float vq_half, emf_carry, emf_speed, emf_diff;
+	hfi_vec_t next; // V7 preload while injecting
+	hfi_vec_t lag, terminal[3]; // Terminal voltages while coasting
 	float coast_time, coast_turn;
-	union {
-		// Injection uses the PWM preload from the preceding trigger of the
-		// same kind. With the bridge off, keep the last terminal samples.
-		float duty[2][3];
-		hfi_vec_t terminal[3];
-	};
-	float inv_top, sample_ceiling, ceiling_s3, crossover;
-	float voltage_normalize, reserve_base, r_inv_pm, mod_mag;
-	float emf_decay, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
-	float lq_fs, r_lq_fs, emf_last_iq, emf_gain, emf_scale;
-	float q_kp_extra, q_ki_max, q_inv_bw, q_inv_load;
+	float ceiling_s3, crossover, r_inv_pm, mod_mag;
 	hfi_sat_t sat;
 } hfi_foc_t;
 
@@ -88,14 +51,14 @@ void hfi_foc_reset(hfi_foc_t *h);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);
 bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
-bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadtime);
-bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime);
+// At V7 while the observer has the angle. Returns to injection at low speed.
+bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m);
+// At V0, before the observer and the Park transform.
+bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3]);
 void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq);
 bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
-bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
-static inline bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, uint32_t duty[3]) {
-	return v7 ? hfi_foc_voltage_v7(h, m, duty) : hfi_foc_voltage_v0(h, m, duty);
-}
-bool hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, const uint32_t duty[3]);
+void hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
+// After the V7 compare write. abc is NULL on low-side shunts.
+void hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3]);
 
 #endif

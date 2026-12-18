@@ -8,9 +8,8 @@ static hfi_foc_t m_sat;
 static bool stopped;
 static float deadtime = 360e-9f;
 static float duty_cap = 1.f; // set by the duty and brake modes
-static void hfi_stop(bool second, hfi_status_t reason) {
+static void hfi_stop(bool second) {
 	(void)second;
-	(void)reason;
 	stopped = true;
 }
 #include "firmware.c"
@@ -104,20 +103,18 @@ static bool tick(bool v7, float target) {
 	float abc[3] = {raw[0], raw[1], raw[2]};
 	if (v7) {
 		if (m_sat.observer) {
-			if (!hfi_foc_reenter(&m_sat, m, deadtime)) {
+			if (!hfi_foc_reenter(&m_sat, m)) {
 				return false;
 			}
 		} else if (m_sat.injecting) {
 			uint32_t duty[3];
-			if (!hfi_foc_voltage(&m_sat, m, true, duty) ||
-					!hfi_foc_seven(&m_sat, m, HFI_SAT_LOW_SIDE ? NULL : abc, st->v_bus, duty)) {
-				return false;
-			}
+			hfi_foc_voltage_v7(&m_sat, m, duty);
+			hfi_foc_seven(&m_sat, m, HFI_SAT_LOW_SIDE ? NULL : abc);
 			d.write = (pwm_t){duty[0], duty[1], duty[2]};
 		}
 	} else {
 		longest_zero(m, preload, false, abc[0], abc[1], abc[2]);
-		if (!hfi_foc_sample(&m_sat, m, abc, st->v_bus, deadtime)) {
+		if (!hfi_foc_sample(&m_sat, m, abc)) {
 			return false;
 		}
 		if (!m_sat.injecting) {
@@ -522,41 +519,20 @@ static bool restarts(int rate, bool full) {
 	return !missed && !slips && !scans && worst < 40. && peak < 50.;
 }
 
-// A cold scan changes coordinates before the zero-current reference is
-// ready. The speed estimator must not turn that step into a back EMF.
-static void cold_reference(int rate, hfi_response_t mode) {
-	setup(1.2f, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
-	d.conf.foc_hfi_sat_mode = mode + 1;
-	d.conf.foc_hfi_sat_b = .025f;
-	for (int k = 0; k < rate / 10; k++) {
-		assert(tick(k & 1, 5.f));
-		if (!(k & 1) && m_sat.sat.status == HFI_SETTLING) {
-			assert(!m_sat.locked);
-			assert(fabsf(d.motor.m_speed_est_fast - m_sat.sat.speed) < .1f);
-			return;
-		}
-	}
-	assert(false);
-}
-
-// A falling speed crossing provides a pole. Slots and Curvature still
-// have to measure their own reference before applying the torque request.
-static void reenter(int rate, hfi_response_t mode, int direction) {
+// A falling speed crossing provides a pole and keeps the torque request.
+static void reenter(int rate, int direction) {
 	setup(.8f, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
-	d.conf.foc_hfi_sat_mode = mode + 1;
 	d.conf.foc_hfi_sat_b = .025f;
 	d.motor.m_speed_est_fast = direction * 340.f;
 	d.motor.m_phase_now_observer = .8f;
-	assert(hfi_foc_sample(&m_sat, &d.motor, NULL, 24.4f, 360e-9f));
+	assert(hfi_foc_sample(&m_sat, &d.motor, NULL));
 	assert(m_sat.observer && !m_sat.injecting);
-	d.motor.m_speed_est_fast = direction * 200.f;
+	d.motor.m_speed_est_fast = direction * 150.f;
 	assert(tick(true, direction * 5.f));
 	assert(tick(false, direction * 5.f));
 	assert(!m_sat.observer && m_sat.injecting);
-	bool settle = mode == HFI_SLOTS || mode == HFI_CURVATURE;
-	assert(m_sat.sat.status == (settle ? HFI_SETTLING : HFI_TRACKING));
-	assert(m_sat.locked == !settle);
-	assert(d.motor.m_motor_state.iq_target == (settle ? 0.f : direction * 5.f));
+	assert(m_sat.sat.status == HFI_TRACKING && m_sat.locked);
+	assert(d.motor.m_motor_state.iq_target == direction * 5.f);
 }
 
 // Duty control and braking short the phases near standstill, with the
@@ -575,7 +551,6 @@ static void shorted(int rate, int direction) {
 	c->foc_motor_flux_linkage = plant.m.pm;
 	c->foc_current_kp = c->foc_motor_l * 1000.f;
 	c->foc_current_ki = c->foc_motor_r * 1000.f;
-	c->foc_hfi_sat_mode = HFI_ROTATING + 1;
 	c->foc_hfi_sat_current = 40.f;
 	c->foc_hfi_sat_a = 0.f;
 	c->l_current_max = c->lo_current_max = 80.f;
@@ -918,17 +893,13 @@ int main(int argc, char **argv) {
 		pulses(rate, true);
 		for (int dir = -1; dir <= 1; dir += 2) {
 			shorted(rate, dir);
-			for (int mode = HFI_AXIS; mode <= HFI_AXIS_SIX; mode++) {
-				reenter(rate, mode, dir);
-			}
+			reenter(rate, dir);
 			run(rate, dir, false, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
 			run(rate, dir, true, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
 			run(rate, dir, true, FOC_OBSERVER_MXV);
 		}
 	}
 	if (!ok || full) return !ok;
-	cold_reference(30000, HFI_SLOTS);
-	cold_reference(30000, HFI_CURVATURE);
 	// An old record can load at the peer's PWM rate without having
 	// passed the write-time checks. Reject it before the first pulse.
 	setup(1.f, 15000, FOC_OBSERVER_MXV);

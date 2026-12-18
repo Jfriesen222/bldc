@@ -37,7 +37,6 @@ typedef struct {
 	float adc_step;
 } controller_t;
 
-hfi_launch_t coast(controller_t *drive, const plant_t *plant, bool stress);
 void configure(controller_t *d, setup_t setup, float angle);
 pwm_t current_tick(controller_t *d, bool v7, const float abc[3], float bus, float iq, float reference);
 

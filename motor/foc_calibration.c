@@ -42,17 +42,11 @@ typedef struct {
 	uint32_t v[3];
 } compare_t;
 
-// A test uses either the estimator or the flux measurement, never both.
-typedef union {
-	hfi_sat_t sat;
-	foc_flux_test_t flux;
-} estimator_t;
-
-_Static_assert(sizeof(foc_flux_test_t) <= sizeof(hfi_sat_t), "The flux test must fit in the borrowed estimator");
+static foc_flux_test_t flux_state;
 
 typedef struct {
 	// Borrowed from the stopped motor's run-time HFI state.
-	estimator_t *est;
+	hfi_sat_t *est;
 	hfi_settings_t *cfg;
 	motor_all_state_t *motor;
 	const motor_all_state_t *peer;
@@ -66,7 +60,6 @@ typedef struct {
 	uint32_t top, samples_ms;
 	float inv_top, span, bus;
 	float peak2, angle, snr, saliency;
-	float wind_correction;
 	unsigned error;
 	bool second;
 } drive_t;
@@ -128,7 +121,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	// A passive read must not race the ADC's updates.
 	if (flux) {
 		// a and b carry the low-current Lq percentage and fractional drop.
-		const foc_flux_test_t *t = &drive.est->flux;
+		const foc_flux_test_t *t = &flux_state;
 		vals[3] = t->dead_us;
 		vals[4] = sqrtf(drive.peak2);
 		vals[5] = t->resistance;
@@ -243,7 +236,7 @@ static bool output(bool v7, hfi_vec_t volts, float bus) {
 	// On low-side shunts each amplifier starts to settle at its own
 	// falling edge. Place those edges early during the direction scan.
 	// Otherwise their unequal tails look like a second spatial harmonic.
-	if (hfi_sat_low_side(drive.cfg) && operation == CAL_CALIBRATE && drive.est->sat.status == HFI_ACQUIRING) {
+	if (hfi_sat_low_side(drive.cfg) && operation == CAL_CALIBRATE && drive.est->status == HFI_ACQUIRING) {
 		uint32_t first = p.v[0] < p.v[1] ? p.v[0] : p.v[1];
 		if (p.v[2] < first) {
 			first = p.v[2];
@@ -294,31 +287,6 @@ static bool live(const drive_t *d) {
 			m->m_phase_override && !m->m_motor_released && m->m_control_mode == CONTROL_MODE_OPENLOOP_PHASE;
 }
 
-// Match the balanced-pulse controller used for commissioning in the
-// simulator. Only the q integrator is preset for these short tests.
-static void pulse_gain(drive_t *d, motor_state_t *st) {
-	const mc_configuration *c = d->motor->m_conf;
-	const hfi_settings_t *cfg = d->cfg;
-	float q = st->phase_cos * st->i_beta - st->phase_sin * st->i_alpha;
-	float lq = hfi_sat_pulse_lq(cfg, q, st->iq_target, d->command.mode == HFI_PROBE_FAST);
-	float k = .22f * lq / cfg->dt;
-	float feed = 0.f;
-	if (d->command.mode == HFI_PROBE_FAST) {
-		feed = hfi_cal_probe_feed(cfg, st->v_bus, st->iq_target * k);
-	} else if (d->command.mode == HFI_WIND) {
-		// The field turns in the positive direction. A heavy rotor can
-		// lag behind, so trim excess back-EMF feedforward with the mean
-		// q error. Never reverse the feed or exceed synchronous speed.
-		k *= 1.2f;
-		float emf = d->est->sat.speed * (cfg->flux + st->id_target * cfg->ld);
-		float trim = d->wind_correction + 65.f * cfg->dt * k * (st->iq_target - q);
-		d->wind_correction = trim < -emf ? -emf : trim > 0.f ? 0.f : trim;
-		feed = emf + d->wind_correction;
-	}
-	st->vq_int = feed + cfg->resistance * st->iq_target +
-			(k - c->foc_current_kp - c->foc_current_ki * cfg->dt) * (st->iq_target - q);
-}
-
 void foc_calibration_adc(bool v7, const float *sample) {
 	drive_t *d = &drive;
 	if (!d->ticks && v7) {
@@ -354,7 +322,7 @@ void foc_calibration_adc(bool v7, const float *sample) {
 #endif
 	float bus = GET_INPUT_VOLTAGE();
 	hfi_drive_t p = d->ticks >= d->settle ? d->command : (hfi_drive_t){.mode = HFI_FORCE};
-	bool probe = p.mode == HFI_PROBE || p.mode == HFI_PROBE_FAST || p.mode == HFI_WIND;
+	bool probe = p.mode == HFI_PROBE;
 	bool flux = operation == CAL_FLUX;
 	// Braking starts with the last probe current still in the winding.
 	float limit = (flux ? .96f : probe || p.mode == HFI_END ? .90f : .49f) * cfg->current;
@@ -415,7 +383,7 @@ void foc_calibration_adc(bool v7, const float *sample) {
 			float a = applied.v[0], b = applied.v[1], third = applied.v[2];
 			float va = (2.f * a - b - third) * (scale / 3.f);
 			float vb = (b - third) * (scale * ONE_BY_SQRT3);
-			foc_flux_result result = foc_flux_step(&d->est->flux, bus, alpha, beta, va, vb,
+			foc_flux_result result = foc_flux_step(&flux_state, bus, alpha, beta, va, vb,
 					&d->other.x, &d->other.y);
 			if (result != FLUX_MEASURING) {
 				finish(result == FLUX_COMPLETE ? HFI_CAL_OK : HFI_CAL_WEAK);
@@ -428,29 +396,19 @@ void foc_calibration_adc(bool v7, const float *sample) {
 		}
 		goto check_time;
 	}
-	hfi_sat_t *s = &d->est->sat;
+	hfi_sat_t *s = d->est;
 	if (probe) {
-		float duty[3];
-		for (int i = 0; i < 3; i++) {
-			duty[i] = applied.v[i] * d->inv_top;
-		}
 		if (v7) {
-			hfi_sat_v7(s, cfg, sample, duty, bus);
-		} else {
-			hfi_sat_v0(s, cfg, sample, duty, bus);
-		}
-		// An inconclusive scan ends at V7. Let scan() decide on a repeat.
-		if (!hfi_sat_active(s) && !(v7 && s->status == HFI_INCONCLUSIVE)) {
-			finish(s->status == HFI_INCONCLUSIVE ? HFI_CAL_AMBIGUOUS : HFI_CAL_WEAK);
+			if (sample) {
+				hfi_sat_v7(s, cfg, sample);
+			}
+		} else if (!hfi_sat_v0(s, cfg, sample)) {
+			finish(HFI_CAL_WEAK);
 			return;
 		}
 		if (v7 && s->status == HFI_TRACKING) {
-			// Only a full pole scan measures both signal and saliency.
-			// Tilt probes track an axis and winding tests start with a known angle.
-			if (!s->wind && !s->follow_axis) {
-				d->snr = s->snr;
-				d->saliency = s->saliency;
-			}
+			d->snr = s->snr;
+			d->saliency = s->saliency;
 			d->angle = s->angle;
 		}
 	}
@@ -477,29 +435,20 @@ void foc_calibration_adc(bool v7, const float *sample) {
 		utils_fast_sincos_call(phase, &st->phase_sin, &st->phase_cos);
 		st->id_target = id;
 		st->iq_target = iq;
-		bool fast = p.mode == HFI_PROBE_FAST || p.mode == HFI_FORCE_FAST || p.mode == HFI_WIND;
-		if (fast) {
-			pulse_gain(d, st);
-		}
-		st->max_duty = fast ? .42f : .08f;
+		st->max_duty = .08f;
 		mcpwm_foc_hfi_pi(m);
 		st->i_abs = sqrtf(norm2);
 		st->duty_now = SIGN(st->vq) * NORM2_f(st->mod_d, st->mod_q) * m->p_duty_norm;
 		float scale = st->v_bus * (2.f / 3.f);
 		hfi_vec_t base = {st->mod_alpha_raw * scale, st->mod_beta_raw * scale};
-		if (p.mode == HFI_DAMP) {
-			base = (hfi_vec_t){0};
-			st->vd_int = st->vq_int = st->duty_now = 0;
-		}
 		hfi_vec_t up = {0}, down = {0};
 		if (probe) {
 			// Allow for the fast sine/cosine norm and compare rounding.
 			float room = .998f * d->span * st->v_bus;
 			room -= sqrtf(base.x * base.x + base.y * base.y);
-			s->target = iq;
 			hfi_sat_pulse(s, cfg, room, &up, &down);
 			if (!hfi_sat_active(s)) {
-				finish(s->status == HFI_NO_ROOM ? CAL_LIMIT : HFI_CAL_WEAK);
+				finish(CAL_LIMIT);
 				return;
 			}
 		}
@@ -547,7 +496,6 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	motor_all_state_t *m = d->motor;
 	d->ticks = 0;
 	d->other = (hfi_vec_t){0};
-	d->wind_correction = 0.f;
 	uint32_t mid = d->top / 2;
 	d->applied = d->preload = (compare_t){{mid, mid, mid}};
 	d->fixture = fixture;
@@ -558,7 +506,7 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	if (d->command.mode == HFI_END) {
 		return false;
 	}
-	d->settle = d->command.mode == HFI_PROBE && d->est->sat.status == HFI_ACQUIRING ? 32 : 0;
+	d->settle = d->command.mode == HFI_PROBE && d->est->status == HFI_ACQUIRING ? 32 : 0;
 	// Allow a 1.374 s reposition, up to 1024 V0 samples (102.4 ms
 	// at 20 kHz) and the 110 ms brake, including timer rounding.
 	d->finish = (step ? 1650 : 3600) * d->samples_ms;
@@ -648,7 +596,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	utils_sys_lock_cnt();
 	hfi_foc_reset(run);
 	utils_sys_unlock_cnt();
-	d->est = (estimator_t*)&run->sat;
+	d->est = &run->sat;
 	d->cfg = &run->cfg;
 	d->bus = bus;
 	// Keep the shunt settling window in timer counts and all movement
@@ -659,7 +607,7 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	d->span = (1.f - 2.f * HFI_SAT_SETTLE_TICKS * d->inv_top) * ONE_BY_SQRT3;
 	*d->cfg = (hfi_settings_t){.dt = d->motor->p_dt,
 			.ld = d->motor->p_ld, .lq = d->motor->p_lq, .flux = c->foc_motor_flux_linkage,
-			.resistance = c->foc_motor_r, .deadtime = HW_DEAD_TIME_NSEC * 1e-9f, .low_side = CAL_LOW_SIDE};
+			.resistance = c->foc_motor_r, .low_side = CAL_LOW_SIDE};
 	// The wire format stores tenths of an amp. Quantize before we fit
 	// the profile. A change in available current must never rescale it.
 	float limit = hfi_foc_current_limit(c);
@@ -679,14 +627,14 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	if (operation == CAL_FLUX) {
 		// A V0-only frame supplies both halves. Reserve modulation
 		// headroom for bus ripple and the shunt settling window.
-		return foc_flux_begin(&d->est->flux, d->cfg->dt, current, .94f * room, d->cfg->ld,
+		return foc_flux_begin(&flux_state, d->cfg->dt, current, .94f * room, d->cfg->ld,
 				d->cfg->lq, d->cfg->flux, d->cfg->resistance) ? HFI_CAL_OK : CAL_CONFIG;
 	}
 	// Fit at the nominal probe level even if the user has reduced the
 	// running carrier.
 	hfi_cal_t cal = {0};
 	hfi_sat_defaults(d->cfg, bus, cal);
-	hfi_sat_init(&d->est->sat, cal);
+	hfi_sat_init(d->est, d->cfg, cal);
 	if (!hfi_sat_valid(d->cfg, cal) ||
 			!hfi_sat_tuning_valid(c->foc_hfi_sat_gain, c->foc_hfi_sat_scale)) {
 		return CAL_CONFIG;
@@ -714,14 +662,15 @@ __attribute__((cold)) void foc_calibration_execute(hfi_reply_t reply) {
 	bool locked = !code;
 	if (locked) {
 		mc_interface_lock();
-		hfi_fixture_t test = {.state = &drive.est->sat, .cfg = drive.cfg, .execute = execute,
+		hfi_fixture_t test = {.state = drive.est, .cfg = drive.cfg, .execute = execute,
 				.bus = mc_interface_get_input_voltage_filtered(), .context = &drive};
 		if (op == CAL_CALIBRATE) {
 			code = hfi_calibrate(&test, &found);
+			drive.angle = drive.est->angle;
 			if (!code && !hfi_sat_valid(drive.cfg, found)) {
 				code = HFI_CAL_UNSUPPORTED;
 			}
-		} else if (execute(&test, NULL, NULL) && !foc_flux_fit(&drive.est->flux, &found.a, &found.b)) {
+		} else if (execute(&test, NULL, NULL) && !foc_flux_fit(&flux_state, &found.a, &found.b)) {
 			code = HFI_CAL_WEAK;
 		}
 		if (drive.error) {

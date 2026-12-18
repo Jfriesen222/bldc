@@ -7,17 +7,12 @@
 
 #include "hfi_saturation.h"
 
-// ALIGN disables the q integrator at a fixed stator angle. FORCE uses
-// both integrators. PROBE follows the acquired HFI angle, with scheduled
-// q gain during the balanced PROBE_FAST load pulses.
+// ALIGN holds d current at a fixed stator angle. FORCE is the idle drive
+// of the flux measurement. PROBE runs the estimator with no current.
 typedef enum {
 	HFI_ALIGN,
 	HFI_FORCE,
 	HFI_PROBE,
-	HFI_PROBE_FAST,
-	HFI_FORCE_FAST,
-	HFI_DAMP,
-	HFI_WIND,
 	HFI_END
 } hfi_drive_mode_t;
 
@@ -27,16 +22,9 @@ typedef struct {
 } hfi_drive_t;
 
 typedef struct hfi_fixture hfi_fixture_t;
-// At k=0 supply the first command. After each V7 consume the preceding
-// observation and return the next command, or HFI_END to end the sequence.
+// At k=0 supply the first command. After each V7 return the next
+// command, or HFI_END to end the sequence.
 typedef hfi_drive_t (*hfi_step_t)(hfi_fixture_t *drive, void *pattern, int k);
-
-// Compensate blanking during short q-axis pulses. Ramp the correction
-// across zero so it cannot exceed the requested proportional voltage.
-static inline float hfi_cal_probe_feed(const hfi_settings_t *cfg, float bus, float demand) {
-	float limit = .68f * bus * cfg->deadtime / cfg->dt;
-	return demand > limit ? limit : demand < -limit ? -limit : demand;
-}
 
 struct hfi_fixture {
 	hfi_sat_t *state;
