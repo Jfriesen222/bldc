@@ -23,7 +23,7 @@ typedef struct {
 	double sum, worst, torque[2], speed[2], lock_ms, kick;
 	bool on, skip, enabled, expect_odd;
 	int skipped, short_dt, long_dt;
-	bool follow;
+	bool follow, handover;
 	float next[3], total[3];
 	pwm_t first;
 } axis_t;
@@ -214,6 +214,19 @@ static void verify(axis_t *x, int i, bool v7, bool observer, pwm_t active, pwm_t
 	motor_all_state_t *m = &drive[i].motor;
 	hfi_foc_t *h = &m_sat[i];
 	bool sub = hfi_foc_is_subrate(m);
+	// On the first observer V0, finish both halves of the return pulse.
+	// Its successor is the first regular command, written in the peer ISR.
+	bool handover = sub && !v7 && x->skip && !observer && h->observer;
+	if (handover) {
+		x->handover = true;
+	} else if (x->handover) {
+		assert(v7 && x->on);
+		uint32_t a, b, c;
+		foc_svm(m->m_motor_state.mod_alpha_raw, m->m_motor_state.mod_beta_raw, m, &a, &b, &c);
+		assert(written.a == a && written.b == b && written.c == c);
+		x->handover = false;
+		return;
+	}
 	if (!v7) {
 		if (sub) {
 			assert(x->expect_odd == !loop_dt);
@@ -242,7 +255,7 @@ static void verify(axis_t *x, int i, bool v7, bool observer, pwm_t active, pwm_t
 		else half = v7;
 	}
 	// Each new compare also bounds the other motor's V0 aperture.
-	if (half >= 0 || (x->follow && h->injecting && !observer)) {
+	if (half >= 0 || x->follow) {
 		uint32_t low = sub ? HFI_SUBRATE_EDGE_TICKS : 0;
 		uint32_t high = m->p_svm_top - HFI_SAT_SETTLE_TICKS;
 		assert(written.a >= low && written.a <= high);
@@ -252,13 +265,11 @@ static void verify(axis_t *x, int i, bool v7, bool observer, pwm_t active, pwm_t
 	if (x->follow) {
 		assert(!v7 && !memcmp(&active, &x->first, sizeof(active)));
 		x->follow = false;
-		if (h->injecting && !observer) {
-			check_lines(written, x->next);
-			assert(written.a + active.a == roundf(x->total[0]));
-			assert(written.b + active.b == roundf(x->total[1]));
-			assert(written.c + active.c == roundf(x->total[2]));
-			return;
-		}
+		check_lines(written, x->next);
+		assert(written.a + active.a == roundf(x->total[0]));
+		assert(written.b + active.b == roundf(x->total[1]));
+		assert(written.c + active.c == roundf(x->total[2]));
+		return;
 	}
 	if (sub && v7 && half >= 0 && h->locked && h->sat.pending.volts &&
 			(h->sat.cal.mode == HFI_AXIS || h->sat.cal.mode == HFI_AXIS_SIX)) {
@@ -268,7 +279,7 @@ static void verify(axis_t *x, int i, bool v7, bool observer, pwm_t active, pwm_t
 		assert(written.a == roundf(d[0] * timers[i].ARR));
 		assert(written.b == roundf(d[1] * timers[i].ARR));
 		assert(written.c == roundf(d[2] * timers[i].ARR));
-	} else if (v7 || (x->staged && timers[i].enabled) || !x->on) {
+	} else if (v7 || handover || (x->staged && timers[i].enabled) || !x->on) {
 		assert(!memcmp(&written, &active, sizeof(written)));
 	}
 }

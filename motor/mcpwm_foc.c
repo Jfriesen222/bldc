@@ -3467,7 +3467,7 @@ FOC_ICODERAM static inline void mcpwm_foc_dual_subrate(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other,
 		bool is_second_motor, hfi_foc_t *sat_other) {
 	hfi_subrate_t *sub_other = &m_sat_sub[!is_second_motor];
-	if (sat_other->injecting && sub_other->staged) {
+	if (sub_other->staged && (sat_other->injecting || sat_other->observer)) {
 		sub_other->staged = false;
 		TIMER_UPDATE_DUTY(is_second_motor ? TIM1 : TIM8,
 				sub_other->pwm[0], sub_other->pwm[1], sub_other->pwm[2]);
@@ -5489,6 +5489,18 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 
 	FOC_PROFILE_LINE_FINE();
 
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+	// At half rate, the first observer step still follows a skipped V0.
+	// Let the return pulse finish before writing the first regular duty
+	// at the other motor's V0, just as we do for an injection pulse.
+	if (UTILS_UNLIKELY(sat->observer && hfi_foc_is_subrate(motor) && dt > motor->p_dt)) {
+		hfi_subrate_t *sub = &m_sat_sub[motor != &m_motor_1];
+		sub->pwm[0] = duty1;
+		sub->pwm[1] = duty2;
+		sub->pwm[2] = duty3;
+		sub->staged = true;
+	} else
+#endif
 	if (motor == &m_motor_1) {
 		TIMER_UPDATE_DUTY_M1(duty1, duty2, duty3);
 #ifdef HW_HAS_DUAL_PARALLEL
