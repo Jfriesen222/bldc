@@ -5347,6 +5347,14 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		utils_truncate_number_abs((float*)&state_m->vq_int, max_vq);
 	}
 
+#ifdef HFI_SAT_FOC
+	if (UTILS_UNLIKELY(motor->m_control_mode == CONTROL_MODE_CURRENT_BRAKE &&
+			motor->m_was_control_duty && !motor->duty_was_pi && sat->injecting)) {
+		// Preserve the zero-duty short on q while HFI drives the d axis.
+		state_m->vq_int = 0.0f;
+		vq = 0.0f;
+	}
+#endif
 	state_m->vd = vd;
 	state_m->vq = vq;
 
@@ -6302,11 +6310,24 @@ static float control_mode_other(motor_all_state_t *motor_now, const mc_configura
 	// braking current reaches the set or maximum value, then go back to current control
 	// mode. Stay in duty=0 for at least 10 cycles to avoid jumping in and out of that mode rapidly
 	// around the threshold.
+#ifdef HFI_SAT_FOC
+	bool brake_bias = false;
+#endif
 	if (control_mode == CONTROL_MODE_CURRENT_BRAKE) {
+		float brake_current = state_now->i_abs_filter;
+#ifdef HFI_SAT_FOC
+		// Counting d-axis sensing current as braking torque can cycle
+		// between the phase short and powered current control.
+		const hfi_foc_t *h = M_SAT(motor_now);
+		brake_bias = h->injecting && h->locked && h->sat.need_bias;
+		if (brake_bias) {
+			brake_current = fabsf(state_now->iq_filter);
+		}
+#endif
 		if ((SIGN(speed_fast_now) != SIGN(motor_now->m_br_speed_before) ||
 				SIGN(vq_now) != SIGN(motor_now->m_br_vq_before) ||
 				fabsf(motor_now->m_duty_filtered) < 0.001 || motor_now->m_br_no_duty_samples < 10) &&
-				state_now->i_abs_filter < fabsf(iq_set_tmp)) {
+				brake_current < fabsf(iq_set_tmp)) {
 			control_duty = true;
 			duty_set = 0.0;
 			motor_now->m_br_no_duty_samples = 0;
@@ -6362,9 +6383,17 @@ static float control_mode_other(motor_all_state_t *motor_now, const mc_configura
 			motor_now->duty_pi_duty_last = duty_now;
 			motor_now->duty_was_pi = true;
 
-			// Reset the integrator in duty mode to not increase the duty if the load suddenly changes. In braking
-			// mode this would cause a discontinuity, so there we want to keep the value of the integrator.
-			if (control_mode == CONTROL_MODE_DUTY) {
+			// Reset the integrator in duty mode if a sudden load change
+			// would increase duty. Normally keep the preload while braking.
+			bool reset_drive = control_mode == CONTROL_MODE_DUTY;
+#ifdef HFI_SAT_FOC
+			// HFI may take over with the duty PI already braking. Keep
+			// the braking preload, but never carry drive through zero.
+			if (control_mode == CONTROL_MODE_CURRENT_BRAKE && M_SAT(motor_now)->injecting) {
+				reset_drive = true;
+			}
+#endif
+			if (reset_drive) {
 				if (duty_now > 0.0) {
 					if (motor_now->m_duty_i_term > 0.0) {
 						motor_now->m_duty_i_term = 0.0;
@@ -6394,6 +6423,13 @@ static float control_mode_other(motor_all_state_t *motor_now, const mc_configura
 		} else {
 			// If the duty cycle is less than or equal to the set duty cycle just limit
 			// the modulation and use the maximum allowed current.
+#ifdef HFI_SAT_FOC
+			// Keep the d-axis sensing current when the q axis is shorted.
+			if (brake_bias) {
+				duty_pi_track(motor_now, current_max_for_duty);
+				return 0.0f;
+			}
+#endif
 			state_now->max_duty = duty_set;
 			if (duty_set > 0.0) {
 				iq_set_tmp = current_max_for_duty;
