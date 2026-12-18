@@ -250,6 +250,13 @@ HFI_INLINE bool positive_f(float x) {
 	return (int32_t)(bits(x) + 0x00800000u) > 0x00800000;
 }
 
+// With positive constant bounds, binary32 encodings preserve order.
+// Unsigned subtraction puts values below the lower bound outside
+// the interval as well, so one comparison includes both endpoints.
+HFI_INLINE bool positive_range(float x, float low, float high) {
+	return bits(x) - bits(low) <= bits(high) - bits(low);
+}
+
 HFI_INLINE hfi_vec_t clarke(const float abc[3]) {
 	return (hfi_vec_t){(2.f * abc[0] - abc[1] - abc[2]) * (1.f / 3.f), (abc[1] - abc[2]) * ONE_BY_SQRT3};
 }
@@ -2904,16 +2911,16 @@ HFI_COLD bool hfi_sat_valid(const hfi_settings_t *c, hfi_cal_t cal) {
 		return false;
 	}
 	// The lower bound on Ld and the order check also bound Lq.
-	return c->dt >= 1e-6f && c->dt <= .01f &&
-			c->current >= .01f && c->current <= 1e5f &&
+	return positive_range(c->dt, 1e-6f, .01f) &&
+			positive_range(c->current, .01f, 1e5f) &&
 			c->ld >= 1e-9f && c->ld <= c->lq && c->lq <= 10.f &&
-			c->flux >= 1e-8f && c->flux <= 100.f &&
+			positive_range(c->flux, 1e-8f, 100.f) &&
 			c->resistance >= 0.f && c->resistance <= 1e30f &&
 			c->deadtime >= 0.f && c->deadtime < .5f * c->dt &&
-			c->sample_limit >= 1e-9f && c->sample_limit <= 1e30f &&
-			c->startup >= 1e-9f && c->startup <= 1e30f &&
-			c->run >= 1e-9f && c->run <= 1e30f &&
-			c->gain >= 1e-9f && c->gain <= 1e30f &&
+			positive_range(c->sample_limit, 1e-9f, 1e30f) &&
+			positive_range(c->startup, 1e-9f, 1e30f) &&
+			positive_range(c->run, 1e-9f, 1e30f) &&
+			positive_range(c->gain, 1e-9f, 1e30f) &&
 			fabsf(cal.a) < 100.f && fabsf(cal.b) < 100.f &&
 			(unsigned)cal.mode <= HFI_AXIS_SIX;
 }
