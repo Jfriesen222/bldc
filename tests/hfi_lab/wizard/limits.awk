@@ -1,10 +1,13 @@
 # Host replay of the production SET_MCCONF normalization. Pull the two
 # hardware defaults that aren't normally overridden by these board headers.
-/^#define (HW_LIM_FOC_CTRL_LOOP_FREQ|HW_FOC_CURRENT_FILTER_LIM)[[:space:]]/ {
-	print "#ifndef " $2
-	print
-	print "#endif"
-	defaults++
+/^#ifndef (HW_LIM_FOC_CTRL_LOOP_FREQ|HW_FOC_CURRENT_FILTER_LIM)$/ {
+	# Keep the board selection inside the PWM limit.
+	do {
+		print
+		if (/^#if/) depth++
+		if (/^#endif/) depth--
+	} while (depth && getline > 0)
+	if (!depth) defaults++
 }
 /^inline static float hw_lim_upper\(/ { print; upper++ }
 /^void commands_apply_mcconf_hw_limits\(.*\) \{$/ {
