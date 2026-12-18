@@ -120,19 +120,13 @@ static void commands_send_plot_points(float x, float y) { (void)x; (void)y; }
 
 static int posted;
 static mc_fault_code fault_code;
-static const char *fault_info;
 static void mc_interface_set_fault_info(const char *info, int n, float a, float b) {
-#ifdef HFI_WIZARD_TEST
-	(void)n; (void)a; (void)b;
-#else
-	assert(!n && !a && !b);
-#endif
-	fault_info = info;
+	(void)info; (void)n; (void)a; (void)b;
 }
 static void mc_interface_fault_stop(mc_fault_code code, bool second, bool isr) {
 	assert(isr);
 #ifndef HFI_WIZARD_TEST
-	assert(code == FAULT_CODE_ABS_OVER_CURRENT || code == FAULT_CODE_HFI);
+	assert(code == FAULT_CODE_ABS_OVER_CURRENT);
 #endif
 	fault_code = code;
 	posted = 1 + second;

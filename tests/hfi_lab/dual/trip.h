@@ -29,15 +29,15 @@ static bool trip_test(fit_t f[2], int i) {
 		assert(hz == 30000);
 		edge = hz / 25 + i;
 	}
-	// One missed sample must post the HFI fault for this motor, even
+	// A missed sample must release just this motor without posting a fault, even
 	// on a V0 where the PI and its normal fault checks are skipped.
 	assert(replay(f, i, edge) == edge);
 	m_sat[i].sat.next = 255;
-	fault_info = NULL;
+	fault_code = FAULT_CODE_NONE;
 	posted = 0;
 	loop_dt = 0;
 	mcpwm_foc_adc_int_handler(NULL, 0);
-	assert(fault_code == FAULT_CODE_HFI && posted == i + 1 && fault_info);
+	assert(fault_code == FAULT_CODE_NONE && !posted);
 	assert(drive[i].motor.m_state == MC_STATE_OFF && !timers[i].enabled);
 	assert(drive[!i].motor.m_state == MC_STATE_RUNNING && timers[!i].enabled);
 	bool pass = true;

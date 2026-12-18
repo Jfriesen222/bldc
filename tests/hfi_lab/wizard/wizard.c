@@ -183,7 +183,7 @@ static void step_time(int ticks) {
 #define mc_interface_lock() ((void)0)
 #define mc_interface_unlock() ((void)0)
 #define mc_interface_lock_override_once() ((void)0)
-#define mc_interface_get_fault_or_estop() (sim.fault)
+#define mc_interface_get_fault() (sim.fault)
 #define mc_interface_get_configuration() (&d.conf)
 #define mc_interface_set_configuration(c) configure_spin(c)
 #define mc_interface_set_openloop_current(i, w) drive_open(i, w)

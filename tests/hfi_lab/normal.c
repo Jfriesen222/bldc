@@ -8,7 +8,7 @@ static hfi_foc_t m_sat;
 static bool stopped;
 static float deadtime = 360e-9f;
 static float duty_cap = 1.f; // set by the duty and brake modes
-static void hfi_fault_stop(bool second, hfi_status_t reason) {
+static void hfi_stop(bool second, hfi_status_t reason) {
 	(void)second;
 	(void)reason;
 	stopped = true;

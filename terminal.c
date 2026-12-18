@@ -245,8 +245,8 @@ __attribute__((section(".text2"))) void terminal_process_string(char *str) {
 
 	if (strcmp(argv[0], "stop") == 0) {
 		commands_printf("Stopping all motors\n");
-		mc_interface_estop(1000);
-		conf_general_detect_can_estop(1000);
+		mc_interface_ignore_input_both(1000);
+		mc_interface_release_motor_override_both();
 		return;
 	} else if (strcmp(argv[0], "mem") == 0) {
 		size_t n, size;

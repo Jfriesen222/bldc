@@ -40,7 +40,7 @@ static hfi_foc_t m_sat;
 #endif
 // Only an injecting estimator stops PWM from the current loop. A stopped
 // motor's estimator never injects.
-static void hfi_fault_stop(bool second, hfi_status_t reason) {
+static void hfi_stop(bool second, hfi_status_t reason) {
 	(void)second;
 	(void)reason;
 	abort();
@@ -61,11 +61,10 @@ static unsigned ms, starts, stops, scan_pos, thread = 1, drv_reads[2];
 static float adc[3], supply;
 static bool simulated, motor_locked, kill, timed_out, drv[2], reply_locked;
 static mc_fault_code fault;
-static bool estop;
 static double seen_theta;
 static unsigned char response[44];
 enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, UNBALANCED, FAULTED, KILLED, NO_ISR, ORDER,
-	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT, ESTOP, HELD_ESTOP, BRAKE_STOP, BRAKE_CURRENT };
+	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT, ESTOP, QUEUED_ESTOP, BRAKE_STOP, BRAKE_CURRENT };
 static int event;
 
 // No compare value can reach this, so a write to the idle timer shows.
@@ -99,9 +98,6 @@ static bool series_tone;
 #define mc_interface_get_configuration() (&board->conf)
 #define mc_interface_get_input_voltage_filtered() supply
 #define mc_interface_get_fault() fault
-static inline mc_fault_code mc_interface_get_fault_or_estop(void) {
-	return estop ? FAULT_CODE_ESTOP : fault;
-}
 #define mc_interface_get_state() board->motor.m_state
 #define mc_interface_get_motor_thread() thread
 #define mc_interface_try_input() motor_locked
@@ -322,7 +318,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 				}
 				if (event == FAULTED) drv[thread - 1] = true;
 				if (event == TRIPPED) fault = FAULT_CODE_ABS_OVER_CURRENT;
-				if (event == ESTOP) estop = true;
+				if (event == ESTOP) assert(foc_calibration_allow(COMM_MOTOR_ESTOP));
 				if (event == KILLED) kill = true;
 				if (event == APP_TIMEOUT) timed_out = true;
 				if (event == SAG) supply *= .88f;
@@ -349,7 +345,6 @@ static void job(int op, int test, int result, int expected_starts) {
 	unsigned char request[] = {'H', 'F', 'I', 1, op};
 	kill = timed_out = drv[0] = drv[1] = reply_locked = false;
 	fault = FAULT_CODE_NONE;
-	estop = test == HELD_ESTOP;
 	starts = stops = drv_reads[0] = drv_reads[1] = 0;
 	supply = test == MODEL ? plant.inv.bus : 24.4f;
 	event = test;
@@ -360,6 +355,7 @@ static void job(int op, int test, int result, int expected_starts) {
 	assert(foc_calibration_request(request, sizeof(request), comm_usb_send_packet, false));
 	assert(!foc_calibration_request(request, sizeof(request), comm_usb_send_packet, true));
 	assert(response[7] == CAL_NOT_IDLE);
+	if (test == QUEUED_ESTOP) assert(foc_calibration_allow(COMM_MOTOR_ESTOP));
 	foc_calibration_execute(comm_usb_send_packet);
 	const motor_all_state_t *m = &board->motor;
 	assert(!motor_locked && !foc_calibration_motor && operation == CAL_STATUS && bridge_idle(m));
@@ -689,8 +685,8 @@ static void faults(int op) {
 		inject(op, BRAKE_CURRENT, CAL_LIMIT, 1);
 	}
 	inject(op, CANCEL, HFI_CAL_ABORTED, 1);
-	inject(op, ESTOP, CAL_FAULT, 1);
-	inject(op, HELD_ESTOP, HFI_CAL_ABORTED, 0);
+	inject(op, ESTOP, HFI_CAL_ABORTED, 1);
+	inject(op, QUEUED_ESTOP, HFI_CAL_ABORTED, 0);
 	inject(op, FAULTED, CAL_FAULT, 1);
 	inject(op, TRIPPED, CAL_FAULT, 1);
 	inject(op, KILLED, CAL_FAULT, 1);
