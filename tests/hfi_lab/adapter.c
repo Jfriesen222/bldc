@@ -675,7 +675,7 @@ static void flux_test(int rate, int level) {
 			(level == 3 ? SENSOR_PORT_MODE_ABI : SENSOR_PORT_MODE_HALL);
 	board->conf.m_sensor_port_mode = port;
 	board->conf.foc_sensor_mode = mode;
-	if (mode != FOC_SENSOR_MODE_SENSORLESS || port != SENSOR_PORT_MODE_HALL) {
+	if (mode != FOC_SENSOR_MODE_SENSORLESS) {
 		job(CAL_CALIBRATE, NORMAL, CAL_CONFIG, 0);
 	}
 	unsigned begin = ms;
@@ -914,7 +914,11 @@ int main(void) {
 	job(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
 	float run = drive.cfg->run;
 	c->foc_hfi_sat_scale = 1.f;
+	// An encoder can be present for independent angle measurements.
+	// Only the selected control mode determines whether it is in use.
+	c->m_sensor_port_mode = SENSOR_PORT_MODE_ABI;
 	job(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	assert(c->m_sensor_port_mode == SENSOR_PORT_MODE_ABI);
 	assert(drive.cfg->run == run && run > 0.f);
 	int32_t i = 12;
 	float a = buffer_get_float32_auto(response, &i);
@@ -934,8 +938,9 @@ int main(void) {
 		job(CAL_CALIBRATE, MODEL, CAL_CONFIG, 0);
 	}
 	c->foc_f_zv = 30000;
-	c->m_sensor_port_mode = SENSOR_PORT_MODE_ABI;
-	job(CAL_CALIBRATE, NORMAL, CAL_CONFIG, 0);
+	c->m_sensor_port_mode = SENSOR_PORT_MODE_AS5047_SPI;
+	job(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	assert(c->m_sensor_port_mode == SENSOR_PORT_MODE_AS5047_SPI);
 	c->m_sensor_port_mode = SENSOR_PORT_MODE_HALL;
 	// The fit keeps its scale after reducing regen or applying a ride
 	// profile. A new calibration must still observe both signed limits.
