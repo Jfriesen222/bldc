@@ -411,6 +411,13 @@ static inline bool unscanned_slots(const hfi_foc_t *h, const motor_all_state_t *
 	return !h->scanned && m->m_conf->foc_hfi_sat_mode == HFI_AXIS_SIX + 1;
 }
 
+// At the tracking limit the load angle can hide a weak response.
+// A rolling start has no signed measurement of the d axis yet.
+HFI_COLD_OS static bool weak_slots(const motor_all_state_t *m) {
+	const mc_configuration *c = m->m_conf;
+	return m->p_ld > .925f * m->p_lq && m->p_lq * drive_limit(c) > .35f * c->foc_motor_flux_linkage;
+}
+
 // E = omega * j * psi. Seed both the phase and the current integrators
 // at the measured open-circuit voltage before enabling the bridge.
 HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
@@ -462,6 +469,12 @@ HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	}
 	float rotation = h->coast_turn;
 	if (speed * m->p_dt < step) {
+		// Get the saliency sign from the normal scan if there is
+		// enough voltage for it and HFI would resume soon anyway.
+		if (emf < .05f * st->v_bus && m->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+				unscanned_slots(h, m) && weak_slots(m)) {
+			return false;
+		}
 		// Long scans can span a large arc even below the normal pickup
 		// threshold. A well-resolved EMF rotating against its own lag
 		// gives both polarity and direction directly.
@@ -562,7 +575,10 @@ HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadt
 			limit *= .58f;
 		}
 		if (unscanned_slots(h, m)) {
-			limit = max_c(.90f * drop, min_c(limit, .004f * m->p_fs));
+			// Applying torque can briefly pull down the estimated speed.
+			// Keep the earlier return to HFI when slowing through zero.
+			float step = !braking && weak_slots(m) ? .003f : .004f;
+			limit = max_c(.90f * drop, min_c(limit, step * m->p_fs));
 		} else if (!h->scanned && m->m_control_mode == CONTROL_MODE_CURRENT &&
 				m->m_conf->foc_hfi_sat_mode == HFI_AXIS + 1 &&
 				h->r_inv_pm * drive_limit(m->m_conf) > h->crossover) {
