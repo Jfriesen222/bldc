@@ -135,7 +135,7 @@ static bool tick(bool v7, float target) {
 		m->m_was_control_duty = duty_cap < c->l_max_duty;
 		st->max_duty = fminf(c->l_max_duty, duty_cap);
 		if (m_sat.injecting) {
-			hfi_foc_limits(&m_sat, st, &st->id_target, &st->iq_target);
+			hfi_foc_limits(&m_sat, m, &st->id_target, &st->iq_target);
 			assert(m_sat.locked || (!st->iq_target && !st->id_target));
 		}
 		control_current(m, m->p_dt);

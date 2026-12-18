@@ -151,9 +151,7 @@ HFI_COLD_OS static void update_ceiling(hfi_foc_t *h, const motor_all_state_t *m)
 		ceil_v = 1.f - (HFI_SAT_SETTLE_TICKS + HFI_SUBRATE_EDGE_TICKS + 1u) * inv_top;
 	}
 #endif
-	ceil_v = min_f(ceil_v, m->m_conf->l_max_duty);
-	h->ceiling = ceil_v;
-	h->ceiling_s3 = ceil_v * (float)SQRT3_BY_2;
+	h->sample_ceiling = ceil_v;
 }
 
 // Compare with the running carrier. The configuration may have been
@@ -588,7 +586,8 @@ HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float ab
 
 // Reserve modulation for the carrier before PI anti-windup. The ordinary
 // battery, thermal and current-vector limits are applied after this.
-HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq) {
+HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq) {
+	motor_state_t *st = &m->m_motor_state;
 	const hfi_sat_t *s = &h->sat;
 	if (UTILS_UNLIKELY(!h->locked)) {
 		*iq = 0.f;
@@ -603,7 +602,16 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float 
 		float more = ((1.02f * 2.f / 1.5f) * (float)SQRT3_BY_2) * s->pending.volts * voltage_normalize;
 		reserve = max_f(reserve, more);
 	}
-	float limit = h->ceiling - reserve;
+	// Ride profiles can lower the SVM limit while we are injecting. Use
+	// the same voltage budget for the current controller and both pulses.
+	const mc_configuration *conf = m->m_conf;
+	float ceiling = min_f(h->sample_ceiling, conf->l_max_duty);
+	h->ceiling_s3 = ceiling * (float)SQRT3_BY_2;
+	float limit = ceiling - reserve;
+	if (UTILS_UNLIKELY(conf->foc_overmod_factor > 1.f)) {
+		// control_current multiplies max_duty by this factor.
+		limit /= conf->foc_overmod_factor;
+	}
 	if (UTILS_UNLIKELY(limit < 0.f)) {
 		limit = 0.f;
 	}

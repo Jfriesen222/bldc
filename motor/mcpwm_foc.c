@@ -3247,11 +3247,14 @@ FOC_ICODERAM static inline bool hfi_sat_dual_try_hold(motor_all_state_t *m, bool
 		return false;
 	}
 	m_sat_sub[second].odd = false;
+	// A lower live duty limit can invalidate the voltage we would hold.
+	// Recompute the fundamental and the probe together on this V0.
 	if (UTILS_UNLIKELY(
 #ifdef FOC_CALIBRATION
 			foc_calibration_motor == m ||
 #endif
-			!hfi_sat_dual_running(m) || h->transfer || m->m_pwm_mode != FOC_PWM_ENABLED)) {
+			!hfi_sat_dual_running(m) || h->transfer || m->m_pwm_mode != FOC_PWM_ENABLED ||
+			h->ceiling_s3 > m->m_conf->l_max_duty * (float)SQRT3_BY_2)) {
 		return false;
 	}
 	m_sat_sub[second].skipped = true;
@@ -4303,7 +4306,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		// Apply current limits
 #ifdef HFI_SAT_FOC
 		if (sat_now->injecting) {
-			hfi_foc_limits(sat_now, state_now, &id_set_tmp, &iq_set_tmp);
+			hfi_foc_limits(sat_now, motor_now, &id_set_tmp, &iq_set_tmp);
 		}
 #endif
 		// Reverse the request to test both directions against the same limits.

@@ -63,7 +63,7 @@ typedef struct {
 	// At each trigger the observed half is the one written at the
 	// previous trigger of the SAME kind, due to timer preload.
 	float duty[2][3];
-	float inv_top, ceiling, ceiling_s3, crossover;
+	float inv_top, sample_ceiling, ceiling_s3, crossover;
 	float voltage_normalize, reserve_base, r_inv_pm, mod_mag;
 	float emf_decay, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
 	float lq_fs, r_lq_fs, emf_last_iq, emf_gain, emf_scale;
@@ -93,7 +93,7 @@ bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
 bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadtime);
 bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime);
-void hfi_foc_limits(hfi_foc_t *h, motor_state_t *st, float *id, float *iq);
+void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq);
 bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
 bool hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]);
 static inline bool hfi_foc_voltage(hfi_foc_t *h, motor_all_state_t *m, bool v7, uint32_t duty[3]) {
