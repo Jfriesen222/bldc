@@ -78,11 +78,12 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 		// shoulder. Use a bounded fit to the measured ratio. Both axes
 		// below share these coefficients to preserve reciprocity.
 		float shoulder = clip_f(correction - 1.20f, 0.f, .40f);
-		// A large drop together with strong saliency indicates that q
-		// loading also displaces magnet flux on the d axis.
+		// A steep q-axis knee on a salient rotor displaces more
+		// d-axis flux. Bound the extra coupling when extrapolating
+		// the measured curvature beyond the calibration current.
 		float mixed = g * g + 3.5f * shoulder * g * (1.f - g);
 		f->cross = .22f * scale * mixed * (.35f + min_f(.65f, 2.f * strength));
-		f->cross *= 1.f + 1.75f * deep;
+		f->cross *= 1.f + clip_f(4.f * strength, 1.75f, 3.5f) * deep;
 		f->coupling = max_f(-1.f, .23f - 4.f * shoulder + .10f * deep) * motor->p_ld;
 	}
 	publish(&motor->m_flux, f);
