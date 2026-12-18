@@ -251,12 +251,14 @@ adapter: adapter-series
 		END {if (NR != $(if $(filter 1,$(LOW)),8,13)) exit 1}' $(BUILD)/rebound.csv
 
 .PHONY: adapter-series
-adapter-series: $(BUILD)/production.inc $(BOARD_PLANT)
+$(BUILD)/adapter.inc: $(ROOT)/motor/mcpwm_foc.c $(ROOT)/motor/foc_calibration.c Makefile | $(BUILD)
 	sed -n -e 's/^__attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(/static void drive_pi(/' \
 		-e '/^static void release_timeout_brake(/,/^}/p; /^void mcpwm_foc_hfi_release_brake(/,/^}/p' \
 		-e '/^static void drive_pi(/,/^}/p' \
 		$(ROOT)/motor/mcpwm_foc.c >$(BUILD)/adapter.inc
 	sed '/^#include /d' $(ROOT)/motor/foc_calibration.c >>$(BUILD)/adapter.inc
+
+adapter-series: $(BUILD)/production.inc $(BOARD_PLANT) $(BUILD)/adapter.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_CALIBRATION -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
 		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
 		$(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
@@ -447,5 +449,6 @@ include rc/model.mk
 include g30/model.mk
 include tmotor/model.mk
 include dual/model.mk
+include wizard/model.mk
 
 include commissioned.mk

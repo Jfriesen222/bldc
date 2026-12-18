@@ -337,7 +337,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 			.samples = 16,
 			.start_count = 0,
 			.ambiguity = FOC_AMB_MODE_SIX_VECTOR};
-	if (getenv("WIZARD")) {
+	if (getenv("WIZARD") && strcmp(getenv("WIZARD"), "fresh")) {
 		double factor = atof(getenv("WIZARD"));
 		if (!(factor > 0. && factor <= 2. && cfg->loss > 0.)) {
 			unknown("WIZARD");
@@ -403,13 +403,17 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 		if (bench || cfg->bus > 100 || !inv->low_side || (record && !record->low_side)) {
 			unknown(board);
 		}
-		s->bus = inv->bus = 23.5;
+		const char *supply = getenv("XS60_BUS");
+		s->bus = inv->bus = supply ? atof(supply) : 23.5;
+		if (!(s->bus >= 12. && s->bus <= 55.)) {
+			unknown(supply);
+		}
 		s->f_zv = j->freq > 2. ? j->freq : 23000.f;
 		s->max_current = fminf(60.f, s->max_current);
 	} else if (bench) {
 		board = "60_mk3";
 		s->bus = inv->bus = atof(bench);
-		if (!(s->bus >= 22. && s->bus <= 25.8 && cfg->bus <= 100.)) {
+		if (!(s->bus >= 22. && s->bus <= 57. && cfg->bus <= 100.)) {
 			unknown(bench);
 		}
 		s->f_zv = drive_rate(30000., j->freq);
@@ -418,7 +422,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 	double lsb = cfg->adc;
 	// A 12 bit ADC needs a wider range for the high-current controllers.
 	// Never improve the original resolution when the wizard lowers Imax.
-	if (getenv("WIZARD")) {
+	if (getenv("WIZARD") && strcmp(getenv("WIZARD"), "fresh")) {
 		lsb = fmax(lsb, 1.5 * s->max_current / 2000.);
 	}
 	if (board) {

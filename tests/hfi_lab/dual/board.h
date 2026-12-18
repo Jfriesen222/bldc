@@ -38,7 +38,10 @@ static bool pwm_pending(const TIM_TypeDef *t) {
 static controller_t drive[2];
 #define m_motor_1 drive[0].motor
 #define m_motor_2 drive[1].motor
-static int m_isr_motor, selected;
+static int selected;
+#ifdef HW_HAS_DUAL_MOTORS
+static int m_isr_motor;
+#endif
 #define get_motor_now() (&drive[selected].motor)
 #define m_init_done true
 static float ADC_curr_norm_value[6], ADC_curr_raw[6];
@@ -55,7 +58,12 @@ static float read_shunt(int bridge, int phase) {
 #define GET_CURRENT1_M2() read_shunt(1, 0)
 #define GET_CURRENT2_M2() read_shunt(1, 1)
 #define GET_CURRENT3_M2() read_shunt(1, 2)
+#ifdef HFI_WIZARD_TEST
+static float shunt_step;
+#define FAC_CURRENT1 shunt_step
+#else
 #define FAC_CURRENT1 (3.3f / 4095.f / .005f)
+#endif
 #define FAC_CURRENT FAC_CURRENT1
 #define FAC_CURRENT2 FAC_CURRENT1
 #define FAC_CURRENT3 FAC_CURRENT1
@@ -72,7 +80,12 @@ static float read_shunt(int bridge, int phase) {
 #define ADC_VOLTS_PH_FACTOR 1
 #define VIN_R1 0
 #define VIN_R2 1
+#ifdef HFI_WIZARD_TEST
+static float blank_ns;
+#define HW_DEAD_TIME_NSEC blank_ns
+#else
 #define HW_DEAD_TIME_NSEC 300.f
+#endif
 #define FOC_ICODERAM
 #define FOC_CCMRAM
 #define FOC_PROFILE_BEGIN() ((void)0)
@@ -109,19 +122,37 @@ static int posted;
 static mc_fault_code fault_code;
 static const char *fault_info;
 static void mc_interface_set_fault_info(const char *info, int n, float a, float b) {
+#ifdef HFI_WIZARD_TEST
+	(void)n; (void)a; (void)b;
+#else
 	assert(!n && !a && !b);
+#endif
 	fault_info = info;
 }
 static void mc_interface_fault_stop(mc_fault_code code, bool second, bool isr) {
-	assert(isr && (code == FAULT_CODE_ABS_OVER_CURRENT || code == FAULT_CODE_HFI));
+	assert(isr);
+#ifndef HFI_WIZARD_TEST
+	assert(code == FAULT_CODE_ABS_OVER_CURRENT || code == FAULT_CODE_HFI);
+#endif
 	fault_code = code;
 	posted = 1 + second;
 }
 static float loop_dt;
 static void mc_interface_mc_timer_isr(bool second, float dt) {
-	assert(!loop_dt && dt > 0.f && m_isr_motor == 1 + second);
+	assert(!loop_dt && dt > 0.f);
+#ifdef HW_HAS_DUAL_MOTORS
+	assert(m_isr_motor == 1 + second);
+#endif
 	assert(timers[second].CR1 & TIM_CR1_DIR);
 	loop_dt = dt;
+#ifdef HFI_WIZARD_TEST
+	motor_all_state_t *m = &drive[second].motor;
+	const motor_state_t *s = &m->m_motor_state;
+	float val = m->m_conf->l_slow_abs_current ? s->i_abs_filter : s->i_abs;
+	if (fabsf(val) > m->m_conf->l_abs_current_max) {
+		mc_interface_fault_stop(FAULT_CODE_ABS_OVER_CURRENT, second, true);
+	}
+#endif
 }
 static void control_loop(motor_all_state_t *, bool, bool);
 static void control_current(motor_all_state_t *, float);
@@ -131,12 +162,27 @@ static void update_hfi_samples(foc_hfi_samples, volatile motor_all_state_t *);
 // In the half-rate branch a physical V0 runs the logical V7 step.
 // That step must still receive no shunt data on a low-side board.
 static bool check_seven(hfi_foc_t *h, motor_all_state_t *m, const float *abc, float v, const uint32_t *d) {
-	assert(!abc);
+	assert((abc == NULL) == HFI_SAT_LOW_SIDE);
 	return hfi_foc_seven(h, m, abc, v, d);
 }
 
 #define hfi_foc_seven check_seven
+#ifdef HFI_WIZARD_TEST
+// Calibration is run separately, before the saved configuration is replayed.
+static const motor_all_state_t *foc_calibration_motor;
+static void foc_calibration_adc(bool v7, const float *currents) {
+	(void)v7;
+	(void)currents;
+	abort();
+}
+#include "wizard-isr.inc"
+#else
 static int replay_stagger = -1;
 #include "dual.inc"
+#endif
 #undef hfi_foc_seven
+#ifdef HFI_WIZARD_TEST
+#include "production.inc"
+#else
 #include "dual-production.inc"
+#endif

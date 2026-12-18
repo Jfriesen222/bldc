@@ -449,11 +449,11 @@ static void check_interface(bool low) {
 	CHECK(hfi_sat_reference(&cfg, 4.f, 12.f) == 4.f);
 	CHECK(hfi_sat_reference(&cfg, 150.f, 12.f) == 150.f);
 	CHECK(fabsf(hfi_sat_reference(&cfg, 600.f, 90.f) - 400.f) < .001f);
-	float ramp = .4f * cfg.ld / ((low ? 3.f : 2.5f) * cfg.dt) + cfg.resistance;
+	float ramp = .4f * cfg.ld / ((low ? 3.f : 4.f) * cfg.dt) + cfg.resistance;
 	CHECK(fabsf(hfi_sat_reference(&cfg, 150.f, 1.f) * ramp - 1.f) < 1e-6f);
 	hfi_settings_t ipm = cfg;
 	ipm.lq = 4.f * ipm.ld;
-	ramp = .035f * ipm.lq / ((low ? 2.f : 2.5f) * ipm.dt) + ipm.resistance;
+	ramp = .035f * ipm.lq / ((low ? 2.f : 4.f) * ipm.dt) + ipm.resistance;
 	CHECK(fabsf(hfi_sat_reference(&ipm, 150.f, 1.f) * ramp - 1.f) < 1e-6f);
 	CHECK(!hfi_sat_reference(&cfg, 0.f, 12.f));
 	CHECK(!hfi_sat_reference(&cfg, 150.f, NAN));
@@ -468,8 +468,8 @@ static void check_interface(bool low) {
 	ipm.flux = ipm.lq * ipm.current / 1.7f;
 	hfi_cal_t tilt = {.mode = HFI_ROTATING, .a = .03f, .b = .09f};
 	hfi_sat_seed(&s, &ipm, tilt, 0.f, 0.f, false);
-	CHECK(s.status == HFI_TRACKING && s.carrier.rising);
-	CHECK(hfi_sat_large_tilt(&s));
+	CHECK(s.status == HFI_TRACKING && s.carrier.limit_kp);
+	CHECK(!s.carrier.rising && s.carrier.tilt_range == 1.f);
 	CHECK(hfi_sat_current_kp(&s, &ipm, .05f) == .05f);
 	s.target = -1.6f * cfg.current;
 	float bounded = hfi_sat_current_kp(&s, &ipm, .05f);
@@ -479,11 +479,11 @@ static void check_interface(bool low) {
 	CHECK(fabsf(hfi_sat_current_kp(&s, &ipm, .05f) - bounded) < 1.e-6f);
 	ipm.flux = ipm.lq * ipm.current / 3.f;
 	hfi_sat_seed(&s, &ipm, tilt, 0.f, 0.f, false);
-	CHECK(!s.carrier.rising && !hfi_sat_large_tilt(&s));
+	CHECK(!s.carrier.rising && !s.carrier.limit_kp);
 	tilt.a = -.08f;
 	tilt.b = .90f;
 	hfi_sat_seed(&s, &ipm, tilt, 0.f, 0.f, false);
-	CHECK(s.carrier.rising && hfi_sat_large_tilt(&s));
+	CHECK(s.carrier.rising && s.carrier.limit_kp && s.carrier.tilt_range > 3.f);
 
 	// A strong axis can run quieter. A manual cut already below the
 	// automatic target must not be attenuated a second time.

@@ -2,30 +2,31 @@
 # control loop and start/stop paths. production.inc supplies control_current.
 function origin() { print "#line " FNR " \"" FILENAME "\"" }
 
-/^FOC_CCMRAM static hfi_foc_t m_sat\[2\];/ { state++; copy = 1; origin() }
+(phase ? /^FOC_CCMRAM static hfi_foc_t m_sat;/ : /^FOC_CCMRAM static hfi_foc_t m_sat\[2\];/) { state++; copy = 1; origin() }
 /^#define TIMER_UPDATE_DUTY_M1\(/ && !pwm { pwm++; copy = 1; origin() }
-copy && /^#else/ { copy = 0 }
+copy && (/^#else/ || (phase && /^#endif/)) { copy = 0 }
 copy { print; next }
 
-/^#define M_MOTOR\(is_second_motor\).*m_motor_2/ { motor++; print }
+/^#define M_MOTOR\(is_second_motor\)/ && (phase ? /void.*m_motor_1/ : /m_motor_2/) { motor++; print }
 
 /^void mcpwm_foc_tim_sample_int_handler\(void\) {/ { irq++; block = 1; origin() }
 block && /^#pragma GCC pop_options/ { block = 0; stop++ }
-block && /sat_now->stagger =/ {
+!wizard && block && /sat_now->stagger =/ {
 	stagger++; print
 	print "if (replay_stagger >= 0) sat_now->stagger = replay_stagger;"
 	next
 }
 block { print; next }
 
-/^void (mcpwm_foc_stop_pwm|mcpwm_foc_set_current|configure)\(.*\) {$/ ||
+/^void (mcpwm_foc_stop_pwm|mcpwm_foc_set_current)\(.*\) {$/ ||
+(!wizard && /^void configure\(.*\) {$/) ||
 /^FOC_AUX .*void set_bridge\(/ ||
 /^static void (stop_pwm_hw|start_pwm_hw)\(.*\) {$/ {
 	count++; origin()
 	do { print } while ($0 != "}" && getline > 0)
 }
 END {
-	if (state != 1 || pwm != 1 || motor != 1 || irq != 1 || stop != 1 || count != 6 || stagger != 1) {
+	if (state != 1 || pwm != 1 || motor != 1 || irq != 1 || stop != 1 || count != (wizard ? 5 : 6) || (!wizard && stagger != 1)) {
 		print "Unexpected dual FOC extraction markers" > "/dev/stderr"
 		exit 1
 	}
