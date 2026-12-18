@@ -93,9 +93,12 @@ motor_all_state_t *volatile foc_calibration_motor;
 
 // The flux measurement drives its own field and leaves the sensor selection alone.
 static bool supported(const volatile mc_configuration *c) {
+	// Detection can miss an encoder. Don't replace a configured sensor
+	// with HFI unless the port is back in its default mode.
 	return hfi_foc_supported(c, c->foc_f_zv) && (operation == CAL_FLUX ||
-			c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
-			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
+			(c->m_sensor_port_mode == SENSOR_PORT_MODE_HALL &&
+			(c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
+			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT)));
 }
 
 static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, unsigned state, unsigned code,

@@ -671,13 +671,17 @@ static void flux_test(int rate, int level) {
 	}
 	mc_foc_sensor_mode mode = level == 1 ? FOC_SENSOR_MODE_HALL :
 			(level == 2 ? FOC_SENSOR_MODE_ENCODER : FOC_SENSOR_MODE_SENSORLESS);
+	sensor_port_mode port = level == 2 ? SENSOR_PORT_MODE_AS5047_SPI :
+			(level == 3 ? SENSOR_PORT_MODE_ABI : SENSOR_PORT_MODE_HALL);
+	board->conf.m_sensor_port_mode = port;
 	board->conf.foc_sensor_mode = mode;
-	if (mode != FOC_SENSOR_MODE_SENSORLESS) {
+	if (mode != FOC_SENSOR_MODE_SENSORLESS || port != SENSOR_PORT_MODE_HALL) {
 		job(CAL_CALIBRATE, NORMAL, CAL_CONFIG, 0);
 	}
 	unsigned begin = ms;
 	job(CAL_FLUX, MODEL, HFI_CAL_OK, 1);
 	assert(board->conf.foc_sensor_mode == mode);
+	assert(board->conf.m_sensor_port_mode == port);
 	int32_t i = 12;
 	float percent = buffer_get_float32_auto(response, &i);
 	float drop = buffer_get_float32_auto(response, &i);
@@ -930,6 +934,9 @@ int main(void) {
 		job(CAL_CALIBRATE, MODEL, CAL_CONFIG, 0);
 	}
 	c->foc_f_zv = 30000;
+	c->m_sensor_port_mode = SENSOR_PORT_MODE_ABI;
+	job(CAL_CALIBRATE, NORMAL, CAL_CONFIG, 0);
+	c->m_sensor_port_mode = SENSOR_PORT_MODE_HALL;
 	// The fit keeps its scale after reducing regen or applying a ride
 	// profile. A new calibration must still observe both signed limits.
 	c->l_current_max = c->lo_current_max = 120.f;
