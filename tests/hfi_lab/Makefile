@@ -92,7 +92,7 @@ reversals: normal
 
 normal: $(BUILD)/production.inc $(BOARD_PLANT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
-		normal.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
+		normal.c one_dof.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/normal
 	$(BUILD)/normal
 
@@ -265,7 +265,7 @@ $(BUILD)/adapter.inc: $(ROOT)/motor/mcpwm_foc.c $(ROOT)/motor/foc_calibration.c 
 adapter-series: $(BUILD)/production.inc $(BOARD_PLANT) $(BUILD)/adapter.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
 		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
-		$(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
+		one_dof.c $(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(ROOT)/util/buffer.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/adapter
 
 $(BUILD):

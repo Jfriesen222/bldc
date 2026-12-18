@@ -2,10 +2,10 @@
 # Require a unique body and the stock shunt-selection markers so that a
 # firmware refactor cannot silently change which controller is compared.
 BEGIN {
-	n = split("foc_precalc_values foc_precalc_live_values foc_precalc_svm " \
+	n = split("foc_overmod_radius foc_precalc_values foc_precalc_live_values foc_precalc_svm " \
 		"update_hfi_samples hfi_update hfi_inject_v1 hfi_inject " \
 		"control_current_legacy_hfi control_current_pwm_mode control_current_pf_fault " \
-		"update_valpha_vbeta control_current control_loop_off", name, " ")
+		"update_valpha_vbeta control_2dof control_current control_loop_off", name, " ")
 }
 
 function origin(   path) {
@@ -28,7 +28,7 @@ copying && /} else if \(conf_now->foc_current_sample_mode == FOC_CURRENT_SAMPLE_
 }
 copying { pick = pick $0 "\n" }
 
-/^(void |static |FOC_ICODERAM )/ {
+/^(void |float |static |FOC_ICODERAM )/ {
 	for (i = 1; i <= n; i++) {
 		if (!index($0, " " name[i] "(")) continue
 		definition = origin() $0 "\n"

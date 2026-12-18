@@ -47,12 +47,6 @@
 #ifndef MCCONF_L_IN_CURRENT_MIN
 #define MCCONF_L_IN_CURRENT_MIN			-60.0	// Input current limit in Amperes (Lower)
 #endif
-#ifndef MCCONF_L_IN_CURRENT_MAP_START
-#define MCCONF_L_IN_CURRENT_MAP_START	0.9		// Input current to Q axis current limit map start
-#endif
-#ifndef MCCONF_L_IN_CURRENT_MAP_FILTER
-#define MCCONF_L_IN_CURRENT_MAP_FILTER	0.002	// Input current filter for the mapped limit
-#endif
 #ifndef MCCONF_L_MAX_ABS_CURRENT
 #define MCCONF_L_MAX_ABS_CURRENT		130.0	// The maximum absolute current above which a fault is generated
 #endif
@@ -546,6 +540,15 @@
 #endif
 #ifndef MCCONF_FOC_MAG_VD_MAX
 #define MCCONF_FOC_MAG_VD_MAX 			0.98 // Maximum D axis modulation
+#endif
+#ifndef MCCONF_FOC_1DOF_MODE
+#define MCCONF_FOC_1DOF_MODE			FOC_1DOF_MODE_OFF // Voltage angle control at the voltage limit
+#endif
+#ifndef MCCONF_FOC_1DOF_ANGLE_MARGIN
+#define MCCONF_FOC_1DOF_ANGLE_MARGIN	2.0 // Margin below the model-based MTPV angle in degrees
+#endif
+#ifndef MCCONF_FOC_1DOF_DAMPING
+#define MCCONF_FOC_1DOF_DAMPING			1.5 // Virtual resistance relative to speed * Ld
 #endif
 
 // GPD

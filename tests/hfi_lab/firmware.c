@@ -42,6 +42,13 @@ static void utils_sys_unlock_cnt(void) {
 }
 
 static motor_all_state_t m_motor_1;
+#ifdef HFI_SAT_FOC
+#ifdef HW_HAS_DUAL_MOTORS
+#define M_SAT(m) ((m) == &m_motor_1 ? &m_sat[0] : &m_sat[1])
+#else
+#define M_SAT(m) (&m_sat)
+#endif
+#endif
 #define FAC_CURRENT (((controller_t *)motor)->adc_step)
 #include "production.inc"
 #undef FAC_CURRENT

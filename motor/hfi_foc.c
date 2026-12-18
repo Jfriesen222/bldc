@@ -414,9 +414,9 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 	float ceiling = min_f(.95f, conf->l_max_duty);
 	h->ceiling_s3 = ceiling * (float)SQRT3_BY_2;
 	float limit = ceiling - min_f(volts * ((float)SQRT3_BY_2 * 2.f) / st->v_bus, .5f * ceiling);
-	if (UTILS_UNLIKELY(conf->foc_overmod_factor > 1.f)) {
+	if (UTILS_UNLIKELY(m->p_overmod_radius > 1.f)) {
 		// control_current multiplies max_duty by this factor.
-		limit /= conf->foc_overmod_factor;
+		limit /= m->p_overmod_radius;
 	}
 	st->max_duty = clamp_abs_f(st->max_duty, limit);
 }

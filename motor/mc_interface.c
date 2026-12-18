@@ -100,7 +100,7 @@ typedef struct {
 	float m_input_voltage_filtered;
 	float m_input_voltage_filtered_slower;
 	float m_temp_override;
-	float m_i_in_filter;
+	float m_i_in_sign_filter;
 
 	// Backup data counters
 	uint64_t m_odometer_last;
@@ -2224,7 +2224,11 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 		abs_current = foc_state->i_abs;
 		abs_current_filtered = foc_state->i_abs_filter;
 		current = SIGN(foc_state->i_bus) * abs_current;
-		current_filtered = SIGN(foc_state->i_bus) * abs_current_filtered;
+		// The sign from the filtered input current, as the instantaneous one flips with the ripple when the
+		// power is low, such as without load in field weakening, which made the average far too low. 50 Hz
+		// is well below that ripple and reacts within a few ms.
+		ema_step(&motor->m_i_in_sign_filter, foc_state->i_bus, 2.0 * M_PI * 50.0 * dt);
+		current_filtered = SIGN(motor->m_i_in_sign_filter) * abs_current_filtered;
 		current_in_filtered = foc_state->i_bus;
 		motor->m_motor_id_sum += foc_state->id;
 		motor->m_motor_iq_sum += foc_state->iq;
@@ -2242,9 +2246,6 @@ FOC_ICODERAM __attribute__((aligned(16))) void mc_interface_mc_timer_isr(bool is
 	}
 
 	FOC_PROFILE_LINE_FINE()
-
-	// Additional input current filter for the mapped current limit
-	ema_step(&motor->m_i_in_filter, current_in_filtered, motor->m_conf.l_in_current_map_filter);
 
 	if (state == MC_STATE_RUNNING) {
 		motor->m_cycles_running++;
@@ -2571,9 +2572,11 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 				conf->foc_start_curr_dec * l_current_max_tmp, l_current_max_tmp);
 	}
 
-	// Duty max
+	const bool one_dof_active = conf->motor_type == MOTOR_TYPE_FOC && mcpwm_foc_get_1dof_active();
+
+	// Duty max. 1-DOF control reports the maximum duty cycle all the time.
 	float lo_max_duty = 0.0;
-	if (duty_now_abs < (conf->l_duty_start * conf->l_max_duty) || conf->l_duty_start > 0.99) {
+	if (duty_now_abs < (conf->l_duty_start * conf->l_max_duty) || conf->l_duty_start > 0.99 || one_dof_active) {
 		lo_max_duty = l_current_max_tmp;
 	} else {
 		lo_max_duty = utils_map(duty_now_abs, (conf->l_duty_start * conf->l_max_duty),
@@ -2620,24 +2623,6 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	conf->lo_in_current_max = utils_min_abs(l_in_current_max_tmp, lo_in_max);
 	conf->lo_in_current_min = utils_min_abs(l_in_current_min_tmp, lo_in_min);
 
-	// Limit iq based on the input current. The input current depends on id and iq combined, but id is determined
-	// from iq based on MTPA and field weakening, which makes it tricky to limit them together in the fast
-	// current loop. For now that is done here. Note that iq is updated recursively depending on the resulting
-	// input current from id and iq.
-
-	float lo_max_i_in = l_current_max_tmp;
-	if (motor->m_i_in_filter > 0.0 && conf->l_in_current_map_start < 0.98) {
-		float frac = motor->m_i_in_filter / conf->lo_in_current_max;
-		if (frac > conf->l_in_current_map_start) {
-			lo_max_i_in = utils_map(frac, conf->l_in_current_map_start,
-					1.0, l_current_max_tmp, 0.0);
-		}
-
-		if (lo_max_i_in < 0.0) {
-			lo_max_i_in = 0.0;
-		}
-	}
-
 	float lo_max = utils_min_abs(lo_max_mos, lo_max_mot);
 	float lo_min = utils_min_abs(lo_min_mos, lo_min_mot);
 
@@ -2647,7 +2632,6 @@ static void update_override_limits(volatile motor_if_state_t *motor, volatile mc
 	lo_max = utils_min_abs(lo_max, lo_fet_temp_accel);
 	lo_max = utils_min_abs(lo_max, lo_motor_temp_accel);
 	lo_max = utils_min_abs(lo_max, lo_max_duty);
-	lo_max = utils_min_abs(lo_max, lo_max_i_in);
 
 	if (lo_max < conf->cc_min_current) {
 		lo_max = conf->cc_min_current;
@@ -3115,12 +3099,6 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 		if (is_log_ok && motor->m_fault_now == FAULT_CODE_NONE) {
 			// Send to terminal fault logger so that all faults and their conditions
 			// can be printed for debugging.
-			utils_sys_lock_cnt();
-			volatile int val_samp = TIM8->CCR1;
-			volatile int current_samp = TIM1->CCR4;
-			volatile int tim_top = TIM1->ARR;
-			utils_sys_unlock_cnt();
-
 			fault_data fdata;
 			fdata.motor = fault_data_copy.is_second_motor ? 2 : 1;
 			fdata.fault = fault_data_copy.fault_code;
@@ -3132,9 +3110,6 @@ static THD_FUNCTION(fault_stop_thread, arg) {
 			fdata.rpm = mc_interface_get_rpm();
 			fdata.tacho = mc_interface_get_tachometer_value(false);
 			fdata.cycles_running = motor->m_cycles_running;
-			fdata.tim_val_samp = val_samp;
-			fdata.tim_current_samp = current_samp;
-			fdata.tim_top = tim_top;
 			fdata.comm_step = mcpwm_get_comm_step();
 			fdata.temperature = NTC_TEMP(ADC_IND_TEMP_MOS);
 #ifdef HW_HAS_DRV8301

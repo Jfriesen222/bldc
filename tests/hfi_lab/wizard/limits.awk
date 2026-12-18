@@ -1,6 +1,6 @@
-# Host replay of the production SET_MCCONF normalization. Pull the two
+# Host replay of the production SET_MCCONF normalization. Pull the three
 # hardware defaults that aren't normally overridden by these board headers.
-/^#ifndef (HW_LIM_FOC_CTRL_LOOP_FREQ|HW_FOC_CURRENT_FILTER_LIM)$/ {
+/^#ifndef (HW_LIM_FOC_CTRL_LOOP_FREQ|HW_FOC_CURRENT_FILTER_LIM|HW_LIM_FOC_OVERMOD)$/ {
 	# Keep the board selection inside the PWM limit.
 	do {
 		print
@@ -16,7 +16,7 @@
 	if ($0 == "}") limits++
 }
 END {
-	if (defaults != 2 || upper != 1 || limits != 1) {
+	if (defaults != 3 || upper != 1 || limits != 1) {
 		print "Unexpected motor configuration limits" > "/dev/stderr"
 		exit 1
 	}

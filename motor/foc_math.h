@@ -23,6 +23,7 @@
 #include "datatypes.h"
 #include "utils_math.h"
 #include "ema.h"
+#include "foc_1dof.h"
 #if defined(FOC_FLUX_OBSERVER) && defined(USE_STDPERIPH_DRIVER)
 #include "hw.h" // Voltage timing depends on the shunt layout.
 #endif
@@ -117,6 +118,10 @@ typedef struct {
 
 #define MC_AUDIO_CHANNELS	4
 
+// Overmodulation limit for the current controllers. Above it most of the request is clipped, so the
+// voltage angle follows vd and vq slowly and the integrators need long to leave saturation.
+#define FOC_OVERMOD_MAX_CURRENT_CTRL	1.08
+
 typedef enum {
 	MC_AUDIO_OFF = 0,
 	MC_AUDIO_TABLE,
@@ -158,20 +163,32 @@ typedef struct {
 	mc_configuration *m_conf;
 	mc_state m_state;
 	mc_control_mode m_control_mode;
+	// The single-byte values are kept together, as each one between floats leaves a 3-byte hole
+	bool m_phase_override;
+	foc_pwm_mode m_pwm_mode;
+	bool m_phase_observer_override;
+	bool m_using_encoder;
+	bool m_duty_next_set;
+	bool m_i_alpha_beta_has_offset;
+	bool m_was_control_duty;
+	bool duty_was_pi;
+	bool m_cc_was_hfi;
+	bool m_using_hall;
+	bool m_motor_released;
 	motor_state_t m_motor_state;
 	float m_curr_unbalance;
 	float m_currents_adc[3];
-	bool m_phase_override;
 	float m_phase_now_override;
 	float m_duty_cycle_set;
 	float m_id_set;
 	float m_iq_set;
 	float m_i_fw_set;
 	float m_i_fw_override;
+	float m_i_in_trim_max;
+	float m_i_in_trim_min;
 	float m_current_off_delay;
 	float m_openloop_speed;
 	float m_openloop_phase;
-	foc_pwm_mode m_pwm_mode;
 	float m_pos_pid_set;
 	float m_speed_pid_set_rpm;
 	float m_speed_command_rpm;
@@ -179,7 +196,6 @@ typedef struct {
 	float m_phase_now_observer_override;
 	float m_observer_x1_override;
 	float m_observer_x2_override;
-	bool m_phase_observer_override;
 	float m_phase_now_encoder;
 	float m_phase_now_encoder_no_index;
 	float m_enc_ang_deg; // Encoder angle from this control loop iteration
@@ -196,14 +212,13 @@ typedef struct {
 	int m_tachometer_abs;
 	float m_pos_pid_now;
 	float m_gamma_now;
-	bool m_using_encoder;
+	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay
+	foc_1dof_state m_1dof;
 	int m_duty1_next, m_duty2_next, m_duty3_next;
-	bool m_duty_next_set;
 	float m_i_alpha_sample_next;
 	float m_i_beta_sample_next;
 	float m_i_alpha_sample_with_offset;
 	float m_i_beta_sample_with_offset;
-	bool m_i_alpha_beta_has_offset;
 	int m_hfi_plot_en;
 	float m_hfi_plot_sample;
 
@@ -214,8 +229,6 @@ typedef struct {
 
 	float m_duty_abs_filtered;
 	float m_duty_filtered;
-	bool m_was_control_duty;
-	bool duty_was_pi;
 	float m_duty_i_term;
 	float duty_pi_duty_last;
 	float duty_pi_iq;
@@ -229,7 +242,6 @@ typedef struct {
 	float m_pid_div_angle_accumulator;
 	float m_min_rpm_hyst_timer;
 	float m_min_rpm_timer;
-	bool m_cc_was_hfi;
 	float m_pos_i_term;
 	float m_pos_prev_error;
 	float m_pos_dt_int;
@@ -241,13 +253,11 @@ typedef struct {
 	float m_speed_prev_error;
 	float m_speed_d_filter;
 	int m_ang_hall_int_prev;
-	bool m_using_hall;
 	float m_ang_hall;
 	float m_ang_hall_rate_limited;
 	float m_hall_dt_diff_last;
 	float m_hall_dt_diff_now;
 	float m_hall_rad_per_sec; // (pi / 3) / m_hall_dt_diff_last
-	bool m_motor_released;
 
 	// Resistance observer
 	float m_res_est;
@@ -263,9 +273,13 @@ typedef struct {
 	float p_inv_ld_lq; // (1.0/lq - 1.0/ld)
 	float p_inv_ld_lq_inv; // 1.0 / p_inv_ld_lq
 	float p_v2_v3_inv_avg_half; // (0.5/ld + 0.5/lq)
+	float p_overmod_radius; // Modulation request for the fundamental foc_overmod_factor, see foc_overmod_radius
+	float p_1dof_radius; // Same without the limit for the current controllers
+	float p_1dof_bandwidth;
 	float p_duty_norm;
 	float p_fs;
 	float p_dt;
+	float p_out_delay; // Time from the current sample to the centre of the voltage computed from it
 	float p_alpha_vdq;
 	float p_alpha_duty;
 	float p_alpha_v_bus;
@@ -313,6 +327,8 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 float foc_correct_hall(float angle, float dt, motor_all_state_t *motor, int hall_val);
 void foc_run_fw(motor_all_state_t *motor, float dt);
 void foc_precalc_values(motor_all_state_t *motor);
+float foc_overmod_radius(float fund, float max_duty);
+bool foc_1dof_update(motor_all_state_t *motor, float dt, float v_lin);
 void foc_precalc_live_values(motor_all_state_t *motor);
 void foc_precalc_svm(motor_all_state_t *motor, uint32_t top);
 #ifdef FOC_FLUX_OBSERVER
@@ -464,6 +480,40 @@ static inline void foc_svm(float alpha, float beta, const motor_all_state_t *mot
 	*tAout = tA;
 	*tBout = tB;
 	*tCout = tC;
+}
+
+/**
+ * Limit the modulation to what foc_svm applies, without the rounding to timer counts.
+ * With overmodulation foc_svm clips it to the hexagon, so the voltage estimates must
+ * use this instead of the requested modulation.
+ *
+ * @param alpha voltage, normalized as for foc_svm
+ * @param beta voltage
+ * @param max_duty l_max_duty, which foc_svm also clips to
+ */
+static inline void foc_svm_limit(float *alpha, float *beta, float max_duty) {
+	if (SQ(*alpha) + SQ(*beta) <= SQ(SQRT3_BY_2 * max_duty)) {
+		return;
+	}
+
+	// The same centring as in foc_svm, with the phases relative to the middle of the period
+	const float va_half_neg = *alpha * (-1.0 / 3.0);
+	const float vbc_diff_half = *beta * ONE_BY_SQRT3;
+	const float va = -2.0 * va_half_neg;
+	const float vbc_span = fabsf(vbc_diff_half);
+	float middle = va;
+	utils_truncate_number(&middle, va_half_neg - vbc_span, va_half_neg + vbc_span);
+	const float offset = 0.5 * middle;
+
+	float ua = va + offset;
+	float ub = va_half_neg + vbc_diff_half + offset;
+	float uc = va_half_neg - vbc_diff_half + offset;
+	utils_truncate_number(&ua, -0.5, 0.5 * max_duty);
+	utils_truncate_number(&ub, -0.5, 0.5 * max_duty);
+	utils_truncate_number(&uc, -0.5, 0.5 * max_duty);
+
+	*alpha = ua - 0.5 * (ub + uc);
+	*beta = SQRT3_BY_2 * (ub - uc);
 }
 
 /**

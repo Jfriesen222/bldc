@@ -2,7 +2,7 @@
 # from the matching VESC Tool desktop build (see wizard/readback.mk).
 WIZARD_FLAGS := $(CPPFLAGS) $(CFLAGS) $(SINGLE) -I. -I$(ROOT)/applications \
 	-DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_WIZARD_TEST
-WIZARD_CORE := $(addprefix $(ROOT)/motor/,hfi_saturation.c hfi_foc.c foc_flux.c) \
+WIZARD_CORE := one_dof.c $(addprefix $(ROOT)/motor/,hfi_saturation.c hfi_foc.c foc_flux.c) \
 	$(addprefix $(ROOT)/util/,utils_math.c buffer.c crc.c)
 WIZARD_CAL := $(addprefix $(ROOT)/motor/,hfi_calibration.c foc_flux_calibration.c)
 WIZARD_HEADERS := $(wildcard wizard/*.h $(ROOT)/motor/hfi_*.h $(ROOT)/motor/foc*.h) \

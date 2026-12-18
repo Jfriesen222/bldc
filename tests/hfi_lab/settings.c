@@ -18,6 +18,9 @@
 
 static uint8_t wire[512];
 
+// Wire bytes of the stock configuration, where the HFI fields start.
+#define STOCK_LEN 493
+
 int main(int argc, char **argv) {
 	assert(argc == 2);
 	mc_configuration c = {0};
@@ -48,15 +51,15 @@ int main(int argc, char **argv) {
 	c.foc_hfi_sat_mode = 1;
 	c.foc_hfi_sat_invert = true;
 	c.foc_hfi_sat_a = -.055321831f;
-	c.foc_hfi_sat_b = .0001234f;
+	c.foc_hfi_sat_b = .125f;
 	c.foc_hfi_sat_current = 31.f;
 	c.foc_hfi_sat_gain = .42f;
 	c.foc_hfi_sat_scale = 1.125f;
 	assert(confgenerator_serialize_mcconf(wire, &c) == HFI_MCCONF_LEN);
-	assert(wire[492] == 1 && wire[493] == 1 && wire[153] == 10);
+	assert(wire[STOCK_LEN] == 1 && wire[STOCK_LEN + 1] == 1 && wire[149] == 10);
 	mc_configuration copy = {0};
 	assert(confgenerator_deserialize_mcconf(wire, &copy));
-	assert(HFI_MCCONF_LEN + 3 == sizeof(wire) && wire[508] == 121);
+	assert(HFI_MCCONF_LEN + 3 <= sizeof(wire) && wire[HFI_MCCONF_LEN - 1] == 121);
 	mc_configuration detected = copy;
 	hfi_reset_profile(&detected);
 	assert(detected.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS &&
@@ -73,9 +76,9 @@ int main(int argc, char **argv) {
 			detected.foc_sat_comp_mode == SAT_COMP_FACTOR);
 	assert(copy.foc_flux_lq == 121 && copy.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX &&
 			copy.foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR && fabsf(copy.foc_sat_comp - .337f) < 1e-5f);
-	wire[508] = 1;
+	wire[HFI_MCCONF_LEN - 1] = 1;
 	assert(!confgenerator_deserialize_mcconf(wire, &copy));
-	wire[508] = 121;
+	wire[HFI_MCCONF_LEN - 1] = 121;
 	assert(copy.foc_sensor_mode == 10 && copy.foc_hfi_sat_invert &&
 			copy.foc_hfi_sat_a == c.foc_hfi_sat_a && copy.foc_hfi_sat_b == c.foc_hfi_sat_b &&
 			copy.foc_hfi_sat_current == c.foc_hfi_sat_current &&
@@ -83,7 +86,7 @@ int main(int argc, char **argv) {
 	wire[0] ^= 1;
 	assert(!confgenerator_deserialize_mcconf(wire, &copy));
 	wire[0] ^= 1;
-	wire[493] = 2;
+	wire[STOCK_LEN + 1] = 2;
 	assert(!confgenerator_deserialize_mcconf(wire, &copy));
 	// Check actual quantized wire values on both sides of the limits.
 	const int scales[] = {-1, 0, 9, 10, 250, 699, 1200, 1201};
@@ -143,7 +146,7 @@ int main(int argc, char **argv) {
 	printf("HFI   %zu EEPROM bytes, %d wire bytes, signature %u. Corrupt and partial profile checks passed.\n",
 			sizeof(c), HFI_MCCONF_LEN, (unsigned)MCCONF_SIGNATURE);
 #else
-	assert(MCCONF_SIGNATURE == 471314414 && confgenerator_serialize_mcconf(wire, &c) == 492);
+	assert(MCCONF_SIGNATURE == 319406124 && confgenerator_serialize_mcconf(wire, &c) == STOCK_LEN);
 	FILE *f = fopen(argv[1], "rb");
 	if (f) {
 		assert(fread(&c, sizeof(c), 1, f) == 1);
@@ -159,7 +162,7 @@ int main(int argc, char **argv) {
 		c.crc = crc16((uint8_t*)&c, sizeof(c));
 		f = fopen(argv[1], "wb");
 		assert(f && fwrite(&c, sizeof(c), 1, f) == 1 && !fclose(f));
-		printf("Stock %zu EEPROM bytes, 492 wire bytes, signature %u.\n", sizeof(c), MCCONF_SIGNATURE);
+		printf("Stock %zu EEPROM bytes, %d wire bytes, signature %u.\n", sizeof(c), STOCK_LEN, MCCONF_SIGNATURE);
 	}
 #endif
 	return 0;

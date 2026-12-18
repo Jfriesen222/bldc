@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
 		if (f.size() != 3 && f.size() != 4)
 			return 5;
 		VByteArray src(QByteArray::fromHex(f[1]));
-		if (src.size() != 509 || !p.deSerialize(src) || !src.isEmpty())
+		if (src.size() != 508 || !p.deSerialize(src) || !src.isEmpty())
 			return 6;
 		int result = 0;
 		HFI_SAT_STATUS st;
@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
 		VByteArray dst;
 		p.serialize(dst);
 		VByteArray copy(f.size() == 4 ? QByteArray::fromHex(f[3]) : QByteArray(dst));
-		if (dst.size() != 509 || !p.deSerialize(copy) || !copy.isEmpty())
+		if (dst.size() != 508 || !p.deSerialize(copy) || !copy.isEmpty())
 			return 9;
 		for (const auto &k : p.checkDifference(&written)) {
 			if (!k.startsWith("foc_offsets_")) {

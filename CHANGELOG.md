@@ -15,6 +15,15 @@
 * Removed the built-in Black Magic Probe, which now is the SWD Programmer package. This frees about 30 KB of flash.
 * Native libraries can use the SWD pins of the built-in nRF module as VESC_PIN_NRF_SWDIO and VESC_PIN_NRF_SWCLK.
 * LispBM: get-rpm-fast, get-rpm-faster, get-rpm-set and get-speed-set now follow Invert Motor Direction like get-rpm. This flips their sign on inverted motors.
+* ABI and Sin/Cos encoders: compensate the delay between the current sample and the applied voltage, depending on the sample mode. Improves operation at high ERPM compared to the switching frequency, e.g. in field weakening.
+* The encoder is read at the start of the control loop, closer to the current samples.
+* Overmodulation: the observer, vd/vq and the power estimate use the voltage that is applied after clipping to the hexagon, instead of the requested voltage.
+* Overmodulation factor: now the fundamental output voltage relative to the highest one without overmodulation, up to 1.103 for six-step. The current controllers use at most 1.08, hardware with low-side shunts allows at most 1.05 and hardware with phase shunts 1.10. NOTE: existing configurations get more voltage for the same factor, e.g. 1.05 used to give 1.03.
+* 1-DOF voltage angle control for operation at the voltage limit (foc_1dof_mode). When the current controllers saturate, one controller sets the angle of the full voltage vector, including overmodulation, to reach the requested torque. Gives considerably more power above base speed. The MTPV limit comes from the motor model, the measured flux or extremum seeking. Respects the motor, field weakening and battery current limits, and replaces field weakening when selected.
+* MTPA: removed the IQ Target mode, IQ Measured is the only one left.
+* The motor current sign in the realtime data comes from the filtered input current. Without load in field weakening it used to flip with the ripple, which made the motor current far too low.
+* FOC battery current limit from the power balance of the current targets, which includes the d axis current from MTPA and field weakening. Holds the limit when braking and at low speed, and a slow trim from the measured input current corrects motor parameter errors.
+* Removed the input current map (l_in_current_map_start and l_in_current_map_filter), as the new battery current limit replaces it.
 
 ### 7.00
 #### 2026-05-15
