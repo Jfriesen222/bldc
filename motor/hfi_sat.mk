@@ -32,6 +32,8 @@ $(BUILDDIR)/obj/hfi_saturation.o: COPT += -fno-reorder-blocks
 $(addprefix $(BUILDDIR)/obj/,$(HFI_FAST_OBJS)): COPT += -fno-data-sections
 $(addprefix $(BUILDDIR)/obj/,$(HFI_SIZE_OBJS)): COPT += -Os -fno-align-functions -freorder-blocks-algorithm=stc -fno-data-sections \
 	-fno-if-conversion -fno-move-loop-invariants -fno-tree-dominator-opts -fno-schedule-insns2
+# Legacy HFI needs only the fundamental sine and cosine tables.
+$(BUILDDIR)/obj/utils_math.o: COPT += -fdata-sections
 ifneq ($(USE_LDOPT),)
 USE_LDOPT := $(USE_LDOPT),--sort-section=alignment
 else
