@@ -36,10 +36,11 @@
 // Emulated EEPROM with one variable per configuration word.
 static uint16_t rom[2][sizeof(mc_configuration) / 2];
 static bool rom_set[2][sizeof(mc_configuration) / 2];
-static int writes[2], fail_after = -1, corrupt;
+static int reads[2], writes[2], fail_after = -1, corrupt;
 static uint16_t EE_ReadVariable(unsigned addr, uint16_t *data) {
 	int m = addr >= EEPROM_BASE_MCCONF_2;
 	unsigned i = addr - (m ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF);
+	reads[m]++;
 	*data = rom[m][i];
 	return !rom_set[m][i];
 }
@@ -192,11 +193,13 @@ int main(void) {
 			boot();
 			// A temporary current limit on the peer must never be stored.
 			int peer = 2 - side;
+			reads[0] = reads[1] = 0;
 			conf[peer].l_current_max = 11.f;
 			c = motor(rates[i], true);
 			assert(write_conf(side, &c));
 			check_clock(rates[i]);
-			assert(writes[side - 1] == 1 && writes[2 - side] == (rates[i] != 30000.f));
+			assert(writes[side - 1] == 1 && writes[peer] == (rates[i] != 30000.f));
+			assert((reads[peer] != 0) == (rates[i] != 30000.f));
 			memset(conf, 0, sizeof(conf));
 			boot();
 			check_clock(rates[i]);
@@ -288,8 +291,17 @@ int main(void) {
 			assert(conf[0].foc_f_zv == conf[1].foc_f_zv && m_motor_1.p_dt == m_motor_2.p_dt);
 		}
 	}
+	// A normal save never needs a second buffer. Without one a change
+	// of rate must fail before either record is written.
+	old_records(30000.f, true, 30000.f, true);
+	boot();
 	pool_fail = 1;
+	c = motor(40000.f, true);
 	assert(!conf_general_store_mc_configuration(&c, false));
+	assert(!writes[0] && !writes[1]);
+	c.foc_f_zv = 30000.f;
+	assert(conf_general_store_mc_configuration(&c, false));
+	assert(writes[0] == 1 && !writes[1]);
 	puts("Shared PWM rate: one clock at boot, on writes from either motor and after storage");
 	return 0;
 }

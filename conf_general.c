@@ -62,6 +62,12 @@
 bool conf_general_permanent_nrf_found = false;
 __attribute__((section(".ram4"))) volatile backup_data g_backup;
 
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+// Cache only the rates in valid EEPROM records. A live timer change can
+// precede a save, so the running configuration is not authoritative here.
+static float stored_f_zv[2];
+#endif
+
 // Private functions
 static bool read_eeprom_var(eeprom_var *v, int address, uint16_t base);
 static bool store_eeprom_var(eeprom_var *v, int address, uint16_t base);
@@ -485,6 +491,9 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 	if (!is_ok) {
 		confgenerator_set_defaults_mcconf(conf);
 	}
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+	stored_f_zv[is_motor_2] = is_ok ? conf->foc_f_zv : 0.f;
+#endif
 }
 
 __attribute__((section(".text2"))) static bool write_mc_configuration(mc_configuration *conf, bool is_motor_2) {
@@ -510,6 +519,9 @@ __attribute__((section(".text2"))) static bool write_mc_configuration(mc_configu
 
 #ifdef HFI_SAT_FOC
 	hfi_storage_restore(conf);
+#ifdef HW_HAS_DUAL_MOTORS
+	stored_f_zv[is_motor_2] = is_ok ? conf->foc_f_zv : 0.f;
+#endif
 #endif
 	return is_ok;
 }
@@ -538,12 +550,12 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 #if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
 	// Both motors share one PWM frequency. Mirror only that field in the
 	// saved record, never the other motor's temporary limits or overrides.
-	mc_configuration *other = mempools_alloc_mcconf();
-	bool is_ok = false;
+	bool mirror = stored_f_zv[!is_motor_2] != conf->foc_f_zv;
+	mc_configuration *other = mirror ? mempools_alloc_mcconf() : NULL;
+	bool is_ok = (!mirror || other) && write_mc_configuration(conf, is_motor_2);
 	if (other) {
-		conf_general_read_mc_configuration(other, !is_motor_2);
-		is_ok = write_mc_configuration(conf, is_motor_2);
-		if (is_ok && other->foc_f_zv != conf->foc_f_zv) {
+		if (is_ok) {
+			conf_general_read_mc_configuration(other, !is_motor_2);
 			other->foc_f_zv = conf->foc_f_zv;
 			is_ok = write_mc_configuration(other, !is_motor_2);
 		}

@@ -7,6 +7,7 @@ function body() {
 	do { print } while ($0 != "}" && getline > 0)
 	found++
 }
+part == "store" && /^static float stored_f_zv/ { print; found++ }
 part == "store" && /void conf_general_read_mc_configuration\(/ { body() }
 part == "store" && /bool (write|conf_general_store)_mc_configuration\(/ { body() }
 part == "init" && /^void mcpwm_foc_init\(/ { init = 1 }
@@ -21,7 +22,7 @@ part == "write" && /Both motors share the PWM timer/ {
 	found++
 }
 END {
-	want = part == "store" ? 3 : 1
+	want = part == "store" ? 4 : 1
 	if (found != want) {
 		print "Shared rate source changed: " part > "/dev/stderr"
 		exit 1
