@@ -231,21 +231,22 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 
 	// foc_bemf leaves most of the voltage change near zero speed to
 	// the current loop. On a slow winding that can reverse the torque.
-	// For the plain axial probe, allow R + Kp to rise to 2 Kp, within
+	// A strong saliency gap keeps the axis visible through slot ripple.
+	// As on the plain axial probe, allow R + Kp to rise to 2 Kp within
 	// the sample delay bound. Limit Ki for at least 1/sqrt(2) damping
 	// in the nominal q-axis model and account for held PI steps.
 	h->q_kp_extra = h->q_ki_max = 0.f;
-	bool plain = mode == HFI_AXIS && h->sat.cal.b == 0.f;
+	bool boost_pi = (mode == HFI_AXIS && h->sat.cal.b == 0.f) || (six && m->p_ld < .75f * m->p_lq);
 	// At a third of the calibration current, the cross term should
 	// exceed the sixth harmonic before adding q-axis damping.
-	bool resolved = six && h->sat.cal.a > 3.f * fabsf(h->sat.cal.b);
-	if ((plain || resolved) && h->flux_obs &&
+	bool resolved = six && !boost_pi && h->sat.cal.a > 3.f * fabsf(h->sat.cal.b);
+	if ((boost_pi || resolved) && h->flux_obs &&
 			(c->foc_cc_decoupling == FOC_CC_DECOUPLING_BEMF ||
 			 c->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF)) {
 		float kp = c->foc_current_kp;
 		// A spring load can reverse faster than the speed filter.
-		// With a slot harmonic use proportional damping only. Fade
-		// out at R = Kp/2 or Kp. The total gain peaks at 1.5 Kp.
+		// On a weaker slotted axis use proportional damping only.
+		// Fade out at R = Kp/2 or Kp. The total gain peaks at 1.5 Kp.
 		float r = c->foc_motor_r;
 		float extra = kp - r;
 		if (resolved) {
@@ -253,7 +254,7 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 		}
 		extra = min_c(extra, .35f * m->p_ld * fs - kp);
 		h->q_kp_extra = max_c(extra, 0.f);
-		if (plain && extra > 0.f) {
+		if (boost_pi && extra > 0.f) {
 			float damping = r + kp + extra;
 			h->q_inv_bw = c->foc_motor_l / kp;
 			// The magnet voltage dominates at low q-axis flux. Fade out
