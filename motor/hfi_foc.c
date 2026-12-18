@@ -784,13 +784,21 @@ HFI_COLD_OS static bool split_pulse(hfi_foc_t *h, motor_all_state_t *m, uint32_t
 	const hfi_pulse_t *p = &h->sat.pending;
 	float room = (h->ceiling_s3 - h->mod_mag) * (st->v_bus * (2.f / 3.f));
 	float v = down ? -p->volts : p->volts;
-	float inner = clamp_abs_f(2.9f * v, room);
-	float outer = 2.f * v - inner;
-	float first = down ? inner : outer;
-	float second = down ? outer : inner;
 	float norm = h->voltage_normalize;
 	float x = p->axis.x * norm, y = p->axis.y * norm;
 	float ma = st->mod_alpha_raw, mb = st->mod_beta_raw;
+	float inner = clamp_abs_f(2.9f * v, room);
+	// Fast sincos and the phase advance can stretch the axis by 0.153%.
+	// Check the largest line-to-line voltage. Trim only the inner peak
+	// that would consume the sampling margin and return it to the outer half.
+	float beta = fabsf(mb + y * inner);
+	float span = max_f(beta, (float)SQRT3_BY_2 * fabsf(ma + x * inner) + .5f * beta);
+	if (UTILS_UNLIKELY(span > h->ceiling_s3)) {
+		inner *= .9984f;
+	}
+	float outer = 2.f * v - inner;
+	float first = down ? inner : outer;
+	float second = down ? outer : inner;
 	hfi_vec_t a = {ma + x * first, mb + y * first};
 	hfi_vec_t b = {ma + x * second, mb + y * second};
 	uint32_t next[3];
