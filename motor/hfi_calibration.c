@@ -9,6 +9,14 @@
 #define WIND_ALIGN_BIAS .4f
 #define WIND_RAMP_TIME .48f
 
+// Keep the winding fit and both normal-matrix operations together
+// in the first flash sector on the controller.
+#ifdef USE_STDPERIPH_DRIVER
+#define HFI_FIT __attribute__((section(".text2")))
+#else
+#define HFI_FIT
+#endif
+
 typedef struct {
 	// Gram matrix with two right-hand sides. Reused for each pulse train.
 	float a[5][7];
@@ -53,7 +61,7 @@ static __attribute__((noinline)) void reset_carrier(hfi_sat_t *s, hfi_response_t
 	s->carrier = (hfi_carrier_t){0};
 }
 
-static void observe(fit_t *f, const float *x, int n, hfi_vec_t y, float weight) {
+HFI_FIT static void observe(fit_t *f, const float *x, int n, hfi_vec_t y, float weight) {
 	for (int i = 0; i < n; i++) {
 		float w = x[i] * weight;
 		for (int j = 0; j < n; j++) {
@@ -68,10 +76,7 @@ static void observe(fit_t *f, const float *x, int n, hfi_vec_t y, float weight) 
 
 // Eliminate a prefix of a positive semidefinite normal matrix. The remaining
 // block is the marginal fit, with the nuisance intercept and drift removed.
-#ifdef USE_STDPERIPH_DRIVER
-__attribute__((section(".text2")))
-#endif
-static bool eliminate(fit_t *f, int n, int count) {
+HFI_FIT static bool eliminate(fit_t *f, int n, int count) {
 	for (int i = 0; i < count; i++) {
 		float pivot = f->a[i][i];
 		if (!(pivot > 1e-6f)) {
@@ -626,10 +631,7 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 // excitation. Harmonic *magnitudes* are invariant to a constant slip
 // angle. Modulate q faster than the rotor can follow, off the spatial
 // harmonics. Fit the coupling using actual current, including phase lag.
-#ifdef USE_STDPERIPH_DRIVER
-__attribute__((section(".text2")))
-#endif
-static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
+HFI_FIT static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	hfi_sat_t *s = d->state;
 	const hfi_settings_t *c = d->cfg;
 	float a = s->angle + (r->invert ? (float)M_PI : 0.f);
