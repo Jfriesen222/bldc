@@ -59,7 +59,7 @@ typedef struct {
 		hfi_vec_t lag;  // Filtered terminal voltages while coasting
 	};
 	float vq_half, emf_carry, emf_speed, emf_diff;
-	float coast_time;
+	float coast_time, coast_turn;
 	// At each trigger the observed half is the one written at the
 	// previous trigger of the SAME kind, due to timer preload.
 	float duty[2][3];
@@ -89,6 +89,7 @@ bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count)
 bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m);
 void hfi_foc_reset(hfi_foc_t *h);
 void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m);
+bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m);
 void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m);
 bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadtime);
 bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float abc[3], float bus, float deadtime);

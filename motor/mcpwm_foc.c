@@ -4218,6 +4218,14 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 				}
 			} else if (sat_now->injecting || sat_now->observer) {
 				hfi_foc_reset(sat_now);
+			} else if (UTILS_UNLIKELY(motor_now->m_pwm_mode == FOC_PWM_DISABLED) &&
+					conf_now->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS &&
+					conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX &&
+					!motor_now->m_phase_override && !motor_now->m_phase_observer_override &&
+					control_mode < CONTROL_MODE_HANDBRAKE && sat_now->coast_time >= HFI_COAST_TIME) {
+				// A spinning motor also needs a voltage preload when the
+				// saturation observer is used without low-speed injection.
+				hfi_foc_catch_rotor(sat_now, motor_now);
 			}
 #ifdef HW_HAS_DUAL_MOTORS
 			if (!sat_now->injecting) {
@@ -5352,6 +5360,15 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		float max_vq = sqrtf(SQ(max_v_mag) - SQ(vd));
 		UTILS_NAN_ZERO(max_vq);
 #ifdef FOC_FLUX_OBSERVER
+		// At the voltage limit, more braking current increases |vd|
+		// through cross coupling. Clipping vq first then drives even
+		// more braking current. Reserve q voltage only while both
+		// commanded and measured current are braking.
+		if (use_flux && fabsf(vq) > max_vq && vq * state_m->iq < 0.0f &&
+				state_m->iq * state_m->iq_target > 0.0f) {
+			max_vq = MIN(fabsf(vq), max_v_mag);
+			vd = copysignf(sqrtf(SQ(max_v_mag) - SQ(max_vq)), vd);
+		}
 		if (use_flux && fabsf(vq) > max_vq && vq * Ierr_q > 0.0f) {
 			state_m->vq_int -= Ierr_q * ki_dt;
 		}
@@ -6017,7 +6034,9 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 	// Track back emf
 	update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus, false);
 #ifdef HFI_SAT_FOC
-	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT ||
+			(conf_now->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS &&
+			conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX)) {
 #ifdef HW_HAS_DUAL_MOTORS
 		hfi_foc_coast(is_second_motor ? &m_sat[1] : &m_sat[0], motor_now);
 #else

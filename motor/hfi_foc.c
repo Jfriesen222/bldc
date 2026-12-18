@@ -95,6 +95,7 @@ HFI_COLD_OS static void release(hfi_foc_t *h) {
 	h->injecting = h->observer = h->locked = false;
 	h->split_pending = false;
 	h->coast_time = 0.f;
+	h->coast_turn = 0.f;
 	h->lag = (hfi_vec_t){0};
 }
 
@@ -116,7 +117,12 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 		// Hand over while the bridge still has voltage for the probe.
 		// For a rotating probe, allow for the q-axis flux at the
 		// calibration current as well as the permanent magnets.
-		float cap = .12f * m->m_motor_state.v_bus * m->p_flux_linkage_inv;
+		// Leave room for the resistive drop on high-resistance windings.
+		// The observer still needs a measurable EMF at handover.
+		float bus = m->m_motor_state.v_bus;
+		float drop = c->foc_motor_r * hfi_foc_current_limit(c);
+		float room = .5f * bus - drop;
+		float cap = clip_c(.4f * room, .08f * bus, .12f * bus) * m->p_flux_linkage_inv;
 		if (c->foc_hfi_sat_mode == HFI_ROTATING + 1) {
 			float q = c->foc_hfi_sat_current * m->p_lq * m->p_flux_linkage_inv;
 			cap /= max_f(1.f, q);
@@ -128,6 +134,22 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 }
 
 static void configure_acceleration(hfi_foc_t *h, const motor_all_state_t *m);
+
+HFI_COLD_OS static void update_ceiling(hfi_foc_t *h, const motor_all_state_t *m) {
+	float inv_top = 1.f / m->p_svm_top;
+	h->inv_top = inv_top;
+	float ceil_v = h->cfg.low_side ? .96f - HFI_SAT_SETTLE_TICKS * inv_top : .95f;
+#ifdef HW_HAS_DUAL_MOTORS
+	if (h->cfg.spare_v7 && h->cfg.low_side) {
+		// Reserve both ends before limiting the pulse. One count
+		// covers rounding the two bounding SVM comparisons.
+		ceil_v = 1.f - (HFI_SAT_SETTLE_TICKS + HFI_SUBRATE_EDGE_TICKS + 1u) * inv_top;
+	}
+#endif
+	ceil_v = min_f(ceil_v, m->m_conf->l_max_duty);
+	h->ceiling = ceil_v;
+	h->ceiling_s3 = ceil_v * (float)SQRT3_BY_2;
+}
 
 // Compare with the running carrier. The configuration may have been
 // overwritten in place, so comparing two configuration pointers is unsafe.
@@ -148,6 +170,9 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 			cfg->current == c->foc_hfi_sat_current && cfg->gain == c->foc_hfi_sat_gain &&
 			cfg->run_scale == c->foc_hfi_sat_scale && cal->mode + 1 == c->foc_hfi_sat_mode &&
 			cal->invert == c->foc_hfi_sat_invert && cal->a == c->foc_hfi_sat_a && cal->b == c->foc_hfi_sat_b) {
+		if (h->injecting) {
+			update_ceiling(h, m);
+		}
 		// Nearly round axes can still have different raw inductances.
 		// A carried Lq * iq term belongs to the old winding model.
 		if (h->injecting && !h->prime) {
@@ -172,8 +197,12 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 	float emf_k = min_c(.38f, 1800.f * pi_dt);
 	h->emf_decay = 1.f - emf_k;
 	h->emf_k2 = min_c(.48f, 2700.f * pi_dt);
-	float gain = h->sat.cal.mode == HFI_AXIS_SIX ? 1.30f :
-			h->sat.cal.mode == HFI_CURVATURE ? .86f : 1.15f;
+	// With little voltage left for injection, give the fast change in
+	// back-EMF the same weight as on the single-harmonic tracker.
+	bool limited = m->m_conf->foc_motor_r * hfi_foc_current_limit(m->m_conf) > .2f * m->m_motor_state.v_bus;
+	hfi_response_t mode = h->sat.cal.mode;
+	bool slot = mode == HFI_AXIS_SIX && !hfi_sat_weak_axis(&h->sat);
+	float gain = slot || (mode == HFI_AXIS && limited) ? 1.30f : mode == HFI_CURVATURE ? .86f : 1.15f;
 	h->emf_gain_k = (EMF_INNOVATION_LIMIT * gain) * emf_k;
 	h->emf_scale = m->p_flux_linkage_inv * (1.f / EMF_INNOVATION_LIMIT);
 	h->inv_cur4 = 4.f / h->cfg.current;
@@ -222,18 +251,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 		h->sat.status = HFI_BAD_CONFIG;
 		return false;
 	}
-	float inv_top = 1.f / m->p_svm_top;
-	h->inv_top = inv_top;
-	float ceil_v = cfg->low_side ? .96f - HFI_SAT_SETTLE_TICKS * inv_top : .95f;
-#ifdef HW_HAS_DUAL_MOTORS
-	if (sub && cfg->low_side) {
-		// Reserve both ends before limiting the pulse. One count
-		// covers rounding the two bounding SVM comparisons.
-		ceil_v = 1.f - (HFI_SAT_SETTLE_TICKS + HFI_SUBRATE_EDGE_TICKS + 1u) * inv_top;
-	}
-#endif
-	h->ceiling = ceil_v;
-	h->ceiling_s3 = ceil_v * (float)SQRT3_BY_2;
+	update_ceiling(h, m);
 	h->voltage_normalize = 1.5f / st->v_bus;
 	h->reserve_base = (.5f / 1.5f) * cfg->run * (2.f * (float)SQRT3_BY_2);
 	h->mod_mag = 0.f;
@@ -315,8 +333,14 @@ HFI_COLD_OS void hfi_foc_stop(hfi_foc_t *h, motor_all_state_t *m) {
 // as the rotor. Its cross product with a lagging copy gives the sign
 // even when a long coast has allowed the integrated flux to drift.
 HFI_COLD_OS void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m) {
-	ema_step(&h->lag.x, m->m_motor_state.v_alpha, m->p_alpha_speed_fast);
-	ema_step(&h->lag.y, m->m_motor_state.v_beta, m->p_alpha_speed_fast);
+	// Average the signed rotation too. At low voltage the last ADC
+	// sample alone can reverse the apparent direction of travel.
+	float x = m->m_motor_state.v_alpha;
+	float y = m->m_motor_state.v_beta;
+	float alpha = m->p_alpha_speed_fast;
+	ema_step(&h->coast_turn, h->lag.x * y - h->lag.y * x, alpha);
+	ema_step(&h->lag.x, x, alpha);
+	ema_step(&h->lag.y, y, alpha);
 	if (h->coast_time < HFI_COAST_TIME) {
 		h->coast_time += m->p_dt;
 	}
@@ -330,9 +354,19 @@ static inline bool unscanned_slots(const hfi_foc_t *h, const motor_all_state_t *
 
 // E = omega * j * psi. Seed both the phase and the current integrators
 // at the measured open-circuit voltage before enabling the bridge.
-HFI_COLD_OS static bool catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
+HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	motor_state_t *st = &m->m_motor_state;
 	float x = st->v_alpha, y = st->v_beta;
+	// A single ADC count is a large angle step on a low-flux rotor.
+	// For a rotating vector, V = lag + tau * d(lag)/dt. The component
+	// lost to the filter is perpendicular to lag. Estimate it from the
+	// averaged cross product, retaining the raw voltage in a transient.
+	float lag2 = h->lag.x * h->lag.x + h->lag.y * h->lag.y;
+	if (x * x + y * y < .25f * .25f && lag2 > .0002f && fabsf(h->coast_turn) < .65f * lag2) {
+		float turn = h->coast_turn / lag2;
+		x += .65f * (h->lag.x - h->lag.y * turn - x);
+		y += .65f * (h->lag.y + h->lag.x * turn - y);
+	}
 	float emf = sqrtf(x * x + y * y);
 	float speed = emf * m->p_flux_linkage_inv;
 
@@ -340,10 +374,22 @@ HFI_COLD_OS static bool catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	// its filtered value. Scale the pickup threshold with sample rate.
 	float step = flux_active(m) ? (unscanned_slots(h, m) ? .005f : .009f) :
 			(HFI_SAT_SCAN_SPEED / 3.f) * m->p_dt;
-	if (emf < .12f || speed * m->p_dt < step) {
+	// Clipping can leave just one changing phase. In that case the
+	// voltage is large enough, but the cross product is only roundoff.
+	if (emf < .06f || fabsf(h->coast_turn) < .001f * emf * emf) {
 		return false;
 	}
-	if (h->lag.x * y < h->lag.y * x) {
+	float rotation = h->coast_turn;
+	if (speed * m->p_dt < step) {
+		// Long scans can span a large arc even below the normal pickup
+		// threshold. A well-resolved EMF rotating against its own lag
+		// gives both polarity and direction directly.
+		if (!flux_active(m) || speed < 45.f || emf < .0025f * st->v_bus ||
+				fabsf(rotation) < .035f * emf * emf) {
+			return false;
+		}
+	}
+	if (rotation < 0.f) {
 		speed = -speed;
 		emf = -emf;
 	}
@@ -462,7 +508,7 @@ HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadt
 HFI_COLD_OS static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, float deadtime) {
 	if (!h->injecting) {
 		update_crossover(h, m);
-		if (h->coast_time > 0.f ? catch_rotor(h, m) : fabsf(m->m_speed_est_fast) > 75.f) {
+		if (h->coast_time > 0.f ? hfi_foc_catch_rotor(h, m) : fabsf(m->m_speed_est_fast) > 75.f) {
 			h->observer = true;
 			return true;
 		}
@@ -799,6 +845,11 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 		float q = load * load;
 		if (h->sat.cal.mode == HFI_ROTATING) {
 			q *= 1.f + q;
+		} else if (h->sat.cal.mode == HFI_AXIS_SIX) {
+			// The slot correction loses slope as the magnetic axes
+			// approach one another under load. Retain more of the
+			// transient voltage information through a reversal.
+			q *= .5f;
 		}
 		gain = h->emf_gain_k / (1.f + .25f * q);
 		h->emf_last_iq = iq_target;
