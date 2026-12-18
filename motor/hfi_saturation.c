@@ -13,6 +13,7 @@
 #define TRACK_LIMIT .35f
 #define SCAN 32
 #define SCAN_RESET 0xffu
+#define SCAN_SIGN_TURN .08f
 
 enum { ADC_ZERO, SAMPLE, VOLTAGE, ADC_SEVEN };
 enum { SLOT_ZERO_SAMPLES = 10, AXIAL_ZERO_SAMPLES = 16 };
@@ -729,7 +730,14 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	bool low = long_pulse(s, c);
 	float dt = c->dt * (pair ? 2.f : low ? 4.f / 3.f : 1.75f);
 	float inv_dt = s->inv_dt * (pair ? .5f : low ? .75f : 4.f / 7.f);
-	pll_interval(p, dt, min_c((s->slot_mode ? 820.f : 1100.f) * c->gain, .6f * inv_dt));
+	float rate = s->slot_mode ? 820.f : 1100.f;
+	// On an inverted axis the slot ripple can pull the PLL onto the
+	// next tooth. Once the sweep gives a direction checked against
+	// back EMF, rely more on that speed during pickup.
+	if (t->slot_inv && fabsf(s->sweep.delta) > SCAN_SIGN_TURN) {
+		rate = 290.f;
+	}
+	pll_interval(p, dt, min_c(rate * c->gain, .6f * inv_dt));
 	p->adaptive = !s->slot_mode && !HFI_PROBING(s);
 	p->ceiling = t->fast ? 1320.f : 825.f;
 	p->threshold = t->fast ? .055f : .02f;
@@ -1725,7 +1733,7 @@ HFI_COLD static void resolve(hfi_sat_t *s, const hfi_settings_t *c) {
 	float inv_flux = inv_gdgq_f * gdgq;
 	float inv_gdgq = inv_gdgq_f * c->flux;
 	s->sweep.emf = scale(mul(s->sweep.emf, conj_v(d)), .125f * c->dt * inv_flux);
-	if (!HFI_PROBING(s) && abs_turn > .08f && s->sweep.emf.y * turn < 0.f) {
+	if (!HFI_PROBING(s) && abs_turn > SCAN_SIGN_TURN && s->sweep.emf.y * turn < 0.f) {
 		goto inconclusive;
 	}
 	float inv_gd = inv_gdgq * gq;
