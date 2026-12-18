@@ -15,7 +15,7 @@
 #define SCAN_RESET 0xffu
 
 enum { ADC_ZERO, SAMPLE, VOLTAGE, ADC_SEVEN };
-enum { SLOT_ZERO_SAMPLES = 10, CURVATURE_ZERO_SAMPLES = 16 };
+enum { SLOT_ZERO_SAMPLES = 10, AXIAL_ZERO_SAMPLES = 16 };
 
 // Keep small vector operations in registers even when building with -Os.
 #define HFI_INLINE static inline __attribute__((always_inline))
@@ -495,11 +495,12 @@ HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal,
 	// A reversal can cross the handover speed at full torque. Reuse a
 	// completed zero-current measurement instead of dropping torque
 	// for another measurement. Never carry a partial pulse train over.
+	bool tracked = retain && s->status == HFI_TRACKING && s->cal.mode == cal.mode;
+	bool axial = tracked && cal.mode == HFI_AXIS && s->carrier.longitudinal;
 	int samples = cal.mode == HFI_SLOTS ? SLOT_ZERO_SAMPLES :
-			cal.mode == HFI_CURVATURE ? CURVATURE_ZERO_SAMPLES : 0;
+			(cal.mode == HFI_CURVATURE || axial) ? AXIAL_ZERO_SAMPLES : 0;
 	float reference = 0.f;
-	if (retain && samples && s->status == HFI_TRACKING && s->cal.mode == cal.mode &&
-			s->carrier.ng >= samples && s->carrier.inv_tref > 0.f) {
+	if (tracked && samples && s->carrier.ng >= samples && s->carrier.inv_tref > 0.f) {
 		reference = s->carrier.tref;
 	}
 	float gap = retain ? s->saliency : 0.f;
@@ -516,11 +517,12 @@ HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal,
 	s->saliency = retain ? gap : (c->lq - c->ld) / c->lq;
 	s->saturation = saturation;
 	s->cross = cross;
-	s->status = samples ? HFI_SETTLING : HFI_TRACKING;
+	s->status = samples && !axial ? HFI_SETTLING : HFI_TRACKING;
 	if (reference > 0.f && finite_f(reference)) {
 		s->carrier.tref = reference;
 		s->carrier.inv_tref = 1.f / reference;
 		s->carrier.ng = samples;
+		s->carrier.longitudinal = axial;
 		s->status = HFI_TRACKING;
 		// The first slot pulse may already be sitting on rated current.
 		if (cal.mode == HFI_SLOTS) {
@@ -2193,10 +2195,10 @@ static HFI_NOINLINE float longitudinal_error(
 	float q = clip(i.y, -2.f, 2.f);
 	float sat = s->saturation;
 	float x = s->cross;
-	if (UTILS_UNLIKELY(t->ng < 16 && fabsf(d) < .1f && fabsf(q) < .1f)) {
+	if (UTILS_UNLIKELY(t->ng < AXIAL_ZERO_SAMPLES && fabsf(d) < .1f && fabsf(q) < .1f)) {
 		update_tref(t, z.x / volts, sat * d, 6);
 	}
-	float dx = t->ng >= 16 ? (sat - 2.f * x) * q : 0.f;
+	float dx = t->ng >= AXIAL_ZERO_SAMPLES ? (sat - 2.f * x) * q : 0.f;
 	float dy = gap + (sat - x) * max_c(d, 0.f);
 	float k = x + t->armature * clip(d, 0.f, HFI_SAT_D_BIAS);
 	float ex = z.x * t->inv_tref - volts * (1.f + sat * d + t->load_shape * q * q);
@@ -2650,7 +2652,7 @@ static HFI_NOINLINE void reduce_curvature(hfi_sat_t *s, const hfi_settings_t *c)
 		t->g = m;
 		t->inv_g = m > s->half_dt_over_lq ? volts / peak : (2.f * s->lq_inv_dt);
 		float e = 2.f * (center - shift * m) * c->current / (peak * peak);
-		if (t->ng < CURVATURE_ZERO_SAMPLES && fabsf(q) < .06f) {
+		if (t->ng < AXIAL_ZERO_SAMPLES && fabsf(q) < .06f) {
 			update_tref(t, m, 0.f, 0);
 		}
 		t->operating.x = dot(u, (hfi_vec_t){-s->current.y, s->current.x}) * s->inv_current;
@@ -2794,7 +2796,7 @@ HFI_INLINE bool read_v0(hfi_sat_t *s, const hfi_settings_t *c,
 }
 
 HFI_COLD static bool check_settled(hfi_sat_t *s) {
-	int required = s->cal.mode == HFI_SLOTS ? SLOT_ZERO_SAMPLES : CURVATURE_ZERO_SAMPLES;
+	int required = s->cal.mode == HFI_SLOTS ? SLOT_ZERO_SAMPLES : AXIAL_ZERO_SAMPLES;
 	if (s->carrier.ng >= required) {
 		s->status = HFI_TRACKING;
 	} else if (++s->sweep.stage > 520) {

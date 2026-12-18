@@ -423,10 +423,17 @@ HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 	return true;
 }
 
+// Duty control can use the current limit as a placeholder target.
+// Use measured torque current while duty is clamped.
+static inline float hfi_torque_current(const motor_all_state_t *m) {
+	return m->m_was_control_duty && !m->duty_was_pi ?
+			m->m_motor_state.iq_filter : m->m_motor_state.iq_target;
+}
+
 // Keep HFI until the back-EMF is comparable with the winding voltage drop.
 HFI_COLD_OS static __attribute__((noinline)) float drop_speed(
 		const hfi_foc_t *h, const motor_all_state_t *m) {
-	return min_c(fabsf(m->m_motor_state.iq_target) * h->r_inv_pm, HFI_FOC_HANDOVER_LIMIT);
+	return min_c(fabsf(hfi_torque_current(m)) * h->r_inv_pm, HFI_FOC_HANDOVER_LIMIT);
 }
 
 // Decide on V7 after writing PWM. Consume the decision at the next V0,
@@ -464,7 +471,7 @@ HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadt
 		return true;
 	}
 	float drop = drop_speed(h, m);
-	bool braking = m->m_motor_state.iq_target * w < 0.f;
+	bool braking = hfi_torque_current(m) * w < 0.f;
 	float limit = max_c(drop, h->crossover);
 	if (flux_active(m)) {
 		// Estimate the speed change during one filter time constant.
@@ -779,8 +786,7 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 		float room = (h->ceiling_s3 - mag) * (st->v_bus * (2.f / 3.f));
 		// With duty clamped (including zero-duty braking), iq_target is
 		// a limit. Waiting for that current would suppress angle feedback.
-		bool duty_limited = m->m_was_control_duty && !m->duty_was_pi;
-		s->target = duty_limited ? st->iq_filter : st->iq_target;
+		s->target = hfi_torque_current(m);
 		// Bound the AC probe by both the temporary drive profile and
 		// the live derating. The regen limit still applies to torque.
 		const mc_configuration *c = m->m_conf;
@@ -857,7 +863,7 @@ HFI_ICODE_SINGLE static __attribute__((noinline)) void accelerate(
 	}
 	// When armature flux dominates, the linear di/dt correction is
 	// less reliable. Leave the steady correction to the saliency PLL.
-	float iq_target = st->iq_target;
+	float iq_target = h->sat.target;
 	float gain = h->emf_gain;
 	if (UTILS_UNLIKELY(float_bits(iq_target) != float_bits(h->emf_last_iq))) {
 		float load = h->lq_inv_pm * iq_target;
