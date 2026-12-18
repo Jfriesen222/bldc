@@ -16,6 +16,9 @@
 #define BRIDGES 1
 #endif
 
+// The longest supported ten-millisecond window at 40 kHz.
+#define TORQUE_WINDOW_MAX 400
+
 typedef struct {
 	plant_t p;
 	job_t j;
@@ -26,6 +29,8 @@ typedef struct {
 	int switches, samples, code, pi, holds, fault, status;
 	double sum, worst, hfi, flux, peak_speed, observer_ms, sample_peak;
 	double torque[2], target[2], wrong[2];
+	double history[TORQUE_WINDOW_MAX], window_sum, min_torque;
+	int window_count;
 	bool sample_road;
 } run_t;
 
@@ -38,6 +43,10 @@ static void configure_run(run_t *r) {
 	shaft_load(p, r->j.motor);
 	p->driven = true;
 	p->inv.dead = spec.deadtime;
+	// Duet samples M2 on the next ADC rank. The acquisition takes
+	// 15 ADC clocks and the conversion adds 12 before rank two.
+	if (i)
+		p->inv.sample_delay = (2. / 168. + (15. + 27.) / 42.) * 1.e-6;
 	p->voltage_tau = 208.25e-6;
 	initialize(p, (r->j.angle + 73.427 * r->dir) * M_PI / 180., 0.);
 	if (!i) {
@@ -119,6 +128,28 @@ static void update_command(run_t *r, int k, float t) {
 	mcpwm_foc_set_current(r->dir * (r->rev ? -1.f : 1.f) * r->load * c->lo_current_max);
 }
 
+// Detect sustained torque against the command even if the mean for the
+// whole leg is positive. Ignore carrier ripple and never mix directions.
+static void score_torque(run_t *r, int leg, double ratio, int hz) {
+	int length = hz / 100;
+	assert(length > 0 && length <= TORQUE_WINDOW_MAX);
+	if (!r->target[leg]) {
+		r->window_count = 0;
+		r->window_sum = 0.;
+	}
+	int i = r->window_count % length;
+	if (r->window_count >= length)
+		r->window_sum -= r->history[i];
+	r->history[i] = ratio;
+	r->window_sum += ratio;
+	if (++r->window_count >= length)
+		r->min_torque = fmin(r->min_torque, r->window_sum / length);
+	r->torque[leg] += ratio;
+	r->target[leg]++;
+	if (ratio < -.1)
+		r->wrong[leg]++;
+}
+
 static void sample_terminal(run_t *r, double theta, double speed, double dt);
 
 static void tick(run_t *r, int channels, int k, float t, float hz) {
@@ -189,14 +220,14 @@ static void tick(run_t *r, int channels, int k, float t, float hz) {
 			p->wave.running = true;
 			p->wave.target = m->m_iq_set;
 			p->wave.score = a->sample_road || (a->lock && t - (after ? a->rev : a->lock) > .015);
-			switch_half(p, active[i], timers[i].ARR, i != now, 1. / hz);
+			if (m->m_pwm_mode == FOC_PWM_FULL_BRAKE)
+				active[i] = (pwm_t){0};
+			pwm_t next = {timers[i].CCR1, timers[i].CCR2, timers[i].CCR3};
+			switch_to_sample(p, active[i], timers[i].ARR, i != now, 1. / hz, &next);
 			if (p->wave.score && !a->sample_road) {
 				double demand = 1.5 * p->m.pairs * p->m.pm * m->m_iq_set;
 				double ratio = hz * (p->wave.torque - torque) / demand;
-				a->torque[after] += ratio;
-				a->target[after]++;
-				if (ratio < -.1)
-					a->wrong[after]++;
+				score_torque(a, after, ratio, (int)hz);
 			}
 		} else if (p->driven && p->x.speed != 0.) {
 			// While a COM event is pending the motor is still coasting.
@@ -241,7 +272,7 @@ static bool parse(run_t *r, int i) {
 
 static void report(run_t *r, int hz) {
 	printf("%s,%d,%d,%d,%d,%.3f,%d,%d,%d,%.5g,%d,%.6g,%.6g,%.6g,%.6g,%.6g,"
-	       "%.5g,%.6g,%.5g,%.5g,%.5g,%.5g,%d,%.6g,%.6g,%d,%d,%d,%d,%d,%.6g,%.6g,%.5g,%.5g,%.6g\n",
+	       "%.5g,%.6g,%.5g,%.5g,%.5g,%.5g,%d,%.6g,%.6g,%d,%d,%d,%d,%d,%.6g,%.6g,%.5g,%.5g,%.6g,%.6g,%.6g,%u,%u\n",
 	       r->j.motor, r->j.board, hz, HFI_SAT_LOW_SIDE, r->c.foc_hfi_sat_mode, r->load, r->dir,
 	       r->profile, r->samples, r->goal, r->code, sqrt(r->sum / fmax(r->samples, 1)), r->worst, r->hfi,
 	       r->flux, r->p.max_current / r->c.lo_current_max, r->lock, r->peak_speed, r->rev, r->done,
@@ -249,12 +280,14 @@ static void report(run_t *r, int hz) {
 	       r->c.foc_hfi_sat_current, r->channel + 1, r->pi, r->holds, r->fault, r->status,
 	       r->torque[0] / fmax(r->target[0], 1.), r->torque[1] / fmax(r->target[1], 1.),
 	       r->wrong[0] / fmax(r->target[0], 1.), r->wrong[1] / fmax(r->target[1], 1.),
-	       r->sample_peak / r->c.lo_current_max);
+	       r->sample_peak / r->c.lo_current_max, r->min_torque, r->p.inv.sample_delay * 1.e6,
+	       r->p.inv.crossings[0], r->p.inv.crossings[1]);
 	fflush(stdout);
 }
 #include "coast-isr.h"
 #include "road-isr.h"
 #include "stress-isr.h"
+#include "brake-isr.h"
 int main(int argc, char **argv) {
 	(void)hfi_update; // Legacy HFI thread is idle on this profile.
 	if (argc < 2)
@@ -267,12 +300,14 @@ int main(int argc, char **argv) {
 		return stress_pickup();
 	if (!strcmp(argv[1], "road"))
 		return roads();
+	if (!strcmp(argv[1], "brake"))
+		return run_brakes();
 	if (!strcmp(argv[1], "rolling"))
 		return run_pickups();
 	puts("motor,board,hz,low,mode,load,dir,profile,samples,goal,stop,rms,peak,hfi,flux,current_pu,"
 	     "lock,speed,reverse,done,observer_ms,crossover,transitions,limit,reference,channel,pi,holds,"
 	     "fault,status,"
-	     "forward,reverse_torque,wrong_first,wrong_last,adc_pu");
+	     "forward,reverse_torque,wrong_first,wrong_last,adc_pu,opposing_10ms,aperture_us,edges_v0,edges_v7");
 	if (channels == 1 && strcmp(argv[1], "drives"))
 		return 2;
 	static run_t r[2];

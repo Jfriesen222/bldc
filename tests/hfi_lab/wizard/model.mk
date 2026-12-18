@@ -25,7 +25,10 @@ clean: wizard-clean
 wizard-clean:
 	rm -f $(WIZARD_TOOLS) $(addsuffix .d,$(WIZARD_TOOLS))
 	rm -f $(addprefix $(BUILD)/,wizard.plan wizard-limits.csv wizard-factory.h wizard-factory.h.macros)
-	rm -f $(addprefix $(BUILD)/,detect.inc wizard-isr.inc)
+	rm -f $(addprefix $(BUILD)/,detect.inc wizard-isr.inc wizard-limits.inc)
+
+$(BUILD)/wizard-limits.inc: wizard/limits.awk $(ROOT)/hwconf/hw.h $(ROOT)/comm/commands.c | $(BUILD)
+	$(AWK) -f $^ >$@.tmp && mv $@.tmp $@
 
 $(BUILD)/detect.inc: wizard/pull.awk $(ROOT)/motor/mcpwm_foc.c $(ROOT)/conf_general.c | $(BUILD)
 	$(AWK) -f $^ >$@.tmp && mv $@.tmp $@
@@ -33,7 +36,7 @@ $(BUILD)/detect.inc: wizard/pull.awk $(ROOT)/motor/mcpwm_foc.c $(ROOT)/conf_gene
 $(BUILD)/wizard-isr.inc: dual/extract.awk $(ROOT)/motor/mcpwm_foc.c | $(BUILD)
 	$(AWK) -v wizard=1 -v phase=$(if $(filter 1,$(LOW)),0,1) -f $^ >$@.tmp && mv $@.tmp $@
 
-$(BUILD)/wizard-detect: wizard/wizard.c normal.c $(BUILD)/detect.inc $(WIZARD_COMMON)
+$(BUILD)/wizard-detect: wizard/wizard.c normal.c $(BUILD)/detect.inc $(BUILD)/wizard-limits.inc $(WIZARD_COMMON)
 	$(CC) $(WIZARD_FLAGS) -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
 		$< $(WIZARD_CORE) $(BOARD_PLANT) $(LDLIBS) -o $@
 
@@ -59,10 +62,11 @@ WIZARD_BASE := $(dir $(WIZARD_HW))$(if $(filter 1,$(LOW)),hw_duet_xs_core,hw_60_
 
 $(BUILD)/wizard-factory.h: $(WIZARD_HW) $(WIZARD_BASE) wizard/model.mk | $(BUILD)
 	$(CC) -E -dM -x c -include $(WIZARD_HW) - </dev/null >$@.macros
-	$(AWK) '/^#define MCCONF_/ {print} /^#define (HW_LIM_CURRENT|HW_LIM_CURRENT_ABS|VIN_R1|VIN_R2) / {$$2="BOARD_"$$2;print}' $@.macros >$@.tmp
+	$(AWK) '/^#define MCCONF_/ {print} /^#define (HW_LIM_|HW_FOC_CURRENT_FILTER_LIM|VIN_R[12] )/ {$$2="BOARD_"$$2;print}' \
+		$@.macros >$@.tmp
 	mv $@.tmp $@
 
-$(BUILD)/wizard-board: wizard/wizard.c normal.c $(BUILD)/detect.inc $(BUILD)/wizard-factory.h $(WIZARD_COMMON)
+$(BUILD)/wizard-board: wizard/wizard.c normal.c $(BUILD)/detect.inc $(BUILD)/wizard-limits.inc $(BUILD)/wizard-factory.h $(WIZARD_COMMON)
 	$(CC) $(WIZARD_FLAGS) -DWIZARD_BOARD -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
 		$< $(WIZARD_CORE) $(BOARD_PLANT) $(LDLIBS) -o $@
 
@@ -78,6 +82,6 @@ wizard-check: wizard-tools
 		echo "Wizard test in $$dir"; \
 		$(NODE) wizard/run.cjs --layout $(WIZARD_LAYOUT) --suite pack \
 			--tool "$(VESC_TOOL)" --client "$(WIZARD_CLIENT)" --build "$(BUILD)" \
-			--models mk3_6374 --tests $(if $(filter 1,$(LOW)),pair$(wizard_comma))drives,rolling,road,observer,fast,stress \
+			--models mk3_6374 --tests $(if $(filter 1,$(LOW)),pair$(wizard_comma))drives,rolling,brake,road,observer,fast,stress \
 			--out "$$dir/run"; \
 		$(NODE) wizard/test.cjs "$$dir/run"

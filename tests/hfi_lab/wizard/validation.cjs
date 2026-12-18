@@ -67,7 +67,10 @@ function validateRows(name, rows, jobs, n, hz, layout) {
 				throw Error(name + ' wrong demand or motor channel');
 			if (n > 1) {
 				let key;
-				if (name === 'stress') key = [row.env, row.offset, row.angle, row.speed];
+				if (name === 'brake') {
+					if (row.load !== +load || Math.abs(row.dir) !== 1) throw Error('Wrong brake request');
+					key = [row.dir];
+				} else if (name === 'stress') key = [row.env, row.offset, row.angle, row.speed];
 				else if (name === 'road') key = [row.level, row.dir];
 				else if (name === 'rolling') key = [row.fast, row.speed];
 				else key = [row.test, row.current, row.speed, row.heat];

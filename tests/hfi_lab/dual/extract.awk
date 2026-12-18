@@ -25,7 +25,19 @@ block { print; next }
 	count++; origin()
 	do { print } while ($0 != "}" && getline > 0)
 }
+
+# Run the firmware brake path and its 1 kHz update on a free shaft.
+wizard && (/^void mcpwm_foc_set_brake_current\(/ ||
+	/^static void (start_motor_if_needed|start_motor_for_current|full_brake_hw|timer_update)\(.*\) {$/ ||
+	/^static float (control_mode_other|sensor_openloop_assist)\(/) {
+	brake++; origin()
+	do { print } while ($0 != "}" && getline > 0)
+}
 END {
+	if (wizard && brake != 7) {
+		print "Unexpected brake extraction markers" > "/dev/stderr"
+		exit 1
+	}
 	if (state != 1 || pwm != 1 || motor != 1 || irq != 1 || stop != 1 || count != (wizard ? 5 : 6) || (!wizard && stagger != 1)) {
 		print "Unexpected dual FOC extraction markers" > "/dev/stderr"
 		exit 1

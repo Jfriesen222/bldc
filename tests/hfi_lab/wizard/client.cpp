@@ -40,7 +40,8 @@ int main(int argc, char **argv) {
 				if (!HfiLab::FluxResult(st).apply(&p))
 					result = -1;
 			} else if (st.op == HfiLab::OpCalibrate) {
-				if (p.getParamEnum("foc_sensor_mode") != 0 || p.getParamEnum("m_sensor_port_mode") != 0)
+				int mode = p.getParamEnum("foc_sensor_mode");
+				if (mode != 0 && mode != HfiLab::sensorMode)
 					result = -2;
 				else if (!HfiLab::applyProfile(&p, st) || !HfiLab::referenceFits(&p))
 					result = -3;

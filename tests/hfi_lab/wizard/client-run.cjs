@@ -55,12 +55,14 @@ function transaction(rows, client, rx, xml) {
 			throw Error('Invalid packets for board ' + board);
 		return [board, previous, reply].join(' ');
 	});
-	const writes = run(client, [xml], request);
-	const applied = run(
-		rx,
-		[],
-		writes.map((row, i) => result(row, rows[i]?.board).wire),
-	);
+	const writes = run(client, [xml], request).map((line, i) => result(line, rows[i]?.board));
+	// A declined measurement never sends SET. Retain the controller's
+	// original configuration even when GET rounds a field differently.
+	const accepted = writes.filter((r) => r.code === 0);
+	const replies = run(rx, [], accepted.map((r) => r.wire));
+	if (replies.length !== accepted.length) throw Error('Missing motor readback');
+	let n = 0;
+	const applied = writes.map((r, i) => r.code ? rows[i].previous : replies[n++]);
 	const verified = run(
 		client,
 		[xml],
@@ -69,11 +71,11 @@ function transaction(rows, client, rx, xml) {
 	for (const group of [writes, applied, verified]) {
 		if (group.length !== rows.length) throw Error('Motor configuration transaction count mismatch');
 	}
-	return rows.map(({ board, code }, i) => {
+	return rows.map(({ board, code, input }, i) => {
 		const { code: status, wire, values } = result(verified[i], board);
-		if (code !== status || status < 0 || !validConfig(applied[i]) || wire !== result(writes[i], board).wire)
+		if (code !== status || status < 0 || !validConfig(applied[i]) || wire !== writes[i].wire)
 			throw Error('Write or readback failed for board ' + board + ' (' + code + ', ' + status + ')');
-		return { board, code, wire, values, received: applied[i], line: verified[i] };
+		return { board, code, wire: code ? input : wire, values, received: applied[i] };
 	});
 }
 
@@ -120,6 +122,7 @@ function runClient(out, stage, { client, rx, xml }) {
 	}
 	if (stage !== 'flux' && stage !== 'hfi') throw Error('Unknown calibration stage');
 	const previous = stage === 'flux' ? null : packets('flux.readback');
+	const stored = stage === 'flux' ? null : packets('flux.apply');
 	const entries = csv(stage);
 	const byId = new Map(entries.map((x) => [x.board, x]));
 	const eligible = good.filter((x) => byId.has(x.board));
@@ -135,6 +138,7 @@ function runClient(out, stage, { client, rx, xml }) {
 		return {
 			board: d.board,
 			previous: previous ? previous.get(d.board).wire : d.wire,
+			input: stored ? stored.get(d.board).wire : d.wire,
 			reply: r.wire,
 			code: r.code,
 		};
@@ -143,7 +147,7 @@ function runClient(out, stage, { client, rx, xml }) {
 	const byBoard = new Map(tx.map((r) => [r.board, r]));
 	write(
 		stage + '.apply',
-		tx.map((r) => r.line),
+		tx.map((r) => [r.board, r.code, r.wire, ...r.values].join(' ')),
 	);
 	write(
 		stage + '.readback',
@@ -151,7 +155,7 @@ function runClient(out, stage, { client, rx, xml }) {
 	);
 	write(
 		stage + '.rounding',
-		tx.filter((r) => r.wire !== r.received).map((r) => [r.board, r.wire, r.received].join(' ')),
+		tx.filter((r) => !r.code && r.wire !== r.received).map((r) => [r.board, r.wire, r.received].join(' ')),
 	);
 	write(stage + '.settings', [
 		['board', 'code', ...fields].join(','),
@@ -167,15 +171,11 @@ function runClient(out, stage, { client, rx, xml }) {
 			next.map((x) => job(x, byBoard.get(x.board).wire, 157, 1)),
 		);
 	} else {
-		const flux = packets('flux.apply');
-		const observe = good.filter((x) => flux.get(x.board).code === 0);
-		write(
-			'observer.in',
-			observe.map((x) => {
-				const hfi = byBoard.get(x.board);
-				return job(x, hfi?.code === 0 ? hfi.wire : flux.get(x.board).wire);
-			}),
-		);
+		const observe = good.filter((x) => !stored.get(x.board).code);
+		const usable = good.filter((x) => !stored.get(x.board).code || byBoard.get(x.board)?.code === 0);
+		const savedJob = (x) => job(x, byBoard.get(x.board)?.wire ?? stored.get(x.board).wire);
+		write('observer.in', observe.map(savedJob));
+		write('ride.in', usable.map(savedJob));
 		const loads = [0.15, 0.5, 0.85, 1, 0.25, 0.65, 1];
 		write(
 			'drives.in',

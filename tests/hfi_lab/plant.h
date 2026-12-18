@@ -154,6 +154,9 @@ typedef struct {
 	double shunt[3];
 	bool conducting[3];
 	double window, sample_delay;
+	// State of legs that began switching before the next ADC sample.
+	double charge_at_sample[3];
+	unsigned advanced, crossings[2];
 	pole_curve_t pole;
 	int slices, early;
 	unsigned clipped;
@@ -228,6 +231,7 @@ void phase_currents(vec_t ab, double abc[3]);
 void init_poles(inverter_t *inv, double scale);
 double slew(const pole_curve_t *c, double *fraction, double step, double diode);
 void switch_half(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt);
+void switch_to_sample(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt, const pwm_t *next);
 void sample_adc(plant_t *p, bool v7, double currents[3]);
 double random_signed(uint32_t *state);
 

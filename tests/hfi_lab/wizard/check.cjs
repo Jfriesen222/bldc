@@ -9,7 +9,7 @@ const { createHash } = require('node:crypto');
 const { read, validateRows } = require('./validation.cjs');
 const { reason } = require('./summary.cjs');
 
-const repeats = { drives: 1, rolling: 10, road: 10, observer: 12, fast: 6, pair: 1, stress: 162 };
+const repeats = { drives: 1, rolling: 10, road: 10, observer: 12, fast: 6, pair: 1, brake: 2, stress: 162 };
 const digest = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 function inventory(dir) {
 	const files = fs
@@ -63,7 +63,7 @@ function check(dir) {
 				d = byBoard.get(id);
 			const r = data[i],
 				s = settings[i];
-			const input = first ? d.wire : flux.get(id).received;
+			const input = first ? d.wire : flux.get(id).wire;
 			assert.equal(jobs[i].split(' ').at(-1), input, 'Wrong calibration input for ' + id);
 			assert.ok(
 				r.board === id && s.board === id && r.op === (first ? 6 : 1) && r.code === s.code,
@@ -76,6 +76,10 @@ function check(dir) {
 				'Wrong write for ' + id,
 			);
 			for (const packet of [wire, received]) assert.match(packet, /^[0-9a-f]{1018}$/);
+			if (r.code) {
+				assert.equal(wire, input, 'Declined calibration changed stored settings');
+				assert.equal(received, first ? d.wire : flux.get(id).received, 'Unexpected readback after refusal');
+			}
 			assert.ok(
 				Math.abs(s.gain - d.tracking_gain) < 0.0011 && Math.abs(s.scale - d.scale) < 0.0011,
 				'Tracking settings changed on ' + id,
@@ -92,13 +96,14 @@ function check(dir) {
 		previous = settings.filter((r) => [0, 2, 3, 4, 5].includes(r.code));
 	}
 	const good = (m) => [...m.values()].filter((s) => !s.code);
+	const usable = [...flux.values()].filter((s) => !s.code || hfi.get(s.board)?.code === 0);
 	const results = {};
 	for (const name of tests) {
 		assert.ok(Object.hasOwn(repeats, name) && !(name === 'pair' && layout !== 'low'), 'Invalid exercise');
-		const lowSpeed = ['drives', 'pair', 'rolling'].includes(name);
-		const each = name === 'pair' ? 14 : name === 'drives' ? 7 : 1;
+		const lowSpeed = ['drives', 'pair', 'rolling', 'brake'].includes(name);
+		const each = name === 'pair' ? 14 : name === 'drives' ? 7 : name === 'brake' ? 3 : 1;
 		const jobs = lines(name + '.in');
-		const configs = good(lowSpeed ? hfi : flux);
+		const configs = name === 'road' || name === 'stress' ? usable : good(lowSpeed ? hfi : flux);
 		assert.equal(jobs.length, configs.length * each, 'Wrong job count for ' + name);
 		const data = rows(name, jobs, repeats[name]);
 		for (let i = 0; i < jobs.length; i++) {
@@ -109,11 +114,21 @@ function check(dir) {
 			assert.equal(selected.board, id, 'Wrong controller for ' + name);
 			const applied = hfi.get(id)?.code === 0 ? hfi.get(id) : flux.get(id);
 			assert.equal(parts.at(-1), applied.wire, 'Exercise changed saved settings for ' + id);
+			if (name === 'brake') {
+				assert.equal(+parts[7], [0.25, 0.65, 1][i % each], 'Brake coverage');
+				for (const r of data.slice(2 * i, 2 * i + 2)) {
+					assert.equal(r.mode, applied.method, 'Wrong brake profile');
+					assert.ok(r.reverse_peak >= 0 && r.retreat_deg >= 0, 'Missing brake metrics');
+				}
+			}
 			if (name === 'drives' || name === 'pair') {
 				const r = data[i],
 					k = Math.floor(((i % each) * 7) / each);
 				assert.equal(r.load, [0.15, 0.5, 0.85, 1, 0.25, 0.65, 1][k], 'Load coverage');
 				assert.equal(r.profile, k < 4 ? 2 : 0, 'Exercise coverage');
+				const aperture = r.channel === 2 ? 2 / 168 + 42 / 42 : 0.37;
+				assert.ok(Math.abs(r.aperture_us - aperture) < 0.00001, 'Wrong ADC rank');
+				assert.ok(r.opposing_10ms <= 0, 'Missing or invalid opposing torque');
 				assert.ok(
 					r.mode === applied.method &&
 						Math.abs(r.limit - d.limit) < 0.001 * d.limit &&

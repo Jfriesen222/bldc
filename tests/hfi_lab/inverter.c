@@ -160,12 +160,18 @@ static void floating(plant_t *p, double u[3], double node[3], unsigned mask, dou
 typedef struct {
 	double t;
 	int leg;
-	bool on;
+	bool on, up;
 } edge_t;
 
 void switch_half(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt) {
+	switch_to_sample(p, pwm, top, up, dt, NULL);
+}
+
+void switch_to_sample(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt, const pwm_t *next) {
 	inverter_t *inv = &p->inv;
 	double bus = inv->bus;
+	unsigned advanced = inv->advanced;
+	inv->advanced = 0;
 	for (int j = 0; j < 3; j++) {
 		inv->kick[j] = 0;
 	}
@@ -187,22 +193,49 @@ void switch_half(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt) {
 		return;
 	}
 
-	// Time zero is the *sample*, shortly after the timer extremum. The
-	// previous half has already included this much of the zero vector.
-	// Count a violation if a transition touches either ADC aperture.
-	edge_t edge[6];
+	// Time zero is the sample. On the second ADC rank a leg can already
+	// be in dead time or conducting. Resume it at its actual charge.
+	edge_t edge[12];
+	int n = 0;
+	unsigned mask = 0;
 	for (int j = 0; j < 3; j++) {
 		u[j] = up ? bus : 0;
 		node[j] = up ? 1. : 0.;
 		inv->conducting[j] = !up;
 		double t = dt * (up ? count[j] : top - count[j]) / top - inv->sample_delay;
-		if (t < 0 || t + inv->dead > dt) {
-			inv->early++;
+		if (t < 0 && (advanced & (1u << j))) {
+			if (t + inv->dead <= 0) {
+				u[j] = up ? 0 : bus;
+				inv->conducting[j] = up;
+				continue;
+			}
+			node[j] = inv->charge_at_sample[j];
+			mask |= 1u << j;
+		} else {
+			if (t < 0 || t + inv->dead > dt) {
+				inv->early++;
+			}
+			edge[n++] = (edge_t){clamp(t, 0, dt), j, false, up};
 		}
-		edge[2 * j] = (edge_t){clamp(t, 0, dt), j, false};
-		edge[2 * j + 1] = (edge_t){clamp(t + inv->dead, 0, dt), j, true};
+		edge[n++] = (edge_t){clamp(t + inv->dead, 0, dt), j, true, up};
 	}
-	for (int j = 1; j < 6; j++) {
+	// The ISR has filled the preloads for the next extremum. Include
+	// switching between that extremum and the next sample exactly once.
+	if (next && (next->a || next->b || next->c)) {
+		unsigned preload[3] = {next->a, next->b, next->c};
+		for (int j = 0; j < 3; j++) {
+			double t = dt * (up ? top - preload[j] : preload[j]) / top - inv->sample_delay;
+			if (t < 0) {
+				inv->advanced |= 1u << j;
+				inv->crossings[!up]++;
+				edge[n++] = (edge_t){dt + t, j, false, !up};
+				if (t + inv->dead <= 0) {
+					edge[n++] = (edge_t){dt + (t + inv->dead), j, true, !up};
+				}
+			}
+		}
+	}
+	for (int j = 1; j < n; j++) {
 		edge_t x = edge[j];
 		int k = j;
 		while (k && edge[k - 1].t > x.t) {
@@ -211,9 +244,8 @@ void switch_half(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt) {
 		}
 		edge[k] = x;
 	}
-	unsigned mask = 0;
 	double last = 0;
-	for (int j = 0; j < 6; j++) {
+	for (int j = 0; j < n; j++) {
 		int leg = edge[j].leg;
 		double time = edge[j].t - last;
 		if (mask && time > 0) {
@@ -223,12 +255,13 @@ void switch_half(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt) {
 		}
 		last = edge[j].t;
 		if (edge[j].on) {
+			bool falling = edge[j].up;
 			if (inv->ring) {
 				// Independent channel phases, plus common-mode coupling.
 				// This is a sensitivity test of the aperture. Model only
 				// the last half period since decay is much faster than PWM.
 				double age = dt - last;
-				double envelope = inv->ring * exp(-age / inv->decay_time) * (up ? -1. : 1.);
+				double envelope = inv->ring * exp(-age / inv->decay_time) * (falling ? -1. : 1.);
 				for (int k = 0; k < 3; k++) {
 					double coupling = k == leg ? 1. : .28;
 					inv->kick[k] += coupling * envelope * sin(inv->ring_omega * age + inv->ring_phase[k]);
@@ -236,17 +269,25 @@ void switch_half(plant_t *p, pwm_t pwm, unsigned top, bool up, double dt) {
 			}
 			mask &= ~(1u << leg);
 			if (p->wave.score && inv->pole.pair > 0) {
-				double remaining = up ? node[leg] : 1. - node[leg];
+				double remaining = falling ? node[leg] : 1. - node[leg];
 				double q = inv->pole.pair + (bus - inv->pole.bus) * inv->pole.slope;
 				p->wave.turn_on += bus * q * primitive(&inv->pole, remaining, 0., false);
 			}
-			u[leg] = up ? 0 : bus;
-			inv->conducting[leg] = up;
+			node[leg] = falling ? 0. : 1.;
+			u[leg] = falling ? 0 : bus;
+			inv->conducting[leg] = falling;
 		} else {
 			mask |= 1u << leg;
 		}
 	}
-	apply_voltage(p, clarke(u), dt - last);
+	if (mask) {
+		floating(p, u, node, mask, dt - last);
+		for (int j = 0; j < 3; j++) {
+			inv->charge_at_sample[j] = node[j];
+		}
+	} else {
+		apply_voltage(p, clarke(u), dt - last);
+	}
 	if (up) {
 		inv->window = dt - last;
 	}

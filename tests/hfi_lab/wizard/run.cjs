@@ -43,7 +43,7 @@ if (
 ) {
 	throw Error(
 		'Usage: node wizard/run.cjs --layout low|phase --build DIR --client EXE --tool DIR --out NEW_DIR ' +
-			'[--suite fleet|pack|bench] [--hz RATE] [--models NAME,NAME] [--seed N] [--tests drives,rolling,road,observer,fast,pair,stress]',
+			'[--suite fleet|pack|bench] [--hz RATE] [--models NAME,NAME] [--seed N] [--tests drives,rolling,road,observer,fast,pair,brake,stress]',
 	);
 }
 const bus = buses[args.suite];
@@ -62,6 +62,7 @@ const { check, inventory, repeats: count } = require('./check.cjs');
 const tests = args.tests?.split(',') ?? [
 	'drives',
 	'rolling',
+	'brake',
 	'road',
 	'observer',
 	'fast',
@@ -185,6 +186,7 @@ const observe = lines('observer.in');
 for (const t of tests) {
 	const input = t + '.in';
 	if (t === 'fast') save(input, observe);
+	if (t === 'brake') save(input, drives.filter((r) => r.split(' ')[6] === '0'));
 	if (t === 'rolling')
 		save(
 			input,
@@ -193,7 +195,7 @@ for (const t of tests) {
 	if (t === 'road' || t === 'stress')
 		save(
 			input,
-			observe.map((r) => {
+			lines('ride.in').map((r) => {
 				const p = r.split(' ');
 				p.splice(5, 0, 1, 2, 1);
 				return p.join(' ');
@@ -211,7 +213,8 @@ for (const t of tests) {
 			}),
 		);
 	const rows = run(t, input, executable(t), [t], count[t]);
-	if (t === 'stress') console.log('coast checks', rows.length, 'wrong', rows.filter((r) => r.wrong).length);
+	if (t === 'stress') console.log('coast checks', rows.length, 'caught', rows.filter((r) => r.caught).length,
+		'declined', rows.filter((r) => !r.caught).length, 'wrong', rows.filter((r) => r.wrong).length);
 	else report(out, t);
 }
 check(out);

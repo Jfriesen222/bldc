@@ -236,6 +236,32 @@ static int no_sensors(int *result) {
 #define HW_DEAD_TIME_NSEC (deadtime * 1.e9f)
 #include "detect.inc"
 
+// Apply the same limits as COMM_SET_MCCONF. Virtual controllers have
+// their own power stage, with ranges derived from the modeled shunts.
+#ifdef WIZARD_BOARD
+#define HW_LIM_CURRENT_IN BOARD_HW_LIM_CURRENT_IN
+#define HW_LIM_ERPM BOARD_HW_LIM_ERPM
+#define HW_LIM_DUTY_MIN BOARD_HW_LIM_DUTY_MIN
+#define HW_LIM_DUTY_MAX BOARD_HW_LIM_DUTY_MAX
+#define HW_LIM_VIN BOARD_HW_LIM_VIN
+#define HW_LIM_TEMP_FET BOARD_HW_LIM_TEMP_FET
+#endif
+#if HFI_SAT_LOW_SIDE
+#define HW_HAS_DUAL_MOTORS
+#endif
+#include "wizard-limits.inc"
+
+// Generic Li-ion usage in SetupWizardFoc.qml, including the cell-count
+// suggestion and Utility::setBatteryCutCanFromCurrentConfig.
+static void post_detection(mc_configuration *c, double supply) {
+	c->si_battery_cells = supply > 39. && supply < 51. ? 12 : (int)ceil(supply / 4.2);
+	c->l_battery_cut_start = 3.4 * c->si_battery_cells;
+	c->l_battery_cut_end = 3.0 * c->si_battery_cells;
+	if (c->foc_temp_comp)
+		c->foc_openloop_rpm *= .5f;
+	commands_apply_mcconf_hw_limits(c);
+}
+
 int main(void) {
 	load_noise();
 	load_map("data/lrk.bin");
@@ -302,10 +328,12 @@ int main(void) {
 		c->foc_sl_erpm = closed;
 		c->l_duty_start = duty;
 		c->foc_f_zv = j.freq;
+		commands_apply_mcconf_hw_limits(c);
 		configure_spin(c);
 		int result = conf_general_detect_apply_all_foc(loss, true, true);
 		uint8_t wire[HFI_MCCONF_LEN];
 		if (!result) {
+			post_detection(c, sim.supply);
 			hfi_storage_pack(c);
 			assert(hfi_storage_unpack(c, sizeof(*c)));
 			assert(confgenerator_serialize_mcconf(wire, c) == sizeof(wire));

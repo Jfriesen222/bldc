@@ -30,7 +30,9 @@ static bool pwm_pending(const TIM_TypeDef *t) {
 	assert(pwm == ((t->CCMR1 & TIM_CCMR1_OC2M) == (TIM_OCMode_PWM1 << 8)));
 	assert(pwm == ((t->CCMR2 & TIM_CCMR2_OC3M) == TIM_OCMode_PWM1));
 	if (pwm) assert((t->CCER & 0x555u) == 0x555u);
-	return pwm;
+	// Forced inactive high sides with all three low sides on is a short,
+	// not a floating bridge.
+	return pwm || (t->CCER & 0x444u) == 0x444u;
 }
 #define TIM_GenerateEvent(t, ev) ((t)->enabled = pwm_pending(t))
 #define FOC_AUX
@@ -110,10 +112,17 @@ static float blank_ns;
 #define update_pos_pid_div(...) abort()
 #define foc_correct_hall(...) (abort(), 0.f)
 #define sensor_mode_other(...) (abort(), 0.f)
+#define foc_run_fw(...) abort()
+#ifdef HFI_WIZARD_TEST
+#define mc_interface_temp_motor_filtered() (-50.f)
+static float control_mode_other(motor_all_state_t *, const mc_configuration *, mc_control_mode, float, float);
+static float sensor_openloop_assist(motor_all_state_t *, const mc_configuration *, float);
+static void full_brake_hw(motor_all_state_t *);
+#else
 #define control_mode_other(...) (abort(), 0.f)
 #define sensor_openloop_assist(...) (abort(), 0.f)
-#define foc_run_fw(...) abort()
 #define full_brake_hw(...) abort()
+#endif
 #define audio_inject(...) abort()
 static void commands_plot_set_graph(int n) { (void)n; }
 static void commands_send_plot_points(float x, float y) { (void)x; (void)y; }

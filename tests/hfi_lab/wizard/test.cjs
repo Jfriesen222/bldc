@@ -88,8 +88,10 @@ for (const [change, expected] of [
 	[{ stop: 5 }, 'current'],
 	[{ current_pu: 1.21 }, 'high'],
 	[{ reverse_torque: -0.1 }, 'torque'],
+	[{ opposing_10ms: -0.2 }, 'torque'],
+	[{ wrong_last: 0.1, opposing_10ms: -0.02 }, 'ok'],
 	[{ done: 0 }, 'incomplete'],
 ]) {
 	assert.equal(reason({ ...pass, ...change }, 'drives'), expected);
 }
-console.log('Wizard chain verified. Rejected ' + probes + ' damaged runs and checked 8 score outcomes.');
+console.log('Wizard chain verified. Rejected ' + probes + ' damaged runs and checked 10 score outcomes.');

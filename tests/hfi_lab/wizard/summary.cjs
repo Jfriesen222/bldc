@@ -15,7 +15,8 @@ const by = (a, k) => {
 function reason(r, type) {
 	const h = type == 'drives' || type == 'pair',
 		roll = type == 'rolling',
-		road = type == 'road';
+		road = type == 'road',
+		brake = type == 'brake';
 	if (r.stop)
 		return (
 			[
@@ -23,21 +24,26 @@ function reason(r, type) {
 				'controller',
 				'slip',
 				'map',
-				h || roll || road ? 'adc' : 'current',
-				h || roll || road ? 'current' : 'adc',
+				h || roll || road || brake ? 'adc' : 'current',
+				h || roll || road || brake ? 'current' : 'adc',
 				'no samples',
 				'configuration',
 				'early',
 			][r.stop] || 'fault'
 		);
 	if ((h && (!r.samples || !r.done)) || (!h && !roll && !r.n)) return 'incomplete';
+	if (brake) {
+		if (!r.lock || r.start_speed <= 10) return 'no spin';
+		if (r.retreat_deg > 90 || r.end_speed < -Math.max(10, r.start_speed * 0.1)) return 'rollback';
+		if (r.end_speed > Math.max(10, r.start_speed * 0.5)) return 'still moving';
+	}
 	if (r.peak > 60 || r.rms > 15) return 'angle';
 	if ((r.current_pu ?? r.pu) > 1.2) return 'high';
 	if (
 		(road && (r.torque <= 0 || r.reverse <= 0)) ||
 		r.wrong ||
 		(roll && r.brake_iq <= 0) ||
-		(h && (r.forward <= 0 || r.reverse_torque <= 0))
+		(h && (r.forward <= 0 || r.reverse_torque <= 0 || r.opposing_10ms < -0.1))
 	)
 		return 'torque';
 	return 'ok';
@@ -50,15 +56,17 @@ function report(d, mode) {
 		return;
 	}
 	if (process.env.FILTER) r = r.filter((x) => x.motor.match(process.env.FILTER));
-	let c = r.filter((x) => !x.stop),
-		er = c.map((x) => x.rms).sort((a, b) => a - b);
 	for (let row of r) row.reason = reason(row, mode);
+	// A stopped run can have a partial RMS. An angle or ripple failure
+	// that completed the exercise still belongs in the distribution.
+	const er = r.filter((x) => !x.stop && x.reason !== 'incomplete' && x.reason !== 'no spin')
+		.map((x) => x.rms).sort((a, b) => a - b);
 	let bad = r.filter((x) => x.reason != 'ok');
 	console.log(
 		d,
 		mode,
 		r.length - bad.length + '/' + r.length,
-		'rms',
+		'rms n=' + er.length,
 		er.length ? wr(mean(er), 2) : '—',
 		'p95',
 		er.length ? wr(er[Math.ceil(0.95 * er.length) - 1], 2) : '—',
