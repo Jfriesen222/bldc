@@ -60,9 +60,12 @@ typedef struct {
 	};
 	float vq_half, emf_carry, emf_speed, emf_diff;
 	float coast_time, coast_turn;
-	// At each trigger the observed half is the one written at the
-	// previous trigger of the SAME kind, due to timer preload.
-	float duty[2][3];
+	union {
+		// Injection uses the PWM preload from the preceding trigger of the
+		// same kind. With the bridge off, keep the last terminal samples.
+		float duty[2][3];
+		hfi_vec_t terminal[3];
+	};
 	float inv_top, sample_ceiling, ceiling_s3, crossover;
 	float voltage_normalize, reserve_base, r_inv_pm, mod_mag;
 	float emf_decay, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;

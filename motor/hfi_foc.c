@@ -378,6 +378,9 @@ HFI_COLD_OS void hfi_foc_coast(hfi_foc_t *h, const motor_all_state_t *m) {
 	float x = m->m_motor_state.v_alpha;
 	float y = m->m_motor_state.v_beta;
 	float alpha = m->p_alpha_speed_fast;
+	h->terminal[2] = h->terminal[1];
+	h->terminal[1] = h->terminal[0];
+	h->terminal[0] = (hfi_vec_t){x, y};
 	ema_step(&h->coast_turn, h->lag.x * y - h->lag.y * x, alpha);
 	ema_step(&h->lag.x, x, alpha);
 	ema_step(&h->lag.y, y, alpha);
@@ -406,6 +409,28 @@ HFI_COLD_OS bool hfi_foc_catch_rotor(const hfi_foc_t *h, motor_all_state_t *m) {
 		float turn = h->coast_turn / lag2;
 		x += .65f * (h->lag.x - h->lag.y * turn - x);
 		y += .65f * (h->lag.y + h->lag.x * turn - y);
+	}
+	if (flux_active(m) && h->coast_time >= HFI_COAST_TIME) {
+		// Reject slot ripple at pickup. The three-point mean lags by
+		// one sample and has gain (1 + 2 cos(turn)) / 3. Estimate
+		// turn from RMS voltage since the mean can vanish at speed.
+		const hfi_vec_t *v = h->terminal;
+		float power = 0.f;
+		for (int i = 0; i < 3; ++i) {
+			power += v[i].x * v[i].x + v[i].y * v[i].y;
+		}
+		float turn = sqrtf(power * (1.f / 3.f)) * (m->p_dt * m->p_flux_linkage_inv);
+		if (turn > .1f && turn < .6f) {
+			float u = (v[0].x + v[1].x + v[2].x) * (1.f / 3.f);
+			float w = (v[0].y + v[1].y + v[2].y) * (1.f / 3.f);
+			// Expand exp(j*turn) divided by the gain through turn^4.
+			float t2 = turn * turn;
+			float p = (1.f / 6.f) * t2 * (1.f + .25f * t2);
+			float re = 1.f - p;
+			float im = copysignf(turn * (1.f + p), h->coast_turn);
+			x = re * u - im * w;
+			y = re * w + im * u;
+		}
 	}
 	float emf = sqrtf(x * x + y * y);
 	float speed = emf * m->p_flux_linkage_inv;
