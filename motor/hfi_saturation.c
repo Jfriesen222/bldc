@@ -318,7 +318,8 @@ HFI_COLD float hfi_sat_reference(const hfi_settings_t *c, float limit, float vol
 	// On highly salient machines a smaller excursion resolves the
 	// axis. Keep enough current range to measure the tilt under load.
 	bool salient = c->ld < .45f * c->lq;
-	float width = hfi_sat_low_side(c) ? (salient ? 4.f : 6.f) : 5.f;
+	// In a voltage-limited scan use the width available on a retry.
+	float width = hfi_sat_low_side(c) ? (salient ? 4.f : 6.f) : 8.f;
 	float step = .40f * c->ld;
 	if (salient) {
 		step = min_c(step, max_c(.10f * c->ld, .035f * c->lq));
@@ -435,12 +436,18 @@ HFI_COLD static void pll_interval(hfi_pll_t *p, float dt, float wn) {
 HFI_COLD static void prepare_tilt(hfi_sat_t *s) {
 	hfi_carrier_t *t = &s->carrier;
 	float b = s->cal.b;
-	t->rising = hfi_sat_large_tilt(s);
+	// q * (a + b*q^2 / (1 + 2*q^2)) has slope a + 5b/9 at q=1.
+	// A shallow positive slope can be noise. Keep the PI guard for
+	// salient machines but never extend a shallow fit out to q=3.5.
+	float slope = s->cal.a + (5.f / 9.f) * b;
+	float x = s->lq_i_over_flux;
+	t->rising = b > 0.f && slope > .35f;
+	t->limit_kp = t->rising || (b > 0.f && slope > 0.f && x <= 2.5f && s->saliency * x > 1.f);
 	t->tilt_range = 1.f;
 	t->tilt_k = 2.f;
-	if (t->rising || (s->cal.a < 0.f && b > 0.f)) {
+	if (t->rising) {
 		t->tilt_range = 3.5f;
-		t->tilt_k = min_c(2.f, (t->rising ? s->cal.a : .18f) + .75f * b);
+		t->tilt_k = min_c(2.f, s->cal.a + .75f * b);
 		b *= (1.f + .35f * t->tilt_k) * (1.f / 1.7f);
 	}
 	t->tilt_b = b;
@@ -930,7 +937,9 @@ static HFI_NOINLINE void adc_v7_bias(
 			(fabsf(s->speed) - (ax6 ? 5.f : 8.f)) * (ax6 ? .2f : .08f)), 0.f, 1.f);
 	float bias = .06f;
 	if (ax6) {
-		bias = s->cal.a < -.005f ? .14f : HFI_SAT_D_BIAS;
+		// On a weakly saturated axis, a full bias masks the q-voltage
+		// change when torque reverses. Retain a quarter of the bias.
+		bias = hfi_sat_weak_axis(s) ? .05f : (s->cal.a < -.005f ? .14f : HFI_SAT_D_BIAS);
 		if (s->saliency < .023f && s->cal.a > .024f) {
 			bias = s->saliency < -.018f ? .95f : .4f;
 		}
@@ -1406,8 +1415,10 @@ static bool use_longitudinal(const hfi_sat_t *s, const hfi_settings_t *c) {
 	float r = s->lq_i_over_flux;
 	// Compare the biased winding sweep with the stationary mixed derivative.
 	float rise = HFI_SAT_D_BIAS * (s->saturation - 2.f * s->cross);
+	// The probe limit is set by d-axis flux. Lq includes the very
+	// saliency we are measuring and can put a valid fit over the limit.
 	return s->cal.a >= (1.f - rise) * s->cross && s->cal.a <= 3.f * s->cross &&
-			r <= 1.f && ratio * ratio * (1.f + r * r) > 1.f;
+			c->ld * c->current <= c->flux && ratio * ratio * (1.f + r * r) > 1.f;
 }
 
 enum {
@@ -2300,11 +2311,11 @@ static void track_spatial(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t d) {
 			float excess = max_f(0.f, x * s->ld_over_lq - 1.f);
 			limit = clip(1.5f * x / (2.1f + x) + .2f * excess, limit, 1.45f);
 		} else if (s->cal.a < 0.f && tilt * q < 0.f) {
-			// Past the measured range the axes may exchange. Fade a
-			// negative tilt until the fit itself predicts a reversal.
-			// The cubic coefficient alone does not determine the sign.
+			// Beyond the last measurement the axes can exchange.
+			// Fade the negative tilt through zero, bounding its
+			// magnitude by the fit at the reference current.
 			float excess = max_f(0.f, fabsf(t->operating.y) - 1.f);
-			tilt *= clip(1.f - .9f * excess, -.5f, 1.f);
+			tilt *= clip(1.f - 1.5f * excess, -1.f, 1.f);
 		}
 		tilt = clip_f(tilt, -limit, limit);
 		hfi_vec_t r1 = small_rot(-tilt);
@@ -2970,11 +2981,13 @@ HFI_INLINE void pulse_scan(
 		}
 		if (s->prior.count) {
 			span *= s->prior.boost;
-			float line = !HFI_PROBING(s) && s->sweep.width > 2 ? .025f : .06f;
+			float line = s->sweep.width > 2 && (!HFI_PROBING(s) || !hfi_sat_low_side(c)) ? .025f : .06f;
 			if (s->sweep.width > 1 && s->prior.boost != 1.f &&
 					length(s->prior.second) > line * SCAN * s->prior.amplitude) {
 				// Both peaks must land on V0 with low-side shunts.
-				int max_width = hfi_sat_low_side(c) ? (deep ? 4 : 6) : 5;
+				// Use available current, not just the first width, for
+				// a second polarity estimate on voltage-limited drives.
+				int max_width = hfi_sat_low_side(c) ? (deep ? 4 : 6) : 8;
 				while (s->sweep.width < max_width && s->sweep.width * max_v < span * base) {
 					s->sweep.width += hfi_sat_low_side(c) ? 2 : 1;
 				}
@@ -3492,7 +3505,7 @@ HFI_COLD void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, h
 float hfi_sat_rotating_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
 	float ld_inv_dt = c->ld * s->inv_dt;
 	float limit = .38f * ld_inv_dt;
-	if (s->carrier.rising) {
+	if (s->carrier.limit_kp) {
 		// Use the larger of measured and commanded q. A step can
 		// outrun the seven-sample carrier update in either direction.
 		float load = max_c(fabsf(s->target) * s->inv_current, fabsf(s->carrier.operating.y));

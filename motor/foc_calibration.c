@@ -105,21 +105,26 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	}
 	const volatile mc_configuration *c = mc_interface_get_configuration();
 	bool flux = op == CAL_FLUX && state == CAL_SUCCESS;
-	bool measured = state == CAL_SUCCESS && (op == CAL_CALIBRATE || flux) && found;
-	bool stored = op != CAL_CALIBRATE && hfi_foc_has_profile(c, FAC_CURRENT);
 	uint8_t out[44] = {COMM_HFI_SAT, 'H', 'F', 'I', 1, op, state, code};
-	out[8] = flux ? 0 : measured ? found->mode + 1 : stored ? c->foc_hfi_sat_mode : 0;
-	out[9] = measured ? found->invert : stored && c->foc_hfi_sat_invert;
-	out[10] = c->m_sensor_port_mode == SENSOR_PORT_MODE_HALL ?
-			utils_read_hall(mc_interface_get_motor_thread() == 2, 0) : 0;
+	float vals[8] = {0};
+	if (found && state == CAL_SUCCESS && (op == CAL_CALIBRATE || flux)) {
+		out[8] = flux ? 0 : found->mode + 1;
+		out[9] = found->invert;
+		vals[0] = found->a;
+		vals[1] = found->b;
+		vals[2] = drive.cfg->current;
+	} else if (op != CAL_CALIBRATE && hfi_foc_has_profile(c, FAC_CURRENT)) {
+		out[8] = flux ? 0 : c->foc_hfi_sat_mode;
+		out[9] = c->foc_hfi_sat_invert != 0;
+		vals[0] = c->foc_hfi_sat_a;
+		vals[1] = c->foc_hfi_sat_b;
+		vals[2] = c->foc_hfi_sat_current;
+	}
+	if (c->m_sensor_port_mode == SENSOR_PORT_MODE_HALL) {
+		out[10] = utils_read_hall(mc_interface_get_motor_thread() == 2, 0);
+	}
 	out[11] = mc_interface_get_fault();
 	int32_t i = 12;
-	float vals[8] = {
-		measured ? found->a : stored ? c->foc_hfi_sat_a : 0.f,
-		measured ? found->b : stored ? c->foc_hfi_sat_b : 0.f,
-		measured ? drive.cfg->current : stored ? c->foc_hfi_sat_current : 0.f,
-	};
-	int count = 3;
 	// A passive read must not race the ADC's updates.
 	if (flux) {
 		// a and b carry the low-current Lq percentage and fractional drop.
@@ -128,16 +133,14 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		vals[4] = sqrtf(drive.peak2);
 		vals[5] = t->resistance;
 		vals[6] = t->probe > 0.f;
-		count = 7;
 	} else if (state != CAL_BUSY && code != CAL_NOT_IDLE) {
 		vals[3] = RAD2DEG_f(drive.angle);
 		vals[4] = sqrtf(drive.peak2);
 		vals[5] = drive.snr;
 		vals[6] = drive.saliency;
 		// The eighth value is reserved and reported as zero.
-		count = 8;
 	}
-	for (int k = 0; k < count; k++) {
+	for (int k = 0; k < 8; k++) {
 		buffer_append_float32_auto(out, vals[k], &i);
 	}
 	reply(out, sizeof(out));
@@ -441,8 +444,12 @@ void foc_calibration_adc(bool v7, const float *sample) {
 			return;
 		}
 		if (v7 && s->status == HFI_TRACKING) {
-			d->snr = s->snr;
-			d->saliency = s->saliency;
+			// Only a full pole scan measures both signal and saliency.
+			// Tilt probes track an axis and winding tests start with a known angle.
+			if (!HFI_WIND(s) && !HFI_FOLLOW_AXIS(s)) {
+				d->snr = s->snr;
+				d->saliency = s->saliency;
+			}
 			d->angle = s->angle;
 		}
 	}

@@ -245,7 +245,7 @@ typedef struct {
 			hfi_vec_t edge, lag0, div[2], mix;
 			float slot_load, slot_drive, slot_factor;
 			float tilt_k, tilt_b, tilt_range;
-			bool rising;
+			bool rising, limit_kp;
 		};
 		struct {
 			hfi_vec_t direction, echo_v[3], echo_cur[4];
@@ -343,6 +343,10 @@ hfi_launch_t hfi_sat_motion(const hfi_settings_t *c, hfi_vec_t first, hfi_vec_t 
 // Store this current with the profile, including when drive limits rise.
 float hfi_sat_reference(const hfi_settings_t *c, float limit, float volts);
 
+static inline bool hfi_sat_weak_axis(const hfi_sat_t *s) {
+	return s->cal.a >= 0.f && s->cal.a < .02f && s->ld_over_lq > .97f;
+}
+
 // Independent measurements of a round rotor can disagree in the last
 // percent. Let the scan decide the axis in that case. A larger negative
 // gap is unsupported and fails validation.
@@ -427,17 +431,6 @@ static inline float hfi_sat_pulse_lq(const hfi_settings_t *c, float q, float tar
 	}
 	float l = c->lq / (1.f + x);
 	return l > floor ? l : floor;
-}
-
-// The bend at the reference current matters even when the fitted angle
-// is still small. For q * (a + b*q^2 / (1 + 2*q^2)), the slope there is
-// a + 5b/9. Require a stronger slope if the reference is already in the
-// region where we reduce the current-loop gain.
-static inline bool hfi_sat_large_tilt(const hfi_sat_t *s) {
-	float x = s->lq_i_over_flux;
-	float slope = s->cal.a + (5.f / 9.f) * s->cal.b;
-	return s->cal.b > 0.f && (x > 2.5f ? slope > .35f :
-			slope > 0.f && s->saliency * x > 1.f);
 }
 
 // The rotating carrier uses several currents to suppress ripple. With a

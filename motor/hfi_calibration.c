@@ -121,7 +121,7 @@ typedef struct {
 static hfi_drive_t scan_step(hfi_fixture_t *d, void *pattern, int k) {
 	scan_t *p = pattern;
 	if (k >= p->prefix) {
-		bool done = d->state->status != HFI_ACQUIRING || k - p->prefix >= 800;
+		bool done = d->state->status != HFI_ACQUIRING || k - p->prefix >= 1024;
 		return (hfi_drive_t){.mode = done ? HFI_END : HFI_PROBE};
 	}
 	if (p->width) {
@@ -173,7 +173,7 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 	float dt = d->cfg->dt;
 	// Start with a short impulse. On a light rotor a long impulse can
 	// rotate the saliency line past a quadrant and alias the sign.
-	float dwell = .5f * min_f(.020f, 100.f * dt);
+	float dwell = max_f(1.f / 300.f, .5f * min_f(.020f, 100.f * dt));
 	float level = .15f * d->cfg->current;
 	for (int trial = 0; trial < 6; trial++) {
 		float swing = 0, drift = 0, departure = 0;
@@ -532,7 +532,11 @@ static hfi_cal_result_t classify(hfi_fixture_t *d, hfi_cal_t *result) {
 	// The backward slot term and forward saliency can nearly cancel at a
 	// sampled position. A strong directional lag is independent evidence
 	// against choosing a quasi-static slot tracker from that one ratio.
-	bool delayed = h.n && h.axial > .004f * h.n && h.lag > .12f * h.n;
+	// The echo tracker needs a measurable load correction as well.
+	// A slow but nearly linear current response can mimic the lag
+	// while the mixed derivative is too weak to observe that term.
+	bool delayed = h.n && h.axial > .004f * h.n && h.lag > .12f * h.n &&
+			(!direct || chi * h.lag > .0025f * h.n);
 	if (delayed && forward > .24f * peak && h.forward > .006f * h.n && chi > 0.f) {
 		result->a = chi;
 		result->b = h.lag / h.n;
@@ -620,7 +624,7 @@ static hfi_drive_t wind_step(hfi_fixture_t *d, void *pattern, int k) {
 	float u = (i - 3 * n) * c->dt;
 	float scale = smooth((z - .06f) / (.57f * time0)) * smooth(1.f - (u - .06f) / (.57f * time0));
 	float id = w->bias * smooth(z / .04f) * smooth((time0 - u) / .04f);
-	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * .51f * wave(27.f * speed * t).y : 0;
+	w->q = t > 0 ? smooth(t / .06f) * smooth(1.f - u / .06f) * (w->bias > .3f ? .395f : .51f) * wave(27.f * speed * t).y : 0;
 	s->angle = w->angle = w->next;
 	s->speed = speed * scale;
 	w->next += c->dt * speed * scale;
@@ -682,7 +686,17 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	float b2 = 2.f * second / f->weight;
 	float k = f->a[2][3];
 	float qual = f->energy / f->weight - .5f * (b1 * b1 + b2 * b2);
-	if (r->a < 0.f) {
+	// A small stationary tilt can change sign across the measurement.
+	// A dominant sixth harmonic and a large loaded slope provide
+	// independent evidence for a reversal of the transverse response.
+	float load = c->lq * c->current / c->flux;
+	if (c->ld < .75f * c->lq && b1 > .035f && b1 > 3.f * b2 &&
+			si > .25f * fundamental && k > .075f * load && qual < 7.f * b1 * b1) {
+		r->a = min_f(r->a, -.07f * load);
+	}
+	// A stationary tilt within the noise floor can have the wrong
+	// sign. Let the moving fit resolve it only if its slope is positive.
+	if (r->a < -.005f || (r->a < 0.f && k <= 0.f)) {
 		// Drag can raise the broadband residual while the sixth
 		// harmonic remains distinct. Require stronger rejection of
 		// the twelfth harmonic before accepting a noisy fit.
@@ -701,9 +715,11 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	// columns. A smooth rotor can have a good tilt fit with no slot term.
 	// Distinguish broadband interference from uncertainty in a coherent
 	// slot harmonic. A large in-phase line must also beat its overtone.
-	bool strong = b1 > .012f && b1 > 3.f * b2 && fabsf(si) > .90f * fundamental;
 	// A sine projection of white residuals has variance 2*qual/N.
-	bool resolved = strong && qual * 128.f < f->weight * b1 * b1;
+	// Accept a six-sigma line when it dominates both the quadrature
+	// and the twelfth harmonic, even if broadband noise is high.
+	bool strong = b1 > 2.f * b2 && fabsf(si) > .75f * fundamental;
+	bool resolved = strong && qual * 72.f < f->weight * b1 * b1;
 	bool clean = fabsf(f->a[0][3]) < .05f && k > .004f &&
 			(qual < .045f * .045f + .5f * b1 * b1 || resolved);
 	if (clean && k < .20f && k > 1.40f * r->a && b1 <= .003f) {
@@ -764,12 +780,13 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			}
 		}
 	}
+	bool mixed = d->cfg->ld < .75f * d->cfg->lq && found.a < .05f * d->cfg->current * d->cfg->lq / d->cfg->flux;
 	// A long pulse can mean limited bus voltage. Let the measured
 	// harmonic strength and fit quality decide whether it is useful.
 	if (code == HFI_CAL_OK && found.mode == HFI_AXIS && d->state->saliency > 0.f &&
 			(d->state->saliency < (d->state->sweep.width == 1 ? .22f : .35f) ||
-			(found.a < 0.f && d->cfg->ld < .75f * d->cfg->lq)) && d->cfg->dt <= .000125f) {
-		code = wind(d, &found, found.a < 0.f ? .38f : HFI_SAT_D_BIAS);
+			mixed) && d->cfg->dt <= .000125f) {
+		code = wind(d, &found, mixed || found.a < 0.f ? .33f : HFI_SAT_D_BIAS);
 	}
 	hfi_sat_init(d->state, (hfi_cal_t){0});
 	if (code == HFI_CAL_OK) {

@@ -26,9 +26,9 @@ $(addprefix $(BUILDDIR)/obj/,$(HFI_MATH_OBJS)): COPT += -ffp-contract=off
 HFI_LISP_OBJS = $(notdir $(LISPBMSRC:.c=.o))
 HFI_FAST_OBJS = mcpwm_foc.o foc_math.o mc_interface.o foc_flux.o hfi_foc.o \
 	irq_handlers.o stm32_dma.o ledpwm.o timer.o enc_abi.o enc_sincos.o
-HFI_SIZE_OBJS = $(filter-out $(HFI_FAST_OBJS) $(HFI_LISP_OBJS) hfi_saturation.o,$(notdir $(CSRC:.c=.o)))
+HFI_SIZE_OBJS = $(filter-out $(HFI_FAST_OBJS) $(HFI_LISP_OBJS),$(notdir $(CSRC:.c=.o)))
 # The estimator opts individual hot functions back into -O2.
-$(BUILDDIR)/obj/hfi_saturation.o: COPT += -Os -fno-align-functions -fno-reorder-blocks -fno-data-sections
+$(BUILDDIR)/obj/hfi_saturation.o: COPT += -fno-reorder-blocks
 $(addprefix $(BUILDDIR)/obj/,$(HFI_FAST_OBJS)): COPT += -fno-data-sections
 $(addprefix $(BUILDDIR)/obj/,$(HFI_SIZE_OBJS)): COPT += -Os -fno-align-functions -freorder-blocks-algorithm=stc -fno-data-sections \
 	-fno-if-conversion -fno-move-loop-invariants -fno-tree-dominator-opts -fno-schedule-insns2
