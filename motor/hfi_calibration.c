@@ -68,6 +68,9 @@ static void observe(fit_t *f, const float *x, int n, hfi_vec_t y, float weight) 
 
 // Eliminate a prefix of a positive semidefinite normal matrix. The remaining
 // block is the marginal fit, with the nuisance intercept and drift removed.
+#ifdef USE_STDPERIPH_DRIVER
+__attribute__((section(".text2")))
+#endif
 static bool eliminate(fit_t *f, int n, int count) {
 	for (int i = 0; i < count; i++) {
 		float pivot = f->a[i][i];
