@@ -51,13 +51,13 @@ static void brake_trial(run_t *r, int dir) {
 }
 
 static int run_brakes(void) {
-	static run_t input, trial;
+	static run_t input, trial[BRIDGES];
 	puts("motor,board,hz,low,mode,load,dir,stop,fault,n,rms,peak,current_pu,lock,"
 	     "start_speed,end_speed,reverse_peak,retreat_deg");
 	while (parse(&input, 0)) {
 		for (int dir = -1; dir <= 1; dir += 2) {
-			trial = input;
-			brake_trial(&trial, dir);
+			trial[0] = input;
+			brake_trial(trial, dir);
 		}
 		fflush(stdout);
 	}
