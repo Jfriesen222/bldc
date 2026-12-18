@@ -547,6 +547,12 @@ HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadt
 		}
 		if (unscanned_slots(h, m)) {
 			limit = max_c(.90f * drop, min_c(limit, .004f * m->p_fs));
+		} else if (!h->scanned && m->m_control_mode == CONTROL_MODE_CURRENT &&
+				m->m_conf->foc_hfi_sat_mode == HFI_AXIS + 1 &&
+				h->r_inv_pm * drive_limit(m->m_conf) > h->crossover) {
+			// Winding drop can dominate the probe on a rolling start.
+			// Stay on the measured pole down to the pickup speed.
+			limit = min_c(limit, max_c(.25f * drop, 30.f));
 		}
 		if (speed >= limit) {
 			return true;
