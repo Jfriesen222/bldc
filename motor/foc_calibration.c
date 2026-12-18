@@ -361,7 +361,8 @@ void foc_calibration_adc(bool v7, const float *sample) {
 	bool safe = bus > CAL_BUS_SAG * d->bus && bus < CAL_BUS_RISE * d->bus &&
 			st->v_bus > CAL_BUS_SAG * d->bus && st->v_bus < CAL_BUS_RISE * d->bus &&
 			bus > c->l_min_vin && bus < c->l_max_vin &&
-			c->lo_current_max >= cfg->current && -c->lo_current_min >= cfg->current &&
+			c->lo_in_current_max > 0.f && c->lo_current_max >= cfg->current &&
+			-c->lo_current_min >= cfg->current &&
 			limit < c->l_abs_current_max;
 	// Low-side shunts carry no current at V7.
 	float alpha = 0.f, beta = 0.f, norm2 = 0.f;
@@ -533,6 +534,9 @@ static unsigned guard(void) {
 	if (timeout_has_timeout() || chVTTimeElapsedSinceX(heartbeat) > MS2ST(350)) {
 		return CAL_TIMEOUT;
 	}
+	if (!(drive.motor->m_conf->lo_in_current_max > 0.f)) {
+		return CAL_LIMIT;
+	}
 	return HFI_CAL_OK;
 }
 
@@ -555,7 +559,9 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 		return false;
 	}
 	d->settle = d->command.mode == HFI_PROBE && d->est->sat.status == HFI_ACQUIRING ? 32 : 0;
-	d->finish = (step ? 1550 : 3600) * d->samples_ms;
+	// Allow a 1.374 s reposition, up to 1024 V0 samples (102.4 ms
+	// at 20 kHz) and the 110 ms brake, including timer rounding.
+	d->finish = (step ? 1650 : 3600) * d->samples_ms;
 	d->error = guard();
 	if (d->error) {
 		return false;
@@ -609,6 +615,17 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 	return !d->error;
 }
 
+// Use the same division as buffer_get_float16. Multiplication by 0.1f
+// can put the saved reference one float above a valid current limit.
+static float reference_current(float amps) {
+	if (!(amps > 0.f && amps <= 3276.7f)) {
+		return 0.f;
+	}
+	int tenths = (int)(amps * 10.f);
+	float ref = tenths / 10.f;
+	return ref > amps ? (tenths - 1) / 10.f : ref;
+}
+
 static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	const volatile mc_configuration *c = mc_interface_get_configuration();
 	// The USB heartbeat bounds the test independently of the app timeout.
@@ -647,9 +664,12 @@ static __attribute__((cold)) unsigned prepare(drive_t *d) {
 	// the profile. A change in available current must never rescale it.
 	float limit = hfi_foc_current_limit(c);
 	float room = d->span * bus;
-	float ref_a = 10.f * hfi_sat_reference(d->cfg, limit, .805f * room);
-	float current = operation == CAL_FLUX ? limit : (ref_a >= 0.f ? (float)(int)ref_a : 0.f) * .1f;
-	if (!(current >= 32.f * FAC_CURRENT && c->lo_current_max >= current && -c->lo_current_min >= current)) {
+	float current = operation == CAL_FLUX ? limit :
+			reference_current(hfi_sat_reference(d->cfg, limit, .805f * room));
+	// Calibration drives PWM directly. Respect a discharge cutoff both
+	// before arming and in the ADC guard if it changes during a pulse.
+	if (!(current >= 32.f * FAC_CURRENT && c->lo_in_current_max > 0.f &&
+			c->lo_current_max >= current && -c->lo_current_min >= current)) {
 		return CAL_LIMIT;
 	}
 	d->cfg->current = current;

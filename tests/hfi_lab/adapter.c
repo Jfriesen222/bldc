@@ -64,7 +64,8 @@ static mc_fault_code fault;
 static double seen_theta;
 static unsigned char response[44];
 enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, UNBALANCED, FAULTED, KILLED, NO_ISR, ORDER,
-	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT, ESTOP, QUEUED_ESTOP, BRAKE_STOP, BRAKE_CURRENT };
+	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT, ESTOP, QUEUED_ESTOP, BRAKE_STOP, BRAKE_CURRENT,
+	CUTOFF, CUTOFF_V7, CUTOFF_BEFORE_ARM };
 static int event;
 
 // No compare value can reach this, so a write to the idle timer shows.
@@ -245,6 +246,9 @@ void mcpwm_foc_hfi_pi(motor_all_state_t *m) {
 static void chThdSleepMilliseconds(unsigned delay) {
 	tim_t *tim = &timer[thread - 1], *idle = &timer[2 - thread];
 	while (delay--) {
+		if (event == CUTOFF_BEFORE_ARM && motor_locked && !foc_calibration_motor) {
+			board->conf.lo_in_current_max = 0.f;
+		}
 		// Between calibration stages the bridge is off for 240 ms.
 		// Decay shaft speed under friction and relax the windings.
 		if (simulated && operation == CAL_CALIBRATE && !foc_calibration_motor && stops) {
@@ -261,7 +265,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 				continue;
 			}
 			int n = drive.ticks;
-			bool inject = n == 44;
+			bool inject = n == (event == CUTOFF_V7 ? 45 : 44);
 			bool v7 = n & 1;
 			tim->CR1 = v7 ? 0 : TIM_CR1_DIR;
 			tim->CNT = v7 ? 800 : tim->ARR - 800;
@@ -322,6 +326,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 				if (event == KILLED) kill = true;
 				if (event == APP_TIMEOUT) timed_out = true;
 				if (event == SAG) supply *= .88f;
+				if (event == CUTOFF || event == CUTOFF_V7) board->conf.lo_in_current_max = 0.f;
 #ifdef HW_HAS_DUAL_MOTORS
 				if (event == PEER) boards[2 - thread].motor.m_state = MC_STATE_RUNNING;
 #endif
@@ -393,6 +398,7 @@ static void setup_board(setup_t s) {
 		c->foc_offsets_current[1] = 2049.85303f;
 		c->foc_offsets_current[2] = 2050.64893f;
 		c->lo_current_max = s.max_current;
+		c->lo_in_current_max = s.max_current;
 		c->l_current_min = c->lo_current_min = -s.max_current;
 		c->l_current_max_scale = c->l_current_min_scale = 1.f;
 		c->l_min_vin = 8.f;
@@ -456,6 +462,18 @@ static void select_response(int rate, const char *name, int expected, float amps
 #endif
 
 static void packet_check(void) {
+	// Enumerate the settings wire format, including a limit just below
+	// each tenth that rounds up when multiplied by ten.
+	for (int i = 1; i <= INT16_MAX; i++) {
+		float amps = i / 10.f;
+		assert(reference_current(amps) == amps);
+		assert(reference_current(nextafterf(amps, 0.f)) == (i - 1) / 10.f);
+		assert(reference_current(nextafterf(amps, INFINITY)) == (i == INT16_MAX ? 0.f : amps));
+	}
+	assert(reference_current(NAN) == 0.f);
+	assert(reference_current(INFINITY) == 0.f);
+	assert(reference_current(-1.f) == 0.f);
+	assert(reference_current(0.f) == 0.f);
 	for (unsigned id = 0; id <= UINT8_MAX; id++) {
 		operation = CAL_STATUS;
 		cancelled = false;
@@ -515,6 +533,41 @@ static void setup_6374(int rate) {
 		boards[i].conf.foc_current_kp = .03f;
 		boards[i].conf.foc_current_ki = 50.f;
 	}
+}
+
+// Budget the longest reposition and every V0 sample of a repeated
+// scan. A zero command exercises the real ISR timeout and release path
+// independently of which models happen to need all those samples.
+static hfi_drive_t long_step(hfi_fixture_t *d, void *pattern, int k) {
+	(void)d;
+	return (hfi_drive_t){.mode = k < *(int *)pattern ? HFI_FORCE : HFI_END};
+}
+
+static void test_scan_watchdog(void) {
+	const int rates[] = {20000, 23000, 30000, 40000};
+	for (unsigned i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
+		setup_6374(rates[i]);
+		supply = 24.4f;
+		simulated = false;
+		event = NORMAL;
+		starts = stops = 0;
+		reserve(CAL_CALIBRATE);
+		memset(&drive, 0, sizeof(drive));
+		assert(prepare_drive(&drive) == HFI_CAL_OK);
+		mc_interface_lock();
+		hfi_fixture_t fixture = {.context = &drive};
+		int n = (int)ceilf(1.374f / drive.cfg->dt) + 1024;
+		assert(execute(&fixture, long_step, &n));
+		assert(starts == 1 && stops == 1 && bridge_idle(&board->motor));
+		assert(drive.ticks >= drive.brake_until && drive.ticks < drive.finish);
+		// An unbounded step must still time out and release the bridge.
+		n = INT32_MAX;
+		assert(!execute(&fixture, long_step, &n) && drive.error == CAL_TIMEOUT);
+		assert(starts == 2 && stops == 2 && bridge_idle(&board->motor));
+		mc_interface_unlock();
+		operation = CAL_STATUS;
+	}
+	starts = stops = 0;
 }
 
 static void test_brake(void) {
@@ -694,6 +747,16 @@ static void faults(int op) {
 	inject(op, OVERCURRENT, CAL_LIMIT, 1);
 	inject(op, UNBALANCED, CAL_LIMIT, 1);
 	inject(op, SAG, CAL_LIMIT, 1);
+	float input_max = board->conf.lo_in_current_max;
+	inject(op, CUTOFF, CAL_LIMIT, 1);
+	job(op, NORMAL, CAL_LIMIT, 0);
+	board->conf.lo_in_current_max = NAN;
+	job(op, NORMAL, CAL_LIMIT, 0);
+	board->conf.lo_in_current_max = input_max;
+	inject(op, CUTOFF_V7, CAL_LIMIT, 1);
+	board->conf.lo_in_current_max = input_max;
+	inject(op, CUTOFF_BEFORE_ARM, CAL_LIMIT, 0);
+	board->conf.lo_in_current_max = input_max;
 	inject(op, LATE, CAL_TIMING, 1);
 	inject(op, ORDER, CAL_TIMING, 1);
 	inject(op, NO_ISR, CAL_TIMEOUT, 0);
@@ -770,6 +833,7 @@ int main(void) {
 		return controller_series();
 	}
 	packet_check();
+	test_scan_watchdog();
 	setup_6374(30000);
 	test_brake();
 	refused();
@@ -809,6 +873,7 @@ int main(void) {
 	}
 	(void)control_loop_off;
 	packet_check();
+	test_scan_watchdog();
 	for (int i = 0; i < 3; i++) {
 		for (int k = 0; k < 194; k++) {
 			unsigned *r = capture[i][k];
