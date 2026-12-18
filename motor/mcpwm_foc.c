@@ -5246,7 +5246,14 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		// At high electrical speed voltage model errors turn faster than
 		// the PI loop can reject them. Raise its bandwidth with speed,
 		// bounded by the d-axis sample delay and the configured gain.
-		float speed_kp = .75f * fabsf(motor->m_flux.speed) * conf_now->foc_motor_l;
+		float speed = fabsf(motor->m_flux.speed);
+		float speed_kp = .75f * speed * conf_now->foc_motor_l;
+
+		// Taper the pickup correction as d current is commanded for
+		// field weakening. The winding already supplies R of damping.
+		float d = fabsf(state_m->id_target) * motor->p_flux_current_inv;
+		float pickup_kp = speed * motor->p_flux_kp_per_rad * (1.f - d) - conf_now->foc_motor_r;
+		speed_kp = MAX(speed_kp, pickup_kp);
 		float rate_limit = .35f * motor->p_fs;
 
 		// Below kp the speed term has no effect, even before limiting it.

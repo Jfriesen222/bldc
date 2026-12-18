@@ -287,6 +287,10 @@ typedef struct {
 	float p_hfi_voltage_slope; // Increase of the HFI voltage with the q-axis current in V/A
 	float p_sat_comp_gain; // foc_sat_comp / l_current_max
 	float p_flux_linkage_inv; // 1.0 / foc_motor_flux_linkage
+#ifdef FOC_FLUX_OBSERVER
+	float p_flux_current_inv; // Inverse drive current for the flux pickup gain
+	float p_flux_kp_per_rad; // Pickup gain per rad/s of electrical speed
+#endif
 
 	// Values for foc_svm, see foc_precalc_svm
 	uint32_t p_svm_top; // Top value of the PWM timer

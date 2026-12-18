@@ -526,6 +526,13 @@ void foc_precalc_live_values(motor_all_state_t *motor) {
 			(conf_now->l_current_max + 0.01);
 	motor->p_sat_comp_gain = conf_now->foc_sat_comp / conf_now->l_current_max;
 	motor->p_flux_linkage_inv = 1.0 / conf_now->foc_motor_flux_linkage;
+#ifdef FOC_FLUX_OBSERVER
+	// A pickup angle error projects part of the magnet voltage onto d.
+	// Allow for 20% of the EMF at the configured drive current.
+	float inv_current = 1.f / MAX(1.f, conf_now->l_current_max);
+	motor->p_flux_current_inv = inv_current;
+	motor->p_flux_kp_per_rad = .20f * conf_now->foc_motor_flux_linkage * inv_current;
+#endif
 
 	// Follow l_max_duty. Locked, as the top value can be changed from another thread.
 	utils_sys_lock_cnt();
