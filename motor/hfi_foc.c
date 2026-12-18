@@ -112,6 +112,9 @@ HFI_COLD_OS void hfi_foc_reset(hfi_foc_t *h) {
 HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *m) {
 	const mc_configuration *c = m->m_conf;
 	h->crossover = clip_c(RPM2RADPS_f(c->foc_sl_erpm_hfi), 30.f, 340.f);
+
+	// Do not carry gains from the last lock across a configuration change.
+	h->q_ki_max = 0.f;
 	h->flux_obs = flux_active(m);
 	if (!h->flux_obs) {
 		h->emf_valid = false;
@@ -195,6 +198,7 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 // after both PWM writes. Rolling transfers have no priming interval.
 HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 		hfi_foc_t *h, const motor_all_state_t *m) {
+	const mc_configuration *c = m->m_conf;
 	const bool pair_pi = hfi_foc_pair_pi(m);
 	const float pi_dt = pair_pi ? 2.f * h->cfg.dt : h->cfg.dt;
 	float emf_k = min_c(.38f, 1800.f * pi_dt);
@@ -202,7 +206,7 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 	h->emf_k2 = min_c(.48f, 2700.f * pi_dt);
 	// With little voltage left for injection, give the fast change in
 	// back-EMF the same weight as on the single-harmonic tracker.
-	bool limited = m->m_conf->foc_motor_r * drive_limit(m->m_conf) > .2f * m->m_motor_state.v_bus;
+	bool limited = c->foc_motor_r * drive_limit(c) > .2f * m->m_motor_state.v_bus;
 	hfi_response_t mode = h->sat.cal.mode;
 	bool slot = mode == HFI_AXIS_SIX && !hfi_sat_weak_axis(&h->sat);
 	float gain = slot || (mode == HFI_AXIS && limited) ? 1.30f : mode == HFI_CURVATURE ? .86f : 1.15f;
@@ -210,8 +214,31 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 	h->emf_scale = m->p_flux_linkage_inv * (1.f / EMF_INNOVATION_LIMIT);
 	h->inv_cur4 = 4.f / h->cfg.current;
 	h->lq_inv_pm = m->p_lq * m->p_flux_linkage_inv;
-	h->lq_fs = m->p_lq * (hfi_foc_is_subrate(m) || pair_pi ? (.5f * m->p_fs) : m->p_fs);
-	h->r_lq_fs = m->m_conf->foc_motor_r + h->lq_fs;
+	float fs = (hfi_foc_is_subrate(m) || pair_pi) ? .5f * m->p_fs : m->p_fs;
+	h->lq_fs = m->p_lq * fs;
+	h->r_lq_fs = c->foc_motor_r + h->lq_fs;
+
+	// foc_bemf leaves most of the voltage change near zero speed to
+	// the current loop. On a slow winding that can reverse the torque.
+	// For the plain axial probe, allow R + Kp to rise to 2 Kp, within
+	// the sample delay bound. Limit Ki for at least 1/sqrt(2) damping
+	// in the nominal q-axis model and account for held PI steps.
+	h->q_ki_max = 0.f;
+	if (mode == HFI_AXIS && h->sat.cal.b == 0.f && h->flux_obs &&
+			(c->foc_cc_decoupling == FOC_CC_DECOUPLING_BEMF ||
+			 c->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF)) {
+		float kp = c->foc_current_kp;
+		float extra = min_c(kp - c->foc_motor_r, .35f * m->p_ld * fs - kp);
+		if (extra > 0.f) {
+			float damping = c->foc_motor_r + kp + extra;
+			h->q_kp_extra = extra;
+			h->q_inv_bw = c->foc_motor_l / kp;
+			// The magnet voltage dominates at low q-axis flux. Fade out
+			// by 1/16 of PM flux or half the calibration current.
+			h->q_inv_load = max_f(.5f * h->inv_cur4, 16.f * h->lq_inv_pm);
+			h->q_ki_max = min_c(.5f * damping * damping / m->p_lq, .1f * m->p_ld * fs * fs);
+		}
+	}
 	h->emf_last_iq = 0.f;
 	h->emf_gain = h->emf_gain_k;
 }

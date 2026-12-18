@@ -67,6 +67,7 @@ typedef struct {
 	float voltage_normalize, reserve_base, r_inv_pm, mod_mag;
 	float emf_decay, emf_k2, emf_gain_k, inv_cur4, emf_dead_scale, lq_inv_pm;
 	float lq_fs, r_lq_fs, emf_last_iq, emf_gain, emf_scale;
+	float q_kp_extra, q_ki_max, q_inv_bw, q_inv_load;
 	bool injecting, observer, locked, scanned, transfer;
 	uint8_t prime;
 	bool emf_valid, split_pending;
