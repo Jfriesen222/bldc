@@ -389,15 +389,20 @@ static void charge_checks(void) {
 
 // Return the same high-quality axis after every commanded movement.
 // Both direction votes look plausible, even when the pole is reversed.
-static bool stuck(void *context, hfi_drive_t request) {
-	hfi_sat_t *s = context;
-	if (request.mode == HFI_PROBE) {
-		s->status = HFI_TRACKING;
-		s->spatial.x = .18f;
-		s->saliency = .30f;
-		s->angle = 1.f;
+static bool stuck(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
+	hfi_sat_t *s = d->state;
+	for (int k = 0;; k++) {
+		hfi_drive_mode_t mode = step(d, pattern, k).mode;
+		if (mode == HFI_END) {
+			return true;
+		}
+		if (mode == HFI_PROBE) {
+			s->status = HFI_TRACKING;
+			s->spatial.x = .18f;
+			s->saliency = .30f;
+			s->angle = 1.f;
+		}
 	}
-	return true;
 }
 
 static bool inconclusive(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
@@ -410,10 +415,10 @@ static bool inconclusive(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
 	return true;
 }
 
-static bool refuse(void *context, hfi_drive_t request) {
-	int *calls = context;
+static bool refuse(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
+	int *calls = d->context;
 	(*calls)++;
-	CHECK(request.mode == HFI_PROBE);
+	CHECK(step(d, pattern, 0).mode == HFI_PROBE);
 	return false;
 }
 
@@ -770,7 +775,7 @@ static void check_interface(bool low) {
 
 	// An abort must not publish a partial result, or retain a pending pulse.
 	int calls = 0;
-	hfi_fixture_t drive = {.state = &s, .cfg = &cfg, .bus = 48.f, .advance = refuse, .context = &calls};
+	hfi_fixture_t drive = {.state = &s, .cfg = &cfg, .bus = 48.f, .execute = refuse, .context = &calls};
 	hfi_cal_t saved = {.mode = HFI_ECHO, .a = .03f, .b = .12f};
 	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_ABORTED && calls == 1);
 	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);
@@ -778,9 +783,7 @@ static void check_interface(bool low) {
 	drive.execute = inconclusive;
 	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_AMBIGUOUS && calls == 2);
 	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);
-	drive.execute = NULL;
-	drive.advance = stuck;
-	drive.context = &s;
+	drive.execute = stuck;
 	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_MOTION);
 	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);
 	CHECK(s.status == HFI_ACQUIRING && s.pending.volts == 0 && !s.configured);

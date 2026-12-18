@@ -7,6 +7,9 @@
 
 #include "hfi_saturation.h"
 
+// ALIGN disables the q integrator at a fixed stator angle. FORCE uses
+// both integrators. PROBE follows the acquired HFI angle, with scheduled
+// q gain during the balanced PROBE_FAST load pulses.
 typedef enum {
 	HFI_ALIGN,
 	HFI_FORCE,
@@ -39,16 +42,10 @@ struct hfi_fixture {
 	hfi_sat_t *state;
 	const hfi_settings_t *cfg;
 	float bus;
-	// Advance exactly one current-control period. ALIGN uses the specified
-	// stator angle with q integrator disabled. FORCE uses both integrators.
-	// PROBE runs the HFI sample/pulse pair at its own acquired angle.
-	// PROBE_FAST schedules q gain during the balanced load pulses.
-	// Returning false aborts immediately.
-	bool (*advance)(void *context, hfi_drive_t request);
 	void *context;
-	// An interrupt-driven adapter runs the entire sequence synchronously
-	// instead of implementing advance(). It must quiesce the ADC before
-	// returning. The sequence data belongs to the commissioning thread.
+	// Execute one complete sequence. The caller owns the pattern until
+	// return. Stop advancing the step on HFI_END or on abort, and
+	// quiesce the ADC before returning.
 	bool (*execute)(hfi_fixture_t *drive, hfi_step_t step, void *pattern);
 };
 

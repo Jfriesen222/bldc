@@ -17,8 +17,7 @@ typedef struct {
 	bool stress, trace;
 } rig_t;
 
-static bool cycle(void *context, hfi_drive_t req) {
-	rig_t *r = context;
+static bool cycle(rig_t *r, hfi_drive_t req) {
 	controller_t *d = &r->d;
 	d->wind = req.mode == HFI_WIND;
 	d->align = req.mode == HFI_DAMP || req.mode == HFI_ALIGN || req.mode == HFI_FORCE ||
@@ -68,6 +67,19 @@ static bool cycle(void *context, hfi_drive_t req) {
 	return true;
 }
 
+// Run one current-control period per command, in place of the ADC ISR.
+static bool execute(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
+	for (int k = 0;; k++) {
+		hfi_drive_t request = step(d, pattern, k);
+		if (request.mode == HFI_END) {
+			return true;
+		}
+		if (!cycle(d->context, request)) {
+			return false;
+		}
+	}
+}
+
 int commission(job_t *j, bool report, bool detail) {
 	rig_t r = {.trace = detail};
 	prepare(j, &r.p, &r.s);
@@ -82,7 +94,7 @@ int commission(job_t *j, bool report, bool detail) {
 	configure(&r.d, r.s, 0);
 	unsigned z = r.d.motor.p_svm_top / 2;
 	r.command = (pwm_t){z, z, z};
-	hfi_fixture_t drive = {.state = &r.d.sat, .cfg = &r.d.cfg, .bus = r.s.bus, .advance = cycle, .context = &r};
+	hfi_fixture_t drive = {.state = &r.d.sat, .cfg = &r.d.cfg, .bus = r.s.bus, .execute = execute, .context = &r};
 	hfi_cal_t result = {0};
 	hfi_cal_result_t code = hfi_calibrate(&drive, &result);
 	if (report && !detail) {

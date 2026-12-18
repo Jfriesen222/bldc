@@ -91,23 +91,6 @@ static bool eliminate(fit_t *f, int n, int count) {
 	return true;
 }
 
-// The same sequence supplies the host controller and the hardware ISR.
-// Only consume the resulting fit after the bridge has stopped.
-static bool play(hfi_fixture_t *d, hfi_step_t step, void *pattern) {
-	if (d->execute) {
-		return d->execute(d, step, pattern);
-	}
-	for (int k = 0;; k++) {
-		hfi_drive_t request = step(d, pattern, k);
-		if (request.mode == HFI_END) {
-			return true;
-		}
-		if (!d->advance(d->context, request)) {
-			return false;
-		}
-	}
-}
-
 static __attribute__((noinline)) float smooth(float t) {
 	t = min_f(max_f(t, 0.f), 1.f);
 	return t * t * (3.f - 2.f * t);
@@ -155,7 +138,7 @@ static hfi_cal_result_t scan(hfi_fixture_t *d, scan_t *plan) {
 		} else if (plan->rise) {
 			plan->prefix = ceil_i((plan->end + .10f + .004f) / d->cfg->dt);
 		}
-		if (!play(d, scan_step, plan)) {
+		if (!d->execute(d, scan_step, plan)) {
 			return HFI_CAL_ABORTED;
 		}
 		// Repeat a noisy scan once without moving the field again.
@@ -286,7 +269,7 @@ static hfi_cal_result_t measure_tilt(hfi_fixture_t *d, hfi_cal_t *result) {
 		float amp = .68f * c->current * level[group] * (group % 2 ? -1.f : 1.f);
 		hfi_vec_t wv = wave(s->angle);
 		tilt_t p = {.period = period, .amplitude = amp, .axis = {-wv.y, wv.x}};
-		if (!play(d, tilt_step, &p)) {
+		if (!d->execute(d, tilt_step, &p)) {
 			return HFI_CAL_ABORTED;
 		}
 		if (s->status != HFI_TRACKING) {
@@ -399,7 +382,7 @@ static hfi_cal_result_t measure_center(hfi_fixture_t *d, float *a, float *b) {
 	hfi_sat_t *s = d->state;
 	reset_carrier(s, HFI_CURVATURE);
 	fit_t f = {0};
-	if (!play(d, center_step, &f)) {
+	if (!d->execute(d, center_step, &f)) {
 		return HFI_CAL_ABORTED;
 	}
 	if (s->status != HFI_TRACKING) {
@@ -435,7 +418,7 @@ static hfi_cal_result_t response(hfi_fixture_t *d, relaxation_t *r) {
 	hfi_sat_t *s = d->state;
 	s->speed = 0.f;
 	reset_carrier(s, HFI_ECHO);
-	if (!play(d, response_step, r)) {
+	if (!d->execute(d, response_step, r)) {
 		return HFI_CAL_ABORTED;
 	}
 	return s->status == HFI_TRACKING ? HFI_CAL_OK : HFI_CAL_WEAK;
@@ -675,7 +658,7 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 	s->saliency = .15f;
 	wind_t w = {.next = a, .speed = speed, .n = n, .ramp = ceil_i(WIND_RAMP_TIME / c->dt),
 			.bias = bias, .rise = align ? .40f : .57f * WIND_RAMP_TIME};
-	if (!play(d, wind_step, &w)) {
+	if (!d->execute(d, wind_step, &w)) {
 		return HFI_CAL_ABORTED;
 	}
 	if (s->status != HFI_TRACKING) {
@@ -754,7 +737,7 @@ static hfi_cal_result_t wind(hfi_fixture_t *d, hfi_cal_t *r, float bias) {
 
 hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	hfi_cal_t found = {0};
-	if (!d || (!d->advance && !d->execute) || !d->state || !result || !hfi_sat_valid(d->cfg, found) || !isfinite(d->bus) ||
+	if (!d || !d->execute || !d->state || !result || !hfi_sat_valid(d->cfg, found) || !isfinite(d->bus) ||
 			d->bus <= 0.f) {
 		return HFI_CAL_ABORTED;
 	}
