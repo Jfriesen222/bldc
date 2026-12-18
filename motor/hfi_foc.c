@@ -67,9 +67,8 @@ HFI_COLD_OS float hfi_foc_current_limit(const volatile mc_configuration *c) {
 	return min_c(c->l_abs_current_max, min_c(high, low));
 }
 
-HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c) {
+HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c, float rate) {
 	float ld = c->foc_motor_l - .5f * c->foc_motor_ld_lq_diff;
-	float rate = c->foc_f_zv;
 	float dt = 2.f / rate;
 	return c->motor_type == MOTOR_TYPE_FOC && rate >= 20000.f && rate <= 40000.f &&
 			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 &&
@@ -88,7 +87,7 @@ HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float a
 
 HFI_COLD_OS bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count) {
 	return c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
-			(hfi_foc_supported(c) && hfi_foc_has_profile(c, amps_per_count));
+			(hfi_foc_supported(c, c->foc_f_zv) && hfi_foc_has_profile(c, amps_per_count));
 }
 
 HFI_COLD_OS static void release(hfi_foc_t *h) {
@@ -246,7 +245,9 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, float deadtime
 	cfg->run_scale = c->foc_hfi_sat_scale;
 	cfg->run *= cfg->run_scale;
 	cfg->gain = c->foc_hfi_sat_gain;
-	if (c->foc_control_sample_mode != FOC_CONTROL_SAMPLE_MODE_V0 || m->p_svm_top <= 2 * HFI_SAT_SETTLE_TICKS ||
+	// An older record or the second motor can supply a different PWM rate
+	// from the one at which the profile was written.
+	if (!hfi_foc_supported(c, c->foc_f_zv) || m->p_svm_top <= 2 * HFI_SAT_SETTLE_TICKS ||
 			(!moving && !hfi_sat_valid(cfg, cal)) || !hfi_sat_tuning_valid(cfg->gain, c->foc_hfi_sat_scale)) {
 		h->sat.status = HFI_BAD_CONFIG;
 		return false;

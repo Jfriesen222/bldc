@@ -563,6 +563,9 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 
 #ifndef HW_HAS_DUAL_MOTORS
 	(void)conf_m2;
+#elif defined(HFI_SAT_FOC)
+	// Older records can disagree. Both timers use motor 1's period.
+	conf_m2->foc_f_zv = conf_m1->foc_f_zv;
 #endif
 
 	m_init_done = false;
@@ -900,7 +903,12 @@ void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 
 		timer_reinit((int)configuration->foc_f_zv);
 
-		// The switching frequency is the same for both motors, see mc_interface_set_configuration
+#ifdef HFI_SAT_FOC
+		// Motor detection can change a rate in place, bypassing the
+		// normal mirror in mc_interface_set_configuration.
+		m_motor_1.m_conf->foc_f_zv = configuration->foc_f_zv;
+		m_motor_2.m_conf->foc_f_zv = configuration->foc_f_zv;
+#endif
 		foc_precalc_values((motor_all_state_t*)&m_motor_1);
 		foc_precalc_values((motor_all_state_t*)&m_motor_2);
 #else

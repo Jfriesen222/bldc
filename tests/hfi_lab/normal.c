@@ -929,6 +929,11 @@ int main(int argc, char **argv) {
 	if (!ok || full) return !ok;
 	cold_reference(30000, HFI_SLOTS);
 	cold_reference(30000, HFI_CURVATURE);
+	// An old record can load at the peer's PWM rate without having
+	// passed the write-time checks. Reject it before the first pulse.
+	setup(1.f, 15000, FOC_OBSERVER_MXV);
+	assert(!tick(false, 5.f));
+	assert(!m_sat.injecting && m_sat.sat.status == HFI_BAD_CONFIG);
 	setup(1.f, 30000, FOC_OBSERVER_MXV);
 	d.conf.foc_hfi_sat_mode = 0;
 	assert(!tick(false, 5.f));

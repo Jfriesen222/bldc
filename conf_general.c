@@ -487,6 +487,33 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 	}
 }
 
+__attribute__((section(".text2"))) static bool write_mc_configuration(mc_configuration *conf, bool is_motor_2) {
+	bool is_ok = true;
+	uint8_t *conf_addr = (uint8_t*)conf;
+	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
+
+#ifdef HFI_SAT_FOC
+	hfi_storage_pack(conf);
+#else
+	conf->crc = mc_interface_calc_crc(conf, is_motor_2);
+#endif
+
+	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
+		uint16_t var = (conf_addr[2 * i] << 8) & 0xFF00;
+		var |= conf_addr[2 * i + 1] & 0xFF;
+
+		if (EE_WriteVariable(base + i, var) != FLASH_COMPLETE) {
+			is_ok = false;
+			break;
+		}
+	}
+
+#ifdef HFI_SAT_FOC
+	hfi_storage_restore(conf);
+#endif
+	return is_ok;
+}
+
 /**
  * Write mc_configuration to EEPROM.
  *
@@ -504,33 +531,28 @@ __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_c
 	utils_sys_lock_cnt();
 	timeout_configure_IWDT_slowest();
 
-	bool is_ok = true;
-	uint8_t *conf_addr = (uint8_t*)conf;
-	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
-
-#ifdef HFI_SAT_FOC
-	hfi_storage_pack(conf);
-#else
-	conf->crc = mc_interface_calc_crc(conf, is_motor_2);
-#endif
-
 	FLASH_Unlock();
 	FLASH_ClearFlag(FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
 			FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
-	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
-		uint16_t var = (conf_addr[2 * i] << 8) & 0xFF00;
-		var |= conf_addr[2 * i + 1] & 0xFF;
-
-		if (EE_WriteVariable(base + i, var) != FLASH_COMPLETE) {
-			is_ok = false;
-			break;
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
+	// Both motors share one PWM frequency. Mirror only that field in the
+	// saved record, never the other motor's temporary limits or overrides.
+	mc_configuration *other = mempools_alloc_mcconf();
+	bool is_ok = false;
+	if (other) {
+		conf_general_read_mc_configuration(other, !is_motor_2);
+		is_ok = write_mc_configuration(conf, is_motor_2);
+		if (is_ok && other->foc_f_zv != conf->foc_f_zv) {
+			other->foc_f_zv = conf->foc_f_zv;
+			is_ok = write_mc_configuration(other, !is_motor_2);
 		}
+		mempools_free_mcconf(other);
 	}
-
-#ifdef HFI_SAT_FOC
-	hfi_storage_restore(conf);
+#else
+	bool is_ok = write_mc_configuration(conf, is_motor_2);
 #endif
+
 	FLASH_Lock();
 	timeout_configure_IWDT();
 	mc_interface_ignore_input_both(100);

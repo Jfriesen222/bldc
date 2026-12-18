@@ -78,7 +78,7 @@ typedef struct {
 float hfi_foc_current_limit(const volatile mc_configuration *c);
 // Motor type, sampling, switching frequency and detected motor
 // parameters that the estimator and its current loop are qualified for.
-bool hfi_foc_supported(const volatile mc_configuration *c);
+bool hfi_foc_supported(const volatile mc_configuration *c, float rate);
 // A stored profile whose reference current resolves on the shunts
 // (amps per ADC count) and fits the present current limits.
 bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count);

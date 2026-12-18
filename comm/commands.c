@@ -600,6 +600,20 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 				mempools_free_mcconf(mcconf);
 				break;
 			}
+#ifdef HW_HAS_DUAL_MOTORS
+			// Both motors share the PWM timer, so the other motor gets this rate too.
+			int motor_this = mc_interface_get_motor_thread();
+			mc_interface_select_motor_thread(motor_this == 2 ? 1 : 2);
+			const volatile mc_configuration *other = mc_interface_get_configuration();
+			mc_interface_select_motor_thread(motor_this);
+			if (other->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+					mcconf->foc_f_zv != other->foc_f_zv &&
+					!hfi_foc_supported(other, mcconf->foc_f_zv)) {
+				commands_printf("Not written: HFI Saturation on the other motor cannot use this PWM frequency");
+				mempools_free_mcconf(mcconf);
+				break;
+			}
+#endif
 			if (!conf_general_store_mc_configuration(mcconf, mc_interface_get_motor_thread() == 2)) {
 				commands_printf("Not written: could not store the motor configuration");
 				mempools_free_mcconf(mcconf);

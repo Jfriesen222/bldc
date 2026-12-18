@@ -37,7 +37,7 @@ layout: | $(BUILD)
 	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=0 -I$(BUILD)/layout -I$(ROOT)/motor layout.c
 	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=1 -I$(BUILD)/layout -I$(ROOT)/motor layout.c
 
-check: layout both settings adapter normal geared flux-check sensorless
+check: layout both settings shared-rate adapter normal geared flux-check sensorless
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal sensorless
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low adapter
 	$(BUILD)/lab check
@@ -62,6 +62,10 @@ slot-fit: both
 	env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=.5 DRAG=.006 SUB=1 SLICES=3 \
 		$(BUILD)/lab_low margin <data/g30-fit.txt >$(BUILD)/g30-fit.csv
 	$(AWK) -F, 'NR>1 && !$$9 && $$10==5 && $$32 {ok++} END {if (NR!=9 || ok!=8) exit 1}' $(BUILD)/g30-fit.csv
+
+.PHONY: shared-rate
+shared-rate: | $(BUILD)
+	CC="$(CC)" AWK="$(AWK)" sh dual/rate.sh "$(ROOT)" "$(BUILD)/shared-rate"
 
 settings: | $(BUILD)
 	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/stock_conf

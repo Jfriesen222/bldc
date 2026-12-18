@@ -78,6 +78,7 @@ void configure(controller_t *d, setup_t s, float angle) {
 			[REFERENCE] = FOC_SENSOR_MODE_SENSORLESS};
 	c->foc_sensor_mode = modes[s.algo];
 	c->foc_control_sample_mode = s.both_zero ? FOC_CONTROL_SAMPLE_MODE_V0_V7 : FOC_CONTROL_SAMPLE_MODE_V0;
+	c->motor_type = MOTOR_TYPE_FOC;
 	c->foc_f_zv = s.f_zv;
 	c->foc_hfi_voltage_run = s.v_run;
 	c->foc_hfi_voltage_max = s.v_max;

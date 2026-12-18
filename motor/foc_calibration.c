@@ -93,7 +93,7 @@ motor_all_state_t *volatile foc_calibration_motor;
 
 // The flux measurement drives its own field and leaves the sensor selection alone.
 static bool supported(const volatile mc_configuration *c) {
-	return hfi_foc_supported(c) && (operation == CAL_FLUX ||
+	return hfi_foc_supported(c, c->foc_f_zv) && (operation == CAL_FLUX ||
 			c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
 			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
 }
