@@ -354,8 +354,7 @@ static void setup_drive(controller_t *d, setup_t s, const drive_t *u, int recipe
 static void interpolate(controller_t *d) {
 	motor_all_state_t *m = &d->motor;
 	motor_state_t *st = &m->m_motor_state;
-	float phase = st->phase + m->p_dt *
-			(m->m_flux.tracking ? 1.25f * m->m_flux.speed : .5f * m->m_speed_est_fast);
+	float phase = foc_flux_interpolate(m, m->p_dt);
 	utils_norm_angle_rad(&phase);
 	float s, c;
 	utils_fast_sincos_better(phase, &s, &c);

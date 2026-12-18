@@ -30,12 +30,17 @@ HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
 		publish(&motor->m_flux, f);
 		return;
 	}
-#ifdef HFI_SAT_FOC
-	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
-		motor->m_using_encoder = false;
+	// Encoder and legacy HFI share the encoder hysteresis flag. A
+	// different sensor mode will never update that flag on its own.
+	if (c->foc_sensor_mode != FOC_SENSOR_MODE_HALL) {
+		motor->m_using_hall = false;
 	}
+	if (c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS ||
+			c->foc_sensor_mode == FOC_SENSOR_MODE_HALL ||
+#ifdef HFI_SAT_FOC
+			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT ||
 #endif
-	if (c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS) {
+			c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_START) {
 		motor->m_using_encoder = false;
 	}
 

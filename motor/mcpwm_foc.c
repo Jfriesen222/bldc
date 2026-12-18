@@ -3369,15 +3369,11 @@ FOC_ICODERAM static __attribute__((noinline)) void hfi_sat_v7_isr(motor_all_stat
 
 static __attribute__((noinline)) void adc_int_interpol_step(
 		motor_all_state_t *motor_now, motor_all_state_t *motor_other, bool is_second_motor) {
-	float interpolated_phase;
 #ifdef FOC_FLUX_OBSERVER
-	if (motor_other->m_flux.tracking && !motor_other->m_using_encoder) {
-		interpolated_phase = motor_other->m_motor_state.phase + 1.25f * motor_other->m_flux.speed * motor_other->p_dt;
-	} else
+	float interpolated_phase = foc_flux_interpolate(motor_other, motor_now->p_dt);
+#else
+	float interpolated_phase = motor_other->m_motor_state.phase + motor_other->m_speed_est_fast * motor_now->p_dt * 0.5f;
 #endif
-	{
-		interpolated_phase = motor_other->m_motor_state.phase + motor_other->m_speed_est_fast * motor_now->p_dt * 0.5f;
-	}
 
 	float s, c;
 	foc_sincos_fast(interpolated_phase, &s, &c);
@@ -5221,8 +5217,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	}
 #endif
 #ifdef FOC_FLUX_OBSERVER
-	bool use_flux = motor->m_flux.tracking && !motor->m_using_encoder && !do_hfi && !motor->m_phase_override;
-	use_flux = use_flux && !(conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HALL && motor->m_using_hall);
+	bool use_flux = foc_flux_controls_angle(motor) && !do_hfi;
 #ifdef HFI_SAT_FOC
 	use_flux = use_flux && !sat->injecting;
 #endif

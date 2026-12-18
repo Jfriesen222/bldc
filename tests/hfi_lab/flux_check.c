@@ -116,6 +116,45 @@ static void pickup(mc_foc_control_sample_mode mode, float speed) {
 	assert(fabs(motor.m_motor_state.mod_beta_raw - sin(lead)) < .00001);
 }
 
+static void sensor_handover(void) {
+	motor_state_t *st = &motor.m_motor_state;
+	conf.foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL;
+	const mc_foc_sensor_mode modes[] = {
+		FOC_SENSOR_MODE_HALL, FOC_SENSOR_MODE_HFI_START, FOC_SENSOR_MODE_SENSORLESS
+	};
+	for (unsigned k = 0; k < sizeof(modes) / sizeof(modes[0]); k++) {
+		conf.foc_sensor_mode = FOC_SENSOR_MODE_ENCODER;
+		motor.m_using_encoder = true;
+		motor.m_flux.tracking = true;
+		foc_flux_configure(&motor);
+		assert(!foc_flux_controls_angle(&motor));
+		conf.foc_sensor_mode = modes[k];
+		foc_flux_configure(&motor);
+		assert(foc_flux_controls_angle(&motor));
+		motor.m_using_hall = modes[k] == FOC_SENSOR_MODE_HALL;
+		assert(foc_flux_controls_angle(&motor) == !motor.m_using_hall);
+	}
+
+	st->phase = .7f;
+	for (int sign = -1; sign <= 1; sign += 2) {
+		motor.m_speed_est_fast = sign * 300.f;
+		motor.m_flux.speed = sign * 400.f;
+		for (int source = 0; source < 4; source++) {
+			motor.m_using_hall = source == 1;
+			motor.m_using_encoder = source == 2;
+			motor.m_phase_override = source == 3;
+			st->mod_alpha_raw = sign * .11f * source;
+			st->mod_beta_raw = -.23f + .06f * source;
+			float phase = foc_flux_interpolate(&motor, motor.p_dt);
+			assert(motor.m_flux.first_alpha == st->mod_alpha_raw);
+			assert(motor.m_flux.first_beta == st->mod_beta_raw);
+			float omega = source ? .5f * motor.m_speed_est_fast : 1.25f * motor.m_flux.speed;
+			assert(fabsf(phase - (st->phase + omega * motor.p_dt)) < 1.e-6f);
+		}
+	}
+	motor.m_phase_override = false;
+}
+
 // Start on the open-circuit flux circle at arbitrary rotor positions.
 // The old product of denominators underflowed near the minimum PM flux.
 static void small_flux(void) {
@@ -186,6 +225,7 @@ int main(void) {
 		pickup(FOC_CONTROL_SAMPLE_MODE_V0_V7, sign * 4000.f);
 		pickup(FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL, sign * 4000.f);
 	}
+	sensor_handover();
 	small_flux();
 	puts("Flux gradient, angle sensitivity, pickup and low flux checks passed");
 }

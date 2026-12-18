@@ -317,6 +317,23 @@ void foc_flux_update(motor_all_state_t *motor, observer_state *state, float *pha
 		float i_alpha, float i_beta, float dt);
 void foc_flux_stop(motor_all_state_t *motor);
 
+static inline bool foc_flux_controls_angle(const motor_all_state_t *motor) {
+	return motor->m_flux.tracking && !motor->m_using_encoder &&
+			!motor->m_using_hall && !motor->m_phase_override;
+}
+
+// The observer needs both voltage vectors even while a sensor supplies
+// the control angle. Save the first just before interpolation replaces it.
+static inline float foc_flux_interpolate(motor_all_state_t *motor, float dt) {
+	const motor_state_t *st = &motor->m_motor_state;
+	motor->m_flux.first_alpha = st->mod_alpha_raw;
+	motor->m_flux.first_beta = st->mod_beta_raw;
+	if (foc_flux_controls_angle(motor)) {
+		return st->phase + 1.25f * motor->m_flux.speed * motor->p_dt;
+	}
+	return st->phase + motor->m_speed_est_fast * dt * 0.5f;
+}
+
 // The ADC samples at a zero vector and the new compares latch at the
 // following zero vector. Lead only the voltage by the time to its centre.
 // The Park transform must keep the angle at which current was sampled.
@@ -342,10 +359,6 @@ static inline __attribute__((always_inline)) void foc_flux_advance(motor_all_sta
 	float a = st->mod_alpha_raw, b = st->mod_beta_raw;
 	st->mod_alpha_raw = c * a - s * b;
 	st->mod_beta_raw = c * b + s * a;
-	if (mode == FOC_CONTROL_SAMPLE_MODE_V0_V7_INTERPOL) {
-		f->first_alpha = st->mod_alpha_raw;
-		f->first_beta = st->mod_beta_raw;
-	}
 }
 
 static inline float foc_deadtime_fraction(const mc_configuration *conf) {
