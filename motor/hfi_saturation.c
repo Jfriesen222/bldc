@@ -1227,6 +1227,11 @@ static HFI_NOINLINE void accumulate(hfi_sat_t *s, hfi_vec_t u, hfi_vec_t negativ
 	w->cc += gy * gy;
 	hfi_vec_t odd = scale(sub(w->positive, negative), .5f);
 	hfi_vec_t even = scale(add(w->positive, negative), .5f);
+	// A flat first excursion has no information about its axis. A
+	// ranging pilot is discarded, so measure this again on pair one.
+	if (sent == 1 && !s->sweep.resampled) {
+		s->missing = dot(w->positive, w->positive) == 0.f;
+	}
 	w->mean += dot(odd, u);
 	w->power += dot(even, even);
 	w->forward = add(w->forward, mul(even, conj_v(u)));
@@ -1449,6 +1454,16 @@ HFI_COLD static int fit_scan(hfi_sat_t *s, const hfi_settings_t *c) {
 	float avg = w_mean * inv;
 	if (!(avg > .015f * c->current) || !finite_f(avg)) {
 		return FIT_WEAK;
+	}
+	// With a late signal the missing axes bias all four harmonics.
+	// Repeat once at the same voltage, without averaging in the
+	// incomplete sweep. A silent sweep still takes the weak path above.
+	if (s->missing) {
+		s->missing = 0;
+		if (!HFI_PROBING(s)) {
+			s->sweep.resampled = true;
+			return FIT_REPEAT;
+		}
 	}
 	if ((!HFI_PROBING(s) || HFI_FOLLOW_AXIS(s)) && !w->combined) {
 		s->sweep.delta = motion(s, c);

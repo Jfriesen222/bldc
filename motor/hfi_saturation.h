@@ -270,6 +270,7 @@ typedef struct {
 	// Keep only the motion estimate and pulse geometry after startup.
 	struct {
 		uint8_t width;
+		bool resampled;
 		uint16_t stage;
 		hfi_vec_t emf;
 		float delta, scale;
