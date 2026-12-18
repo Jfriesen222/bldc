@@ -128,11 +128,19 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 		// Leave room for the resistive drop on high-resistance windings.
 		// The observer still needs a measurable EMF at handover.
 		float bus = m->m_motor_state.v_bus;
-		float drop = c->foc_motor_r * drive_limit(c);
+		float current = drive_limit(c);
+		float drop = c->foc_motor_r * current;
 		float room = .5f * bus - drop;
 		float cap = clip_c(.4f * room, .08f * bus, .12f * bus) * m->p_flux_linkage_inv;
 		if (c->foc_hfi_sat_mode == HFI_ROTATING + 1) {
-			float q = c->foc_hfi_sat_current * m->p_lq * m->p_flux_linkage_inv;
+			// A rolling pickup can already be carrying full torque when
+			// it first needs the rotating probe. Without a scan, leave
+			// the voltage margin for that load on reentry.
+			float amps = c->foc_hfi_sat_current;
+			if (h->observer && !h->scanned) {
+				amps = max_f(amps, current);
+			}
+			float q = amps * m->p_lq * m->p_flux_linkage_inv;
 			cap /= max_f(1.f, q);
 		}
 		h->crossover = min_f(h->crossover, max_f(30.f, cap));
@@ -546,9 +554,9 @@ HFI_COLD_OS bool hfi_foc_reenter(hfi_foc_t *h, motor_all_state_t *m, float deadt
 // Startup and handover, kept out of hfi_foc_sample so that it stays small in RAM.
 HFI_COLD_OS static bool sample_transition(hfi_foc_t *h, motor_all_state_t *m, float deadtime) {
 	if (!h->injecting) {
+		h->observer = h->coast_time > 0.f ? hfi_foc_catch_rotor(h, m) : fabsf(m->m_speed_est_fast) > 75.f;
 		update_crossover(h, m);
-		if (h->coast_time > 0.f ? hfi_foc_catch_rotor(h, m) : fabsf(m->m_speed_est_fast) > 75.f) {
-			h->observer = true;
+		if (h->observer) {
 			return true;
 		}
 		if (!start(h, m, deadtime, false)) {
