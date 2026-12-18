@@ -114,7 +114,7 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 	h->crossover = clip_c(RPM2RADPS_f(c->foc_sl_erpm_hfi), 30.f, 340.f);
 
 	// Do not carry gains from the last lock across a configuration change.
-	h->q_ki_max = 0.f;
+	h->q_kp_extra = h->q_ki_max = 0.f;
 	h->flux_obs = flux_active(m);
 	if (!h->flux_obs) {
 		h->emf_valid = false;
@@ -216,7 +216,10 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 	// back-EMF the same weight as on the single-harmonic tracker.
 	bool limited = c->foc_motor_r * drive_limit(c) > .2f * m->m_motor_state.v_bus;
 	hfi_response_t mode = h->sat.cal.mode;
-	bool slot = mode == HFI_AXIS_SIX && !hfi_sat_weak_axis(&h->sat);
+	// Start with the full scan response. On re-entry reduce it for
+	// a weak axis. The carrier caches Ld/Lq only after priming.
+	bool six = mode == HFI_AXIS_SIX;
+	bool slot = six && (!h->sat.configured || !hfi_sat_weak_axis(&h->sat));
 	float gain = slot || (mode == HFI_AXIS && limited) ? 1.30f : mode == HFI_CURVATURE ? .86f : 1.15f;
 	h->emf_gain_k = (EMF_INNOVATION_LIMIT * gain) * emf_k;
 	h->emf_scale = m->p_flux_linkage_inv * (1.f / EMF_INNOVATION_LIMIT);
@@ -231,15 +234,27 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 	// For the plain axial probe, allow R + Kp to rise to 2 Kp, within
 	// the sample delay bound. Limit Ki for at least 1/sqrt(2) damping
 	// in the nominal q-axis model and account for held PI steps.
-	h->q_ki_max = 0.f;
-	if (mode == HFI_AXIS && h->sat.cal.b == 0.f && h->flux_obs &&
+	h->q_kp_extra = h->q_ki_max = 0.f;
+	bool plain = mode == HFI_AXIS && h->sat.cal.b == 0.f;
+	// At a third of the calibration current, the cross term should
+	// exceed the sixth harmonic before adding q-axis damping.
+	bool resolved = six && h->sat.cal.a > 3.f * fabsf(h->sat.cal.b);
+	if ((plain || resolved) && h->flux_obs &&
 			(c->foc_cc_decoupling == FOC_CC_DECOUPLING_BEMF ||
 			 c->foc_cc_decoupling == FOC_CC_DECOUPLING_CROSS_BEMF)) {
 		float kp = c->foc_current_kp;
-		float extra = min_c(kp - c->foc_motor_r, .35f * m->p_ld * fs - kp);
-		if (extra > 0.f) {
-			float damping = c->foc_motor_r + kp + extra;
-			h->q_kp_extra = extra;
+		// A spring load can reverse faster than the speed filter.
+		// With a slot harmonic use proportional damping only. Fade
+		// out at R = Kp/2 or Kp. The total gain peaks at 1.5 Kp.
+		float r = c->foc_motor_r;
+		float extra = kp - r;
+		if (resolved) {
+			extra = min_c(2.f * extra, 2.f * r - kp);
+		}
+		extra = min_c(extra, .35f * m->p_ld * fs - kp);
+		h->q_kp_extra = max_c(extra, 0.f);
+		if (plain && extra > 0.f) {
+			float damping = r + kp + extra;
 			h->q_inv_bw = c->foc_motor_l / kp;
 			// The magnet voltage dominates at low q-axis flux. Fade out
 			// by 1/16 of PM flux or half the calibration current.

@@ -5205,17 +5205,21 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	hfi_foc_t *sat = &m_sat;
 #endif
 	float q_kp_extra = 0.f;
-	if (sat->locked && sat->q_ki_max > ki && motor->m_control_mode == CONTROL_MODE_CURRENT) {
-		// Keep the q loop responsive through the HFI handover. Fade
-		// with load and speed up to the configured current bandwidth.
-		// Squaring the Ki weight keeps the nominal damping bound.
-		float q = state_m->iq_target * sat->q_inv_load;
-		float speed = motor->m_speed_est_fast * sat->q_inv_bw;
-		float weight = 1.f - q * q - speed * speed;
-		if (weight > 0.f) {
-			q_kp_extra = weight * sat->q_kp_extra;
-			float extra = MIN(5.f * ki, sat->q_ki_max - ki);
-			ki_dt += extra * dt * (weight * weight);
+	if (sat->locked && sat->q_kp_extra > 0.f && motor->m_control_mode == CONTROL_MODE_CURRENT) {
+		if (sat->q_ki_max > ki) {
+			// Keep the q loop responsive through the HFI handover. Fade
+			// with load and speed up to the configured current bandwidth.
+			// Squaring the Ki weight keeps the nominal damping bound.
+			float q = state_m->iq_target * sat->q_inv_load;
+			float speed = motor->m_speed_est_fast * sat->q_inv_bw;
+			float weight = 1.f - q * q - speed * speed;
+			if (weight > 0.f) {
+				q_kp_extra = weight * sat->q_kp_extra;
+				float extra = MIN(5.f * ki, sat->q_ki_max - ki);
+				ki_dt += extra * dt * (weight * weight);
+			}
+		} else if (sat->injecting && sat->sat.cal.mode == HFI_AXIS_SIX) {
+			q_kp_extra = sat->q_kp_extra;
 		}
 	}
 	if (sat->injecting) {
