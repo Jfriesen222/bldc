@@ -447,7 +447,7 @@ void foc_calibration_adc(bool v7, const float *sample) {
 		if (v7 && s->status == HFI_TRACKING) {
 			// Only a full pole scan measures both signal and saliency.
 			// Tilt probes track an axis and winding tests start with a known angle.
-			if (!HFI_WIND(s) && !HFI_FOLLOW_AXIS(s)) {
+			if (!s->wind && !s->follow_axis) {
 				d->snr = s->snr;
 				d->saliency = s->saliency;
 			}

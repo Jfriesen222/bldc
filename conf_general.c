@@ -1654,7 +1654,7 @@ __attribute__((section(".text2"))) static int measure_r_l_imax(float current_min
 
 	const float res_old = mcconf->foc_motor_r;
 
-#ifdef FOC_CALIBRATION
+#ifdef HFI_SAT_FOC
 	// Leave room for the alignment transient. Only the R/L probe is
 	// capped here. The loss budget still sets the final drive current.
 	current_max = fminf(current_max, 0.35f * mcconf->l_abs_current_max);
@@ -1853,7 +1853,7 @@ static void configure_detection(mc_configuration *mcconf) {
 	mcconf->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
 	mcconf->foc_f_zv = 10000.0; // Lower f_zv => less dead-time distortion
 	mcconf->foc_current_kp = 0.0005;
-#ifdef FOC_CALIBRATION
+#ifdef HFI_SAT_FOC
 	// The 200 ms linear ramp integrates roughly 0.1 * Istart before the
 	// current moves. Allow the integrator to overcome one dead-time drop.
 	float start = fmaxf(1.1f * mcconf->cc_min_current, MCCONF_L_CURRENT_MAX / 50.f);
@@ -1889,12 +1889,10 @@ static void apply_detection(mc_configuration *conf, float i_max, float r, float 
 	conf->foc_motor_flux_linkage = lambda;
 #ifdef HFI_SAT_FOC
 	hfi_reset_profile(conf);
-#ifdef FOC_CALIBRATION
 	// Leave a dead-time interval at either end of a centered pulse.
 	// Never raise a duty limit the user has already set.
 	conf->l_max_duty = fminf(conf->l_max_duty,
 			1.0f - 2.0f * conf->foc_f_zv * (HW_DEAD_TIME_NSEC * 1.0e-9f));
-#endif
 #endif
 
 	if (mc_interface_temp_motor_filtered() > -10.0f) {

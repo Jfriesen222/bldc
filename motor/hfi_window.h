@@ -23,7 +23,7 @@ static inline uint32_t hfi_window_target(const hfi_sat_t *s, uint32_t top, uint3
 	// Exact floor(top * .045) for all 16-bit timer tops.
 	uint32_t floor = (uint32_t)(((uint64_t)top * 193273529ULL) >> 32);
 	uint32_t target = floor < minimum ? floor : minimum;
-	if (HFI_PROBING(s) || s->status == HFI_ACQUIRING) {
+	if (s->probing || s->status == HFI_ACQUIRING) {
 		return target;
 	}
 
@@ -50,7 +50,7 @@ static inline uint32_t hfi_window_target(const hfi_sat_t *s, uint32_t top, uint3
 			if (mult > 1u) {
 				return !low && zero < 2u * floor ? minimum : (uint32_t)(((uint64_t)zero * mult) >> 32);
 			}
-		} else if (low && s->status == HFI_TRACKING && s->carrier.fast && !HFI_WIND(s)) {
+		} else if (low && s->status == HFI_TRACKING && s->carrier.fast && !s->wind) {
 			return minimum;
 		}
 	} else if (mode == HFI_ECHO && s->status == HFI_TRACKING && target < limit) {

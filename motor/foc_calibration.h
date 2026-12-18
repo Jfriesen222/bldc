@@ -5,11 +5,6 @@
 
 #include "hfi_foc.h"
 
-// Calibration drives the motor through the HFI estimator and its storage.
-#if defined(FOC_CALIBRATION) && !defined(HFI_SAT_FOC)
-#error "FOC_CALIBRATION requires HFI_SAT_FOC"
-#endif
-
 // Limit of the sum of the three phase currents. 4.5 A is about 56 ADC
 // counts on the MK3. Shunts with more amps per count get 48 counts for
 // gain mismatch, common-mode pickup and quantization.

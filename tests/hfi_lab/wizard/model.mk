@@ -1,7 +1,7 @@
 # One output directory per layout. The C++ replay client is built separately
 # from the matching VESC Tool desktop build (see wizard/readback.mk).
 WIZARD_FLAGS := $(CPPFLAGS) $(CFLAGS) $(SINGLE) -I. -I$(ROOT)/applications \
-	-DFOC_CALIBRATION -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_WIZARD_TEST
+	-DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_WIZARD_TEST
 WIZARD_CORE := $(addprefix $(ROOT)/motor/,hfi_saturation.c hfi_foc.c foc_flux.c) \
 	$(addprefix $(ROOT)/util/,utils_math.c buffer.c crc.c)
 WIZARD_CAL := $(addprefix $(ROOT)/motor/,hfi_calibration.c foc_flux_calibration.c)

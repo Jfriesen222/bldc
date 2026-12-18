@@ -54,9 +54,9 @@ For example, `make -C tests/hfi_lab matrix` writes `matrix-lab.csv` and `matrix-
 
 For optional sizing, put the Arm embedded toolchain on PATH and run `sh tests/hfi_lab/footprint.sh` with the firmware build dependencies available. It creates separate link maps and never flashes a board. The data directory supplies precomputed field inputs. Generating the original meshes, repeating the exploratory sweeps and instrumenting QEMU are offline research steps outside the native test targets.
 
-## Opt-in MK3 and Duet XS60 builds
+## Opt-in HFI builds
 
-Use a separate build directory to avoid mixing objects that have different motor configuration layouts.
+The HFI firmware includes both on-board calibrations. Use a separate build directory to avoid mixing objects that have different motor configuration layouts.
 
 ```sh
 for target in 60_mk3 duet_xs60; do
@@ -64,6 +64,8 @@ for target in 60_mk3 duet_xs60; do
     make "fw_$target" BUILD_DIR="$dir" DEPPATH="$dir/$target/.dep" app_custom_mkfile=motor/hfi.mk
 done
 ```
+
+The same build links for `stormcore_100d` and `stormcore_100d_v2`. Hardware timing was measured on the 60 MK3 and Duet XS60 only.
 
 Use the matching HFI Lab 2 desktop build. **FOC → Sensorless** contains the new flux observer and its calibration. **FOC → HFI** contains the injection settings and HFI calibration. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.
 

@@ -53,10 +53,8 @@
 
 // VESC Tool recognizes the extended settings by this prefix. Keep
 // board-specific version numbers and no-limits labels in the reply.
-#if defined(FOC_CALIBRATION)
+#ifdef HFI_SAT_FOC
 #define HFI_FW_NAME "HFI Lab 2"
-#elif defined(HFI_SAT_FOC)
-#define HFI_FW_NAME "HFI Sat"
 #endif
 
 // Possible HW properties.

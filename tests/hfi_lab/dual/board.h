@@ -162,15 +162,12 @@ static void control_current(motor_all_state_t *, float);
 static void control_loop_off(motor_all_state_t *, float, bool);
 static void stop_pwm_hw(motor_all_state_t *);
 static void update_hfi_samples(foc_hfi_samples, volatile motor_all_state_t *);
-// In the half-rate branch a physical V0 runs the logical V7 step.
-// That step must still receive no shunt data on a low-side board.
+// V7 must receive no shunt data on a low-side board.
 static bool check_seven(hfi_foc_t *h, motor_all_state_t *m, const float *abc, float v, const uint32_t *d) {
 	assert((abc == NULL) == HFI_SAT_LOW_SIDE);
 	return hfi_foc_seven(h, m, abc, v, d);
 }
 
-#define hfi_foc_seven check_seven
-#ifdef HFI_WIZARD_TEST
 // Calibration is run separately, before the saved configuration is replayed.
 static const motor_all_state_t *foc_calibration_motor;
 static void foc_calibration_adc(bool v7, const float *currents) {
@@ -178,6 +175,9 @@ static void foc_calibration_adc(bool v7, const float *currents) {
 	(void)currents;
 	abort();
 }
+
+#define hfi_foc_seven check_seven
+#ifdef HFI_WIZARD_TEST
 #include "wizard-isr.inc"
 #else
 static int replay_stagger = -1;

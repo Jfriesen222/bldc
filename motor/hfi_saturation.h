@@ -247,9 +247,7 @@ typedef struct {
 	bool v0_only, configured, angle_unit_valid, wide_deadtime;
 	bool hold_pi; // V0 still samples and injects, with the previous PI voltage.
 	bool slot_mode, need_bias;
-#ifndef HFI_SAT_NO_PROBING
 	bool probing, wind, follow_axis;
-#endif
 	hfi_status_t status;
 	hfi_cal_t cal;
 	// Keep only the motion estimate and pulse geometry after startup.
@@ -265,9 +263,7 @@ typedef struct {
 	// Hot fields accessed every V0/V7 kept at low offsets (<256 B).
 	float angle, speed, target, id_target;
 	float lag, axial, pace, clipped_time;
-#ifndef HFI_SAT_NO_PROBING
 	float wind_voltage;
-#endif
 	hfi_vec_t current;
 	hfi_pulse_t prev, pending;
 	// Precomputed settings invariants (initialized once in configure_carrier).
@@ -358,25 +354,13 @@ void hfi_sat_prime(hfi_sat_t *s, hfi_cal_t calibration);
 // the first V0 sample. Never retain measurements across a configuration.
 void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain);
 
-// Builds without on-board calibration never set probing, wind or follow_axis.
-// Constant false removes the calibration paths from flash and the interrupt.
-#ifdef HFI_SAT_NO_PROBING
-#define HFI_PROBING(s) (false)
-#define HFI_WIND(s) (false)
-#define HFI_FOLLOW_AXIS(s) (false)
-#else
-#define HFI_PROBING(s) ((s)->probing)
-#define HFI_WIND(s) ((s)->wind)
-#define HFI_FOLLOW_AXIS(s) ((s)->follow_axis)
-#endif
-
 // With weak transverse curvature the remaining pulse tail biases the
 // slot signal. On a strong line the same timing limits current overshoot
 // on low-side boards. Move only the running pulses, never the scan.
 static inline bool hfi_sat_near_sample(const hfi_sat_t *s) {
 	return s->cal.mode == HFI_AXIS_SIX && s->cal.a >= 0.f &&
 			(s->cal.a < .03f || (s->v0_only && s->saliency > .20f && s->cal.a < .10f)) &&
-			s->status == HFI_TRACKING && !HFI_PROBING(s) && !HFI_WIND(s);
+			s->status == HFI_TRACKING && !s->probing && !s->wind;
 }
 
 // Only low-side hardware needs the full amplifier settling window.
@@ -389,7 +373,7 @@ static inline uint32_t hfi_sat_margin(const hfi_sat_t *s, const hfi_settings_t *
 		return hfi_sat_near_sample(s) ? top / 32 : 0;
 	}
 	if (s->cal.mode == HFI_CURVATURE || s->cal.mode == HFI_ECHO) {
-		return s->status != HFI_ACQUIRING && !HFI_PROBING(s) ? HFI_SAT_SETTLE_TICKS : 0;
+		return s->status != HFI_ACQUIRING && !s->probing ? HFI_SAT_SETTLE_TICKS : 0;
 	}
 	return 0;
 }
@@ -425,7 +409,7 @@ static inline float hfi_sat_pulse_lq(const hfi_settings_t *c, float q, float tar
 // be unstable through that delay. Limit its proportional term on this path.
 float hfi_sat_rotating_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp);
 static inline float hfi_sat_current_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
-	if (__builtin_expect(s->cal.mode == HFI_ROTATING && !HFI_PROBING(s) && s->status == HFI_TRACKING, 0)) {
+	if (__builtin_expect(s->cal.mode == HFI_ROTATING && !s->probing && s->status == HFI_TRACKING, 0)) {
 		return hfi_sat_rotating_kp(s, c, kp);
 	}
 	return kp;
