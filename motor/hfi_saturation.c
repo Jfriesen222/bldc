@@ -1360,19 +1360,25 @@ HFI_COLD static bool combine(hfi_sat_t *s, const hfi_settings_t *c) {
 	s->speed = delta / period;
 	hfi_vec_t v = small_rot(.5f * delta);
 	hfi_vec_t s1 = sq_v(v);
-	hfi_vec_t s2 = sq_v(s1);
-	hfi_vec_t s3 = mul(s2, s1);
 	hfi_vec_t emf = add(mul(add(mul(b[0].linkage, s1), b[1].linkage), s1), b[2].linkage);
 	s->sweep.emf = mul(add(b[3].linkage, mul(sub(s1, (hfi_vec_t){1.f, 0.f}), emf)), v);
-	const hfi_vec_t step[4] = {s1, s1, s2, s3};
-	const hfi_vec_t half[4] = {v, v, s1, mul(s1, v)};
+
+	// DC and the first harmonic use the same rotation. Advance the full
+	// and half steps for the higher orders without two tables on the stack.
+	hfi_vec_t step = s1, half = v;
 	for (int k = 0; k < 4; k++) {
-		hfi_vec_t st = step[k];
+		if (k == 2) {
+			step = sq_v(s1);
+			half = s1;
+		} else if (k == 3) {
+			step = mul(step, s1);
+			half = mul(s1, v);
+		}
 		hfi_vec_t acc = b[0].harmonic[k];
 		for (int j = 1; j < 4; j++) {
-			acc = add(mul(acc, st), b[j].harmonic[k]);
+			acc = add(mul(acc, step), b[j].harmonic[k]);
 		}
-		dst[k] = mul(acc, half[k]);
+		dst[k] = mul(acc, half);
 	}
 	return true;
 }
