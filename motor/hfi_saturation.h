@@ -34,13 +34,6 @@ static inline bool hfi_sat_tuning_valid(float gain, float scale) {
 // a switching edge. Pulses keep this far from both ends of a half period.
 #define HFI_SAT_SETTLE_TICKS 960U
 
-#ifdef HW_HAS_DUAL_MOTORS
-#define HFI_SUBRATE_TOP_LIM 5500u
-// At the V7 end the other motor is sampling V0. Keep both bridges
-// quiet for 2 us from the extremum at a 168 MHz timer clock.
-#define HFI_SUBRATE_EDGE_TICKS 336u
-#endif
-
 // Electrical rad/s. The acquisition limit comes from the back-EMF
 // sampling interval. A locked tracker can follow faster reversals.
 #define HFI_SAT_SCAN_SPEED 400.f
@@ -85,9 +78,6 @@ typedef struct {
 	float startup, run, gain;
 	float run_scale; // Manual multiplier already included in run.
 	bool low_side;
-	// V7 has time to fit a scan. Without it low-side shunts, which
-	// sample nothing at V7, fit at the last V0 of the scan.
-	bool spare_v7;
 } hfi_settings_t;
 
 // A controller board has one shunt topology. Compile for that wiring
@@ -203,12 +193,6 @@ typedef struct {
 	bool center, releasing, precise;
 } hfi_level_t;
 
-enum {
-	HFI_PULSE_NORMAL,
-	HFI_PULSE_PAIR,  // Match opposite V0 samples on one axis
-	HFI_PULSE_SPLIT  // Divide each voltage step between two physical halves
-};
-
 // Prepared after the sweep, once the tracking interval and saliency are known.
 typedef struct {
 	float dt, wn, weight, limit, ceiling, threshold, rate;
@@ -219,7 +203,8 @@ typedef struct {
 typedef struct {
 	// Keep small fields at offsets 0..23 for 16-bit Thumb-2 addressing.
 	uint8_t ready; // One-based index of the sample to finish at V7.
-	uint8_t shape, ng, index, count, chip;
+	bool paired; // Match opposite V0 samples on one axis
+	uint8_t ng, index, count, chip;
 	bool fresh, flip, settling, fast, slot_inv, longitudinal;
 	uint16_t samples;
 	uint32_t rand;

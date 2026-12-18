@@ -381,7 +381,7 @@ HFI_COLD static void start_level(hfi_sat_t *s, const hfi_settings_t *c) {
 		gap -= (s->cal.mode == HFI_AXIS ? 6.45f : 1.5f) * fabsf(s->cal.b);
 		trim = clip(.16f + 1.6f * gap, .20f, .38f);
 	}
-	if (hfi_sat_low_side(c) && s->carrier.shape == HFI_PULSE_PAIR) {
+	if (hfi_sat_low_side(c) && s->carrier.paired) {
 		// Paired V0 samples cancel the common current. At a steady
 		// hold we can average longer and use a quarter of the signal.
 		float reserve = .06f / max_c(.02f, gap);
@@ -415,7 +415,7 @@ static bool adc_configure(hfi_sat_t *s, const hfi_settings_t *c);
 // command, angle and pulse state. The penultimate priming V7 resets the full state.
 HFI_COLD void hfi_sat_prime(hfi_sat_t *s, hfi_cal_t calibration) {
 	clear_words(s, offsetof(hfi_sat_t, inv_l));
-	s->carrier.shape = 0;
+	s->carrier.paired = false;
 	s->cal = calibration;
 }
 
@@ -497,15 +497,10 @@ HFI_COLD static void prepare_window(hfi_sat_t *s, const hfi_settings_t *c) {
 	} else if (s->cal.mode == HFI_ROTATING) {
 		prepare_tilt(s);
 	}
-	// Keep the pair rate above 6 kHz. A slower carrier needs the
-	// overlapping differences to preserve the angle loop bandwidth.
-	if (hfi_sat_low_side(c) && axis_mode(s->cal.mode) && !HFI_PROBING(s) && !HFI_WIND(s)) {
-		if (c->spare_v7) {
-			s->carrier.shape = HFI_PULSE_SPLIT;
-		} else if (c->dt <= 1.f / 12000.f) {
-			s->carrier.shape = HFI_PULSE_PAIR;
-		}
-	}
+	// Pair opposite V0 probes when the pair rate reaches 6 kHz.
+	// Slower carriers use overlapping differences for angle bandwidth.
+	s->carrier.paired = hfi_sat_low_side(c) && c->dt <= 1.f / 12000.f &&
+			axis_mode(s->cal.mode) && !HFI_PROBING(s) && !HFI_WIND(s);
 }
 
 HFI_COLD void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal, float angle, float speed, bool retain) {
@@ -726,7 +721,7 @@ HFI_COLD static void prepare_axis(hfi_sat_t *s, const hfi_settings_t *c) {
 	t->fast = !s->wide_deadtime && c->dt <= 75e-6f && a >= 0.f && sal - a > .17f;
 	// This is the first empty pair after scanning or reseeding.
 	hfi_pll_t *p = &s->pll;
-	bool pair = hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR;
+	bool pair = hfi_sat_low_side(c) && t->paired;
 	bool low = long_pulse(s, c);
 	float dt = c->dt * (pair ? 2.f : low ? 4.f / 3.f : 1.75f);
 	float inv_dt = s->inv_dt * (pair ? .5f : low ? .75f : 4.f / 7.f);
@@ -867,7 +862,7 @@ HFI_INLINE float running_level(const hfi_sat_t *s) {
 HFI_ICODE_SINGLE static HFI_FAST void regulate_level(hfi_sat_t *s, float dt) {
 	hfi_level_t *l = &s->level;
 	float step = s->target - l->target;
-	bool pair = hfi_sat_v0_only(s) && s->carrier.shape == HFI_PULSE_PAIR;
+	bool pair = hfi_sat_v0_only(s) && s->carrier.paired;
 	// Restore the paired probe as soon as the current command changes
 	// sharply. Waiting for the polarity to reverse leaves a weak probe
 	// just as the phase currents cross zero.
@@ -921,7 +916,7 @@ HFI_COLD static bool adc_v7_acquiring(hfi_sat_t *s, const hfi_settings_t *c) {
 		// On a dual drive the other motor may be closing its current
 		// loop on every V7. Leave one unmodulated pair after the DFT
 		// so its heaviest update cannot coincide with both fits.
-		bool spaced = hfi_sat_low_side(c) && !c->spare_v7 && !HFI_PROBING(s);
+		bool spaced = hfi_sat_low_side(c) && !HFI_PROBING(s);
 		if (spaced && !s->scan.wait) {
 			// V0 captured the last current and measured its displacement.
 			// Rotate the four block sums here before fitting the pole.
@@ -987,7 +982,7 @@ HFI_INLINE bool adc_v7_work(hfi_sat_t *s, const hfi_settings_t *c) {
 		}
 	}
 	if (UTILS_LIKELY(s->status == HFI_TRACKING && !HFI_PROBING(s) && !HFI_WIND(s))) {
-		bool pair = hfi_sat_low_side(c) && s->carrier.shape == HFI_PULSE_PAIR && s->pending.volts;
+		bool pair = hfi_sat_low_side(c) && s->carrier.paired && s->pending.volts;
 		// Hold the amplitude and bias through both halves of a pair.
 		if (pair && !(s->stage & 1)) {
 			return true;
@@ -2309,7 +2304,7 @@ HFI_ICODE static HFI_FAST bool reduce_axis(hfi_sat_t *s, const hfi_settings_t *c
 	}
 	int slot = t->ready - 1;
 	hfi_pair_t *p = &t->pairs[slot];
-	bool paired = hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR;
+	bool paired = hfi_sat_low_side(c) && t->paired;
 	if (p->volts * in_volts < 0.f && (!paired || !(s->stage & 1))) {
 		return reduce_axis_pair(s, c, p, in_volts, low, paired);
 	}
@@ -2803,10 +2798,9 @@ HFI_COLD static bool sample_acquiring(hfi_sat_t *s, const hfi_settings_t *c) {
 			}
 			w->combined = true;
 			return hfi_sat_active(s);
-		} else if (hfi_sat_low_side(c) && !c->spare_v7) {
+		} else if (hfi_sat_low_side(c)) {
 			// On a two-motor controller V7 is the V0 of the other motor.
-			// Fit here, unless the carrier runs at half rate, which
-			// leaves every other interrupt to V7 alone.
+			// Fit motion here to keep the other motor's V0 short.
 			float avg = w->mean * (1.f / SCAN);
 			if (avg > .015f * c->current && finite_f(avg)) {
 				s->sweep.delta = motion(s, c);
@@ -3136,9 +3130,7 @@ HFI_COLD static void pulse_axis_idle(hfi_sat_t *s, const hfi_settings_t *c, floa
 	if (s->prev.volts) {
 		float last = s->prev.volts;
 		float residual = (long_pulse(s, c) ? -.85f : .5f) * last;
-		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
-			residual = 0.f;
-		} else if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR) {
+		if (hfi_sat_low_side(c) && t->paired) {
 			residual = ((last > 0.f) == t->flip ? .7f : -.3f) * last;
 		}
 		*up = scale(s->prev.axis, clip(residual, -room, room));
@@ -3235,7 +3227,7 @@ static HFI_FAST bool pulse_axis(
 			}
 		}
 	}
-	bool low_pair = hfi_sat_low_side(c) && t->shape == HFI_PULSE_PAIR;
+	bool low_pair = hfi_sat_low_side(c) && t->paired;
 	hfi_vec_t ax = unit_offset_inline(s, s->angle, (low_pair ? 1.5f : 1.f) * c->dt * s->speed);
 	p->axis = ax;
 	if (use_long) {
@@ -3246,12 +3238,6 @@ static HFI_FAST bool pulse_axis(
 		float a = min_f((!low_pair && HFI_WIND(s)) ? v : .85f * v, room * (1.f / 1.85f));
 		float pv = t->flip ? a : -a;
 		p->volts = pv;
-		if (hfi_sat_low_side(c) && t->shape == HFI_PULSE_SPLIT) {
-			float dx = ax.x * pv * norm, dy = ax.y * pv * norm;
-			*up = (hfi_vec_t){bx + dx, by + dy};
-			*down = (hfi_vec_t){bx - dx, by - dy};
-			return true;
-		}
 		float prev = clip_f(s->prev.volts, -a, a);
 		float carry = low_pair ? ((prev > 0.f) == t->flip ? -.7f : .3f) : .85f;
 		hfi_vec_t u = sub(scale(ax, pv), scale(s->prev.axis, carry * prev));
@@ -3530,7 +3516,7 @@ HFI_ICODE bool hfi_sat_pulse_mod(
 			return true;
 		}
 		int k = s->stage;
-		if (hfi_sat_low_side(c) && (k & 1) && s->carrier.shape == HFI_PULSE_PAIR) {
+		if (hfi_sat_low_side(c) && (k & 1) && s->carrier.paired) {
 			hfi_carrier_t *t = &s->carrier;
 			hfi_pulse_t *p = &s->pending;
 			s->stage = (k + 1) & 7;

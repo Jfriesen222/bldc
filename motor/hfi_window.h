@@ -36,7 +36,7 @@ static inline uint32_t hfi_window_target(const hfi_sat_t *s, uint32_t top, uint3
 		if (low && s->level.center) {
 			return minimum;
 		}
-		if (low && s->carrier.shape != HFI_PULSE_NORMAL) {
+		if (low && s->carrier.paired) {
 			// Put 23/32 of the free ticks before the first edge.
 			uint32_t first = (limit * 23u) >> 5;
 			return first < floor ? floor : first;
@@ -65,28 +65,11 @@ static inline uint32_t hfi_window_target(const hfi_sat_t *s, uint32_t top, uint3
 	return target;
 }
 
-static inline bool hfi_sat_window_start(const hfi_sat_t *s, uint32_t top, uint32_t margin,
-		uint32_t minimum, uint32_t span, bool up, uint32_t *start) {
+static inline uint32_t hfi_sat_window_start(const hfi_sat_t *s, uint32_t top, uint32_t margin,
+		uint32_t minimum, uint32_t span, bool up) {
 	uint32_t limit = top - margin - span;
 	uint32_t target = hfi_window_target(s, top, margin, minimum, limit, up);
-#ifdef HW_HAS_DUAL_MOTORS
-	if (hfi_sat_v0_only(s) && top < HFI_SUBRATE_TOP_LIM) {
-		if (limit < HFI_SUBRATE_EDGE_TICKS) {
-			return false;
-		}
-		if (s->status == HFI_ACQUIRING) {
-			target = (limit * 23u) >> 5;
-		}
-		if (target < HFI_SUBRATE_EDGE_TICKS) {
-			target = HFI_SUBRATE_EDGE_TICKS;
-		}
-	}
-#endif
-	if (target > limit) {
-		target = limit;
-	}
-	*start = target;
-	return true;
+	return target < limit ? target : limit;
 }
 
 // Keep the rounded, clipped SVM differences intact. The active vectors
@@ -113,10 +96,7 @@ static inline bool hfi_sat_place(
 			span > top - margin) {
 		return false;
 	}
-	uint32_t target;
-	if (!hfi_sat_window_start(s, top, margin, minimum, span, up, &target)) {
-		return false;
-	}
+	uint32_t target = hfi_sat_window_start(s, top, margin, minimum, span, up);
 	// Unsigned wrap when shifting down cancels in each sum.
 	uint32_t shift = target - minimum;
 	duty[0] = d0 + shift;

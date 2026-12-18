@@ -17,6 +17,7 @@
 #include "hfi_storage.h"
 
 #define HW_HAS_DUAL_MOTORS
+#include "hfi_foc.h"
 #define HFI_COLD_OS
 #define SYSTEM_CORE_CLOCK 168000000
 #define EEPROM_BASE_MCCONF 1000
@@ -76,12 +77,11 @@ static void mempools_free_mcconf(mc_configuration *c) {
 #include "limits.inc"
 
 // The two motors as mcpwm_foc keeps them, and their timer.
-typedef struct { mc_configuration *m_conf; float p_dt; } motor_all_state_t;
 static mc_configuration conf[2];
-static motor_all_state_t m_motor_1 = {conf, 0.f}, m_motor_2 = {conf + 1, 0.f};
+static motor_all_state_t m_motor_1 = {.m_conf = conf}, m_motor_2 = {.m_conf = conf + 1};
 static uint32_t timer_top;
 static void timer_reinit(int f_zv) { timer_top = SYSTEM_CORE_CLOCK / f_zv; }
-static void foc_precalc_values(motor_all_state_t *m) { m->p_dt = 2.f / m->m_conf->foc_f_zv; }
+void foc_precalc_values(motor_all_state_t *m) { m->p_dt = 2.f / m->m_conf->foc_f_zv; }
 static void boot(void) {
 	mc_configuration *conf_m1 = conf, *conf_m2 = conf + 1;
 	conf_general_read_mc_configuration(conf_m1, false);
@@ -164,7 +164,7 @@ static void old_records(float first, bool hfi_first, float second, bool hfi_seco
 }
 
 int main(void) {
-	static const float rates[] = {20000.f, 23000.f, 30000.f, 40000.f};
+	static const float rates[] = {20000.f, 23000.f, 25000.f, 30000.f};
 	mc_configuration c;
 	assert(hfi_foc_supported(&(mc_configuration){0}, 0.f) == false);
 	for (int i = 0; i < 4; i++) {
@@ -173,7 +173,7 @@ int main(void) {
 	}
 	c = motor(30000.f, true);
 	assert(!hfi_foc_supported(&c, 15000.f) && !hfi_foc_supported(&c, 19999.f) &&
-			!hfi_foc_supported(&c, 40001.f) && hfi_foc_supported(&c, c.foc_f_zv));
+			!hfi_foc_supported(&c, 30001.f) && hfi_foc_supported(&c, c.foc_f_zv));
 
 	// Every pair of saved rates boots on the first motor's period.
 	for (int i = 0; i < 4; i++) {
@@ -265,10 +265,10 @@ int main(void) {
 	check_clock(30000.f);
 
 	// A blank or damaged second record gets defaults at the shared rate.
-	old_records(40000.f, true, 30000.f, true);
+	old_records(23000.f, true, 30000.f, true);
 	rom_set[1][5] = false;
 	boot();
-	check_clock(40000.f);
+	check_clock(23000.f);
 	assert(corrupt == 1);
 	c = motor(30000.f, true);
 	assert(write_conf(1, &c) && writes[1] == 1);
@@ -281,7 +281,7 @@ int main(void) {
 		for (int at = 0; at < 2; at++) {
 			old_records(30000.f, true, 30000.f, true);
 			boot();
-			c = motor(40000.f, true);
+			c = motor(23000.f, true);
 			fail_after = at * (int)(sizeof(mc_configuration) / 2) + 20;
 			assert(!write_conf(side, &c));
 			fail_after = -1;
@@ -296,7 +296,7 @@ int main(void) {
 	old_records(30000.f, true, 30000.f, true);
 	boot();
 	pool_fail = 1;
-	c = motor(40000.f, true);
+	c = motor(23000.f, true);
 	assert(!conf_general_store_mc_configuration(&c, false));
 	assert(!writes[0] && !writes[1]);
 	c.foc_f_zv = 30000.f;

@@ -20,30 +20,20 @@
 #define HFI_FOC_PRIME 4
 #define HFI_FOC_STAGGER 3 // PWM periods between the scans of two motors
 
-#if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_PHASE_SHUNTS)
-#define HFI_FOC_SPLIT
-#endif
-
+// Each motor samples HFI on every V0. Dual controllers also have to
+// service the other motor's V7 before the next timer update.
 #ifdef HW_HAS_DUAL_MOTORS
-// Above about 30 kHz (timer top below 5500 at 168 MHz) the two motors
-// cannot both run HFI in every interrupt. Each motor then runs the
-// estimator on alternate V0 interrupts, which gives 10 kHz samples at
-// 40 kHz. The flux observer above the handover speed keeps the full rate.
-static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
-	return m->p_svm_top < HFI_SUBRATE_TOP_LIM;
-}
+#define HFI_FOC_MAX_KHZ 30
+
+enum { HFI_PI_UPDATE, HFI_PI_HOLD, HFI_PI_RESUME };
 #else
-static inline bool hfi_foc_is_subrate(const motor_all_state_t *m) {
-	(void)m;
-	return false;
-}
+#define HFI_FOC_MAX_KHZ 40
 #endif
 
-// At 24–30 kHz a dual low-side board can still sample HFI on every
-// V0. One PI update per pair cancels the carrier in the feedback current.
+// At 24–30 kHz the low-side pair uses one PI update for two V0 samples.
 static inline bool hfi_foc_pair_pi(const motor_all_state_t *m) {
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_PHASE_SHUNTS)
-	return !hfi_foc_is_subrate(m) && m->p_svm_top <= 7000u;
+	return m->p_svm_top <= 7000u;
 #else
 	(void)m;
 	return false;
@@ -54,13 +44,15 @@ typedef struct {
 	// Keep the adapter state at short offsets for Thumb loads and stores.
 	bool injecting, observer, locked, scanned, transfer;
 	uint8_t prime;
-	bool emf_valid, split_pending;
+	bool emf_valid;
+#ifdef HW_HAS_DUAL_MOTORS
+	uint8_t pi_step;
+#endif
 	uint8_t stagger;
 	bool flux_obs, temp_comp, holdoff;
 	hfi_settings_t cfg;
 	union {
 		hfi_vec_t next; // V7 preload while injecting
-		uint16_t follow[3]; // Second compare of a split pulse
 		hfi_vec_t lag;  // Filtered terminal voltages while coasting
 	};
 	float vq_half, emf_carry, emf_speed, emf_diff;

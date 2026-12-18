@@ -6,7 +6,7 @@ Use **Saturated Flux** for the ordinary sensorless observer. It runs without HFI
 
 Use the matching desktop tool over direct USB with an unloaded shaft. Calibration energizes the motor and can move the shaft. The motor wizard fits the flux observer after detection. It offers HFI for sensorless motors and keeps detected Hall sensors and encoders. It can calibrate both motors of a local Duet.
 
-The [FOC checks](../../motor/hfi_foc.c) require V0 sampling at 20–40 kHz and test the current loop gains against Ld and the control period. The [calibration checks](../../motor/foc_calibration.c) require idle motors, supply voltage within the configured limits and MOSFET temperature below the derating threshold. The comparisons below use 30 kHz unless specified. For manual calibration, follow these steps.
+The [FOC checks](../../motor/hfi_foc.c) require V0 sampling at 20–30 kHz on dual controllers and 20–40 kHz on single controllers. They check the current loop gains against Ld and the control period. Both Duet motors share one PWM rate. The [calibration checks](../../motor/foc_calibration.c) require idle motors, supply voltage within the configured limits and MOSFET temperature below the derating threshold. The comparisons below use 30 kHz unless specified. For manual calibration, follow these steps.
 
 1. Run ordinary motor detection. Write the detected motor parameters and appropriate current limits. For a motor without sensors, select Sensorless under **FOC → General**. Calibration reads the controller's stored settings.
 2. With the shaft unloaded, select **FOC → Sensorless → Flux observer calibration**. The result reports resistance, effective dead time and whether Lq was measured or estimated. Review and write the settings.

@@ -37,7 +37,7 @@ Keep separate build directories for the two sampling layouts. Rebuild the deskto
 | `--suite pack` | Transport subset at 48 V using the Duet XS60 or 60 MK3 defaults, shunt model and controller limits. |
 | `--suite bench` | Separate 23.5 V stress test. Excludes high-voltage traction models. |
 | `--layout low` or `phase` | Dual low-side or single phase shunts. Default zero-vector frequencies are 30 and 40 kHz respectively. |
-| `--hz` | Override the final zero-vector frequency. Accepts 20000, 23000, 30000 or 40000. The firmware still uses its normal detection frequencies. |
+| `--hz` | Override the final zero-vector frequency. Both layouts accept 20000, 23000 or 30000. The single phase-shunt layout also accepts 40000. The firmware still uses its normal detection frequencies. |
 | `--models` | Comma-separated model names within the suite. Unknown or excluded names fail the run. |
 | `--seed` | Integer 0 through 100. Changes initial angle, board ID and noise seed. Use the same value for paired frequency comparisons. |
 | `--tests` | Comma-separated exercises. All except stress run by default. Pair runs only for low-side builds. |

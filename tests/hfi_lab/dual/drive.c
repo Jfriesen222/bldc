@@ -19,13 +19,10 @@ typedef struct {
 
 typedef struct {
 	plant_t p;
-	int starts, locks, up, down, samples, n[2], last, staged, fault;
+	int starts, locks, up, down, samples, n[2], last, fault;
 	double sum, worst, torque[2], speed[2], lock_ms, kick;
-	bool on, skip, enabled, expect_odd;
+	bool on, skip, enabled;
 	int skipped, short_dt, long_dt;
-	bool follow, handover;
-	float next[3], total[3];
-	pwm_t first;
 } axis_t;
 
 static bool read_fit(fit_t *f) {
@@ -97,7 +94,6 @@ static void setup(axis_t *x, int i, fit_t f, int dir) {
 	foc_precalc_values(m);
 	m->m_gamma_now = 4.f * c->foc_observer_gain * c->foc_observer_gain_slow;
 	assert(!m->m_using_encoder);
-	assert((168000000 / f.hz < 5500) == hfi_foc_is_subrate(m));
 	timers[i] = (TIM_TypeDef){.ARR = m->p_svm_top};
 	timers[i].CCR1 = timers[i].CCR2 = timers[i].CCR3 = m->p_svm_top / 2;
 	mcpwm_foc_stop_pwm(i);
@@ -173,113 +169,31 @@ typedef struct {
 
 _Static_assert(sizeof(trace_t) == 8 * sizeof(uint32_t), "Trace must have no padding");
 
-// The low-side sample sees the sum of two physical voltages. Reconstruct
-// each line voltage independently of the firmware's SVM and zero sequence.
-static void check_lines(pwm_t pwm, const float ticks[3]) {
-	float v[3] = {pwm.a, pwm.b, pwm.c};
-	for (int j = 0; j < 3; j++) {
-		int k = (j + 1) % 3;
-		assert(fabsf((v[j] - v[k]) - (ticks[j] - ticks[k])) < 1.01f);
-	}
-}
-
-static void check_split(axis_t *x, const motor_all_state_t *m, const hfi_foc_t *h, int half, pwm_t first) {
-	const motor_state_t *st = &m->m_motor_state;
-	const hfi_pulse_t *p = &h->sat.pending;
-	float room = (h->ceiling_s3 - hypotf(st->mod_alpha_raw, st->mod_beta_raw)) * st->v_bus * (2.f / 3.f);
-	float inner = fminf(2.9f, room / fabsf(p->volts));
-	for (int j = 0; j < 2; j++) {
-		float sign = half ? -1.f : 1.f;
-		float magnitude = (j == half ? 2.f - inner : inner) * sign * p->volts;
-		float scale = 1.5f * magnitude / st->v_bus;
-		float a = (st->mod_alpha_raw + scale * p->axis.x) * m->p_svm_top;
-		float b = (st->mod_beta_raw + scale * p->axis.y) * m->p_svm_top;
-		x->next[0] = 2.f * a / 3.f;
-		x->next[1] = -a / 3.f + b / sqrtf(3.f);
-		x->next[2] = -a / 3.f - b / sqrtf(3.f);
-		if (!j) {
-			check_lines(first, x->next);
-		}
-	}
-	for (int j = 0; j < 3; j++) {
-		x->total[j] = 2.f * m->p_svm_top * h->duty[half][j];
-	}
-	x->first = first;
-	x->follow = true;
-}
-
-// Check cadence and staged compares against the estimator's own history,
-// without reading the private queue or reproducing its decision logic.
+// Check every V0 sample and V7 return, including when the PI holds.
 static void verify(axis_t *x, int i, bool v7, bool observer, pwm_t active, pwm_t written) {
 	motor_all_state_t *m = &drive[i].motor;
 	hfi_foc_t *h = &m_sat[i];
-	bool sub = hfi_foc_is_subrate(m);
-	// On the first observer V0, finish both halves of the return pulse.
-	// Its successor is the first regular command, written in the peer ISR.
-	bool handover = sub && !v7 && x->skip && !observer && h->observer;
-	if (handover) {
-		x->handover = true;
-	} else if (x->handover) {
-		assert(v7 && x->on);
-		uint32_t a, b, c;
-		foc_svm(m->m_motor_state.mod_alpha_raw, m->m_motor_state.mod_beta_raw, m, &a, &b, &c);
-		assert(written.a == a && written.b == b && written.c == c);
-		x->handover = false;
-		return;
-	}
 	if (!v7) {
-		if (sub) {
-			assert(x->expect_odd == !loop_dt);
-			x->expect_odd = loop_dt && h->injecting && !observer;
-		}
 		if (loop_dt) {
 			assert(loop_dt == m->p_dt || loop_dt == 2.f * m->p_dt);
 			x->short_dt += x->skip && loop_dt == m->p_dt;
 			x->long_dt += !x->skip && loop_dt > m->p_dt;
 		} else {
-			assert(!x->skip && h->injecting && (sub || h->locked));
+			assert(!x->skip && h->injecting && h->locked);
 			x->skipped++;
 		}
 		x->skip = !loop_dt;
-		if (!sub || loop_dt) {
-			for (int j = 0; j < 3; j++) assert(m->m_currents_adc[j] == adc[i][j]);
-		}
+		for (int j = 0; j < 3; j++) assert(m->m_currents_adc[j] == adc[i][j]);
 	}
-	int half = -1;
-	if (sub && v7) {
-		half = x->staged - 1;
-		x->staged = 0;
-	} else if (h->injecting && !observer) {
-		assert(h->cfg.spare_v7 == sub && h->cfg.dt == (sub ? 2.f : 1.f) * m->p_dt);
-		if (sub) x->staged = loop_dt ? 1 : 2;
-		else half = v7;
-	}
-	// Each new compare also bounds the other motor's V0 aperture.
-	if (half >= 0 || x->follow) {
-		uint32_t low = sub ? HFI_SUBRATE_EDGE_TICKS : 0;
+	if (h->injecting && !observer) {
+		assert(h->cfg.dt == m->p_dt);
 		uint32_t high = m->p_svm_top - HFI_SAT_SETTLE_TICKS;
-		assert(written.a >= low && written.a <= high);
-		assert(written.b >= low && written.b <= high);
-		assert(written.c >= low && written.c <= high);
-	}
-	if (x->follow) {
-		assert(!v7 && !memcmp(&active, &x->first, sizeof(active)));
-		x->follow = false;
-		check_lines(written, x->next);
-		assert(written.a + active.a == roundf(x->total[0]));
-		assert(written.b + active.b == roundf(x->total[1]));
-		assert(written.c + active.c == roundf(x->total[2]));
-		return;
-	}
-	if (sub && v7 && half >= 0 && h->locked && h->sat.pending.volts &&
-			(h->sat.cal.mode == HFI_AXIS || h->sat.cal.mode == HFI_AXIS_SIX)) {
-		check_split(x, m, h, half, written);
-	} else if (half >= 0) {
-		float *d = h->duty[half];
+		assert(written.a <= high && written.b <= high && written.c <= high);
+		float *d = h->duty[v7];
 		assert(written.a == roundf(d[0] * timers[i].ARR));
 		assert(written.b == roundf(d[1] * timers[i].ARR));
 		assert(written.c == roundf(d[2] * timers[i].ARR));
-	} else if (v7 || handover || (x->staged && timers[i].enabled) || !x->on) {
+	} else if (v7 || !x->on) {
 		assert(!memcmp(&written, &active, sizeof(written)));
 	}
 }
@@ -320,7 +234,7 @@ static void tick(axis_t x[2], int k, int hz, int mask, trace_t *trace) {
 		if (was[i] != m_sat[i].observer) {
 			if (was[i]) a->down++; else a->up++;
 		}
-		if (i == now && (loop_dt || !hfi_foc_is_subrate(m))) score(a, i, k, hz);
+		if (i == now) score(a, i, k, hz);
 		if (timers[i].enabled) advance(a, i, i != now, k, hz, active[i]);
 		a->enabled = timers[i].enabled;
 	}
@@ -336,7 +250,7 @@ static void command(axis_t *a, int i, int k, int hz, int dir, trial_kind test) {
 	int reverse = (test == FREE ? 180 : 120) * ms;
 	plant_t *p = &a->p;
 	if (test == COAST || test == HOLD) {
-		// Stop between V0 and V7. In HOLD a subrate pulse is staged.
+		// Stop between V0 and V7.
 		bool coast = test == COAST;
 		int stop_ms = coast ? (i ? 227 : 206) : (i ? 83 : 56);
 		int stop = (stop_ms * hz / 1000 & ~1) + i + 1;
@@ -346,12 +260,10 @@ static void command(axis_t *a, int i, int k, int hz, int dir, trial_kind test) {
 				assert(m_sat[i].observer);
 			} else {
 				assert(m_sat[i].injecting && m_sat[i].locked);
-				assert(!hfi_foc_is_subrate(&drive[i].motor) || a->staged);
 			}
 			mcpwm_foc_stop_pwm(i);
 			assert(!timers[i].enabled && !pwm_pending(&timers[i]));
-			a->on = a->skip = a->expect_odd = a->follow = false;
-			a->staged = 0;
+			a->on = a->skip = false;
 			memset(p->inv.shunt, 0, sizeof(p->inv.shunt));
 		}
 		if (k >= stop && k < reverse) {
@@ -437,20 +349,18 @@ static bool run(fit_t f[2], int sign, trial_kind test) {
 
 #include "trip.h"
 
-// At 40 kHz the longest possible line voltage uses both window limits.
-// A larger span cannot protect both bridges, even after a common shift.
+// A larger line voltage would use the settling interval at V0.
 static void window_limits(void) {
 	hfi_sat_t s = {.status = HFI_TRACKING, .v0_only = true};
-	const uint32_t last = 4200 - HFI_SAT_SETTLE_TICKS;
-	const uint32_t span = last - HFI_SUBRATE_EDGE_TICKS;
+	const uint32_t top = 168000000 / 30000;
+	const uint32_t span = top - HFI_SAT_SETTLE_TICKS;
 	for (int mode = 0; mode <= HFI_AXIS_SIX; mode++) {
 		s.cal.mode = mode;
 		uint32_t d[3] = {0, 1300, span};
-		assert(hfi_sat_window3(&s, d, 4200, HFI_SAT_SETTLE_TICKS));
-		assert(d[0] == HFI_SUBRATE_EDGE_TICKS && d[2] == last);
-		assert(d[1] == d[0] + 1300);
+		assert(hfi_sat_window3(&s, d, top, HFI_SAT_SETTLE_TICKS));
+		assert(d[0] == 0 && d[1] == 1300 && d[2] == span);
 		d[2]++;
-		assert(!hfi_sat_window3(&s, d, 4200, HFI_SAT_SETTLE_TICKS));
+		assert(!hfi_sat_window3(&s, d, top, HFI_SAT_SETTLE_TICKS));
 	}
 }
 

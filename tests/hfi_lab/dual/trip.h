@@ -26,7 +26,7 @@ static bool trip_test(fit_t f[2], int i) {
 	int edge = replay(f, i, -1);
 	bool skipped = edge >= 0;
 	if (!skipped) {
-		assert(hz == 30000);
+		assert(!hfi_foc_pair_pi(&drive[i].motor));
 		edge = hz / 25 + i;
 	}
 	// A missed sample must release just this motor without posting a fault, even

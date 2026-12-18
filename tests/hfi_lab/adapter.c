@@ -20,12 +20,6 @@
 static float series_dead = 200.f;
 #define HW_DEAD_TIME_NSEC series_dead
 static hfi_foc_t m_sat[2];
-typedef struct {
-	uint16_t pwm[3];
-	bool staged;
-	bool odd;
-} hfi_subrate_t;
-static hfi_subrate_t m_sat_sub[2];
 static motor_all_state_t m_motor_2;
 #define CURRENT_FILTER_ON_M2() ((void)0)
 #define CURRENT_FILTER_OFF_M2() ((void)0)
@@ -546,6 +540,7 @@ static hfi_drive_t long_step(hfi_fixture_t *d, void *pattern, int k) {
 static void test_scan_watchdog(void) {
 	const int rates[] = {20000, 23000, 30000, 40000};
 	for (unsigned i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
+		if (rates[i] > HFI_FOC_MAX_KHZ * 1000) continue;
 		setup_6374(rates[i]);
 		supply = 24.4f;
 		simulated = false;
@@ -929,12 +924,11 @@ int main(void) {
 	c->foc_hfi_sat_a = a;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	assert(hfi_foc_config_ok(c, FAC_CURRENT));
-	// Any switching rate from 20 to 40 kHz. A rate that no longer
-	// matches the motor's sample period is stale.
-	const float rates[] = {19000.f, 20000.f, 36000.f, 40000.f, 41000.f};
+	// A supported rate that differs from the running sample period is stale.
+	const float rates[] = {19000.f, 20000.f, 30001.f, 36000.f, 40000.f, 41000.f};
 	for (unsigned k = 0; k < sizeof(rates) / sizeof(rates[0]); k++) {
 		c->foc_f_zv = rates[k];
-		assert(hfi_foc_config_ok(c, FAC_CURRENT) == (rates[k] >= 20000.f && rates[k] <= 40000.f));
+		assert(hfi_foc_config_ok(c, FAC_CURRENT) == (rates[k] >= 20000.f && rates[k] <= (MOTORS == 2 ? 30000.f : 40000.f)));
 		job(CAL_CALIBRATE, MODEL, CAL_CONFIG, 0);
 	}
 	c->foc_f_zv = 30000;
@@ -976,7 +970,7 @@ int main(void) {
 	c->l_current_max_scale = 1.f;
 	assert(hfi_foc_config_ok(c, FAC_CURRENT));
 	load_map("data/lrk.bin");
-	for (int rate = 30000; rate <= 40000; rate += 10000) {
+	for (int rate = 30000; rate <= HFI_FOC_MAX_KHZ * 1000; rate += 10000) {
 		if (rate == 40000) {
 			setup_6374(rate);
 			c = &board->conf;

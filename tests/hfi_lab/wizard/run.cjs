@@ -31,7 +31,7 @@ const offset = Number(args.seed);
 const buses = { fleet: null, pack: 48, bench: 23.5 };
 if (
 	!(low || args.layout === 'phase') ||
-	![20000, 23000, 30000, 40000].includes(hz) ||
+	!(low ? [20000, 23000, 30000] : [20000, 23000, 30000, 40000]).includes(hz) ||
 	!Object.hasOwn(buses, args.suite) ||
 	!Number.isInteger(offset) ||
 	offset < 0 ||

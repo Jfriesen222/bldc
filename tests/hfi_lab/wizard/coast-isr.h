@@ -54,7 +54,6 @@ static void setup_bridges(run_t *r, int channels) {
 	memset(timers, 0, sizeof timers);
 	memset(adc, 0, sizeof adc);
 #ifdef HW_HAS_DUAL_MOTORS
-	memset(m_sat_sub, 0, sizeof m_sat_sub);
 #endif
 	memset(phase, 0, sizeof phase);
 	if (channels == 1 && BRIDGES == 2) {
