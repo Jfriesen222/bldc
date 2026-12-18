@@ -139,29 +139,31 @@ static hfi_drive_t scan_step(hfi_fixture_t *d, void *pattern, int k) {
 	return (hfi_drive_t){mode, angle, t < p->end ? id : 0.f, 0};
 }
 
-static hfi_cal_result_t scan(hfi_fixture_t *d, scan_t plan) {
+static hfi_cal_result_t scan(hfi_fixture_t *d, scan_t *plan) {
 	hfi_sat_t *s = d->state;
-	hfi_sat_init(s, (hfi_cal_t){0});
-	s->probing = true;
-	if (plan.width) {
-		s->follow_axis = true;
-		s->angle = plan.from;
-		plan.prefix = 2 * plan.width + 2 * plan.settle;
-	} else if (plan.rise) {
-		plan.prefix = ceil_i((plan.end + .10f + .004f) / d->cfg->dt);
+	scan_t rest = {0};
+	if (!plan) {
+		plan = &rest;
 	}
-	if (!play(d, scan_step, &plan)) {
-		return HFI_CAL_ABORTED;
-	}
-	// The shaft is at rest unless an impulse came first. Repeat a scan
-	// lost to noise once, without moving the field again.
-	if (s->status == HFI_INCONCLUSIVE && !plan.width) {
+	for (int attempt = 0; attempt < 2; attempt++) {
 		hfi_sat_init(s, (hfi_cal_t){0});
 		s->probing = true;
-		plan = (scan_t){0};
-		if (!play(d, scan_step, &plan)) {
+		if (plan->width) {
+			s->follow_axis = true;
+			s->angle = plan->from;
+			plan->prefix = 2 * plan->width + 2 * plan->settle;
+		} else if (plan->rise) {
+			plan->prefix = ceil_i((plan->end + .10f + .004f) / d->cfg->dt);
+		}
+		if (!play(d, scan_step, plan)) {
 			return HFI_CAL_ABORTED;
 		}
+		// Repeat a noisy scan once without moving the field again.
+		// A balanced impulse needs the immediate measurement.
+		if (s->status != HFI_INCONCLUSIVE || plan->width) {
+			break;
+		}
+		plan = &rest;
 	}
 	return s->status == HFI_TRACKING ? HFI_CAL_OK :
 			s->status == HFI_INCONCLUSIVE ? HFI_CAL_AMBIGUOUS : HFI_CAL_WEAK;
@@ -185,7 +187,7 @@ static hfi_cal_result_t motion_sign(hfi_fixture_t *d, hfi_cal_t *result) {
 			float sign = side ? -1.f : 1.f;
 			scan_t p = {.width = width, .settle = ceil_i(.001f / dt),
 					.from = start, .amplitude = level * sign};
-			hfi_cal_result_t code = scan(d, p);
+			hfi_cal_result_t code = scan(d, &p);
 			if (code != HFI_CAL_OK) {
 				return code;
 			}
@@ -321,7 +323,7 @@ static hfi_cal_result_t reposition(hfi_fixture_t *d, float from, float to, bool 
 	float amp = min_f(level * c->current, .31f * c->flux / max_f(fabsf(c->lq - c->ld), 1e-8f));
 	float rise = slow ? .52f : .25f;
 	float end = rise + (slow ? .75f : .42f);
-	return scan(d, (scan_t){.from = from, .to = to, .amplitude = amp, .rise = rise, .end = end});
+	return scan(d, &(scan_t){.from = from, .to = to, .amplitude = amp, .rise = rise, .end = end});
 }
 
 static hfi_cal_result_t settle_sign(hfi_fixture_t *d, hfi_cal_t *cal, bool retry) {
@@ -756,7 +758,7 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			d->bus <= 0.f) {
 		return HFI_CAL_ABORTED;
 	}
-	hfi_cal_result_t code = scan(d, (scan_t){0});
+	hfi_cal_result_t code = scan(d, NULL);
 	if (code == HFI_CAL_OK) {
 		if (magnitude(d->state->spatial) < .05f) {
 			code = classify(d, &found);
@@ -774,7 +776,7 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		} else {
 			code = motion_sign(d, &found);
 			if (code == HFI_CAL_MOTION) {
-				code = scan(d, (scan_t){0});
+				code = scan(d, NULL);
 				if (code == HFI_CAL_OK) {
 					code = settle_sign(d, &found, false);
 				}
