@@ -74,13 +74,13 @@ typedef struct {
 	bool flux_obs, temp_comp, holdoff;
 } hfi_foc_t;
 
-// The lowest of the configured phase current limits, or zero.
+// Bidirectional calibration needs room under both signed phase limits.
 float hfi_foc_current_limit(const volatile mc_configuration *c);
 // Motor type, sampling, switching frequency and detected motor
 // parameters that the estimator and its current loop are qualified for.
 bool hfi_foc_supported(const volatile mc_configuration *c, float rate);
 // A stored profile whose reference current resolves on the shunts
-// (amps per ADC count) and fits the present current limits.
+// (amps per ADC count) and fits within the absolute phase limit.
 bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count);
 // Refuse the sensor mode when it is written, not when the motor fails to start.
 bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count);

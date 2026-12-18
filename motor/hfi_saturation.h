@@ -476,9 +476,10 @@ void hfi_sat_sample(hfi_sat_t *s, const hfi_settings_t *c);
 void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down);
 
 // FOC form. Add each normalized pulse to the fundamental modulation.
-// Headroom and pending amplitude stay in volts. On failure the
+// Headroom and pending amplitude stay in volts. The drive limit in
+// amps can change independently of the calibration. On failure the
 // status is terminal and both outputs are zero.
 bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c,
-		hfi_vec_t *up, hfi_vec_t *down, float room, float norm, float bx, float by);
+		hfi_vec_t *up, hfi_vec_t *down, float room, float norm, float bx, float by, float drive);
 
 #endif

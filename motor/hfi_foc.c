@@ -58,13 +58,14 @@ HFI_COLD_OS static __attribute__((noinline)) void set_obs_flux(
 	obs->x2 = x2;
 }
 
-HFI_COLD_OS float hfi_foc_current_limit(const volatile mc_configuration *c) {
+HFI_COLD_OS static float drive_limit(const volatile mc_configuration *c) {
 	float high = c->l_current_max * c->l_current_max_scale;
+	return high > 0.f && c->l_abs_current_max > 0.f ? min_c(c->l_abs_current_max, high) : 0.f;
+}
+
+HFI_COLD_OS float hfi_foc_current_limit(const volatile mc_configuration *c) {
 	float low = -c->l_current_min * c->l_current_min_scale;
-	if (!(high > 0.f && low > 0.f && c->l_abs_current_max > 0.f)) {
-		return 0.f;
-	}
-	return min_c(c->l_abs_current_max, min_c(high, low));
+	return low > 0.f ? min_c(drive_limit(c), low) : 0.f;
 }
 
 HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c, float rate) {
@@ -79,15 +80,20 @@ HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c, float rat
 }
 
 HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count) {
+	// The coefficients are normalized to the original measurement. The
+	// current requested by a ride profile can change without a new fit.
 	return c->foc_hfi_sat_mode >= 1 && c->foc_hfi_sat_mode <= HFI_SAT_PROFILE_MAX &&
 			fabsf(c->foc_hfi_sat_a) < 100.f && fabsf(c->foc_hfi_sat_b) < 100.f &&
+			c->foc_hfi_sat_current >= .1f && c->foc_hfi_sat_current <= 3276.7f &&
 			c->foc_hfi_sat_current >= 32.f * amps_per_count &&
-			c->foc_hfi_sat_current <= hfi_foc_current_limit(c);
+			c->foc_hfi_sat_current <= c->l_abs_current_max;
 }
 
 HFI_COLD_OS bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count) {
 	return c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
-			(hfi_foc_supported(c, c->foc_f_zv) && hfi_foc_has_profile(c, amps_per_count));
+			(hfi_foc_supported(c, c->foc_f_zv) && hfi_foc_has_profile(c, amps_per_count) &&
+			drive_limit(c) >= 32.f * amps_per_count &&
+			c->l_current_min * c->l_current_min_scale <= 0.f);
 }
 
 HFI_COLD_OS static void release(hfi_foc_t *h) {
@@ -119,7 +125,7 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 		// Leave room for the resistive drop on high-resistance windings.
 		// The observer still needs a measurable EMF at handover.
 		float bus = m->m_motor_state.v_bus;
-		float drop = c->foc_motor_r * hfi_foc_current_limit(c);
+		float drop = c->foc_motor_r * drive_limit(c);
 		float room = .5f * bus - drop;
 		float cap = clip_c(.4f * room, .08f * bus, .12f * bus) * m->p_flux_linkage_inv;
 		if (c->foc_hfi_sat_mode == HFI_ROTATING + 1) {
@@ -198,7 +204,7 @@ HFI_COLD_OS static __attribute__((noinline)) void configure_acceleration(
 	h->emf_k2 = min_c(.48f, 2700.f * pi_dt);
 	// With little voltage left for injection, give the fast change in
 	// back-EMF the same weight as on the single-harmonic tracker.
-	bool limited = m->m_conf->foc_motor_r * hfi_foc_current_limit(m->m_conf) > .2f * m->m_motor_state.v_bus;
+	bool limited = m->m_conf->foc_motor_r * drive_limit(m->m_conf) > .2f * m->m_motor_state.v_bus;
 	hfi_response_t mode = h->sat.cal.mode;
 	bool slot = mode == HFI_AXIS_SIX && !hfi_sat_weak_axis(&h->sat);
 	float gain = slot || (mode == HFI_AXIS && limited) ? 1.30f : mode == HFI_CURVATURE ? .86f : 1.15f;
@@ -767,8 +773,12 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 		// a limit. Waiting for that current would suppress angle feedback.
 		bool duty_limited = m->m_was_control_duty && !m->duty_was_pi;
 		s->target = duty_limited ? st->iq_filter : st->iq_target;
+		// Bound the AC probe by both the temporary drive profile and
+		// the live derating. The regen limit still applies to torque.
+		const mc_configuration *c = m->m_conf;
+		float drive = min_f(c->lo_current_max, c->l_current_max * c->l_current_max_scale);
 		if (UTILS_UNLIKELY(!hfi_sat_pulse_mod(s, &h->cfg, &mod, &h->next,
-				room, h->voltage_normalize, bx, by))) {
+				room, h->voltage_normalize, bx, by, drive))) {
 			return false;
 		}
 	} else {

@@ -51,7 +51,9 @@ In 924 standard assemblies, 658 used the q pulses and 266 used the estimate. Inc
 
 [The carrier](../../motor/hfi_saturation.c) scales with measured inductance, the reference current and pulse width. A weak response needs more voltage for the same angle information. Strong saliency allows the carrier to shrink at rest. Slot harmonics can oppose the main slope, so the reduction uses their worst contribution. A manual reduction counts toward the automatic cut. In 1,184 simulated paired loaded measurements the strongest torque line fell by 5.43 dB on average and mean angle RMS increased by 0.13°. This comparison predates the last slot correction. It is a spectral proxy in the 500 Hz to 16 kHz band. It does not measure sound pressure.
 
-The HFI reference is also bounded by magnet linkage divided by Ld and by the current reachable within the longest scan pulse, including IR drop. It is rounded down to 0.1 A before the fit. Changing the drive limit does not rescale a saved fit.
+The HFI reference is also bounded by magnet linkage divided by Ld and by the current reachable within the longest scan pulse, including IR drop. It is rounded down to 0.1 A before the fit. Keep this reference with the coefficients when reducing the drive or regen limit. A new calibration needs current in both directions. A stored reference must still resolve on the shunts and fit the absolute phase limit.
+
+The drive profile and live derating bound the nominal scan excursion and tracking voltage separately. The actual phase currents also depend on motor saturation, speed and PWM ripple. The absolute overcurrent check remains active. At low drive limits the polarity signal may be too weak for a reliable start. An inconclusive scan releases the affected motor.
 
 A noisy G30 variant could miss the axis classifier while producing too few samples for a slot-centre fit. A promising directional result now gets an independent sweep. It must confirm the sixth harmonic. The load-dependent correction stops extrapolating at the reference current. The original low-side calibration and all eight starts are checked by `make slot-fit`.
 

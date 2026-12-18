@@ -601,6 +601,41 @@ static void check_interface(bool low) {
 	hfi_sat_pulse(&s, &cfg, 0.f, &a, &b);
 	assert_stopped(&s, &cfg, HFI_NO_ROOM);
 
+	// Reducing one bound must not mask an invalid value in the other.
+	const float invalid[] = {0.f, -1.f, NAN, INFINITY, -INFINITY};
+	for (unsigned k = 0; k < sizeof(invalid) / sizeof(invalid[0]); k++) {
+		for (int change = 0; change < 2; change++) {
+			hfi_sat_init(&s, cal);
+			hfi_sat_adc(&s, &cfg, false, zero, duty, 48.f);
+			hfi_sat_sample(&s, &cfg);
+			float room = change ? 21.f : invalid[k];
+			float drive = change ? invalid[k] : cfg.current * .5f;
+			CHECK(!hfi_sat_pulse_mod(&s, &cfg, &a, &b, room, 1.f, .1f, .1f, drive));
+			CHECK(!a.x && !a.y && !b.x && !b.y);
+			assert_stopped(&s, &cfg, HFI_NO_ROOM);
+		}
+	}
+
+	// The reference stays fixed. Bound a complete excursion including
+	// the wide waveforms used when the supply is low.
+	for (int k = 1; k <= 4; k++) {
+		float drive = cfg.current * .25f * k;
+		for (int width = 0; width < 2; width++) {
+			hfi_sat_init(&s, cal);
+			hfi_sat_adc(&s, &cfg, false, zero, duty, 48.f);
+			hfi_sat_sample(&s, &cfg);
+			CHECK(hfi_sat_pulse_mod(&s, &cfg, &a, &b, width ? 1.f : 21.f, 1.f, 0.f, 0.f, drive));
+			CHECK(s.sweep.width && s.pending.volts > 0.f);
+			CHECK(s.pending.volts * s.sweep.width <= 2.f * cfg.ld * drive / cfg.dt);
+			CHECK(s.inv_current == 1.f / cfg.current);
+			hfi_sat_adc(&s, &cfg, true, low ? NULL : zero, duty, 48.f);
+			hfi_sat_adc(&s, &cfg, false, zero, duty, 48.f);
+			hfi_sat_sample(&s, &cfg);
+			CHECK(!hfi_sat_pulse_mod(&s, &cfg, &a, &b, 21.f, 1.f, 0.f, 0.f, .05f));
+			assert_stopped(&s, &cfg, HFI_NO_ROOM);
+		}
+	}
+
 	for (int k = 0; k < 3; k++) {
 		float bad[3] = {0};
 		bad[k] = NAN;
@@ -638,6 +673,23 @@ static void check_interface(bool low) {
 			hfi_sat_pulse(&s, &cfg, room, &a, &b);
 			CHECK(s.status == HFI_TRACKING);
 			CHECK(hypotf(a.x, a.y) <= room * 1.002f && hypotf(b.x, b.y) <= room * 1.002f);
+			hfi_sat_adc(&s, &cfg, true, low ? NULL : zero, duty, 48.f);
+		}
+
+		// A live ride profile can reduce the available current even
+		// when the bridge has plenty of voltage headroom.
+		hfi_sat_init(&s, (hfi_cal_t){.mode = mode});
+		s.status = HFI_TRACKING;
+		for (int i = 0; i < 6; i++) {
+			float drive = cfg.current * (!i ? 1.f : i < 3 ? .5f : .25f);
+			s.target = i < 4 ? drive : -drive;
+			hfi_sat_adc(&s, &cfg, false, zero, duty, 48.f);
+			hfi_sat_sample(&s, &cfg);
+			CHECK(hfi_sat_pulse_mod(&s, &cfg, &a, &b, 21.f, .025f, .1f, -.3f, drive));
+			CHECK(s.status == HFI_TRACKING);
+			float bound = .025f * 2.f * cfg.ld * drive / cfg.dt;
+			CHECK(hypotf(a.x - .1f, a.y + .3f) <= bound * 1.002f);
+			CHECK(hypotf(b.x - .1f, b.y + .3f) <= bound * 1.002f);
 			hfi_sat_adc(&s, &cfg, true, low ? NULL : zero, duty, 48.f);
 		}
 	}

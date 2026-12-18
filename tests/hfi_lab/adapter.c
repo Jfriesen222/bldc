@@ -865,14 +865,32 @@ int main(void) {
 		job(CAL_CALIBRATE, MODEL, CAL_CONFIG, 0);
 	}
 	c->foc_f_zv = 30000;
-	// The same stored profile remains usable if the motor current
-	// increases, but a later reduction cannot silently rescale it.
+	// The fit keeps its scale after reducing regen or applying a ride
+	// profile. A new calibration must still observe both signed limits.
 	c->l_current_max = c->lo_current_max = 120.f;
 	c->l_current_min = c->lo_current_min = -80.f;
 	assert(hfi_foc_current_limit(c) == 80.f && hfi_foc_config_ok(c, FAC_CURRENT));
 	c->l_current_min_scale = .25f;
-	assert(hfi_foc_current_limit(c) == 20.f && !hfi_foc_config_ok(c, FAC_CURRENT));
+	assert(hfi_foc_current_limit(c) == 20.f && hfi_foc_config_ok(c, FAC_CURRENT));
 	c->l_current_min_scale = 1.f;
+	c->l_current_min = -12.f;
+	c->l_current_max_scale = .125f;
+	assert(hfi_foc_current_limit(c) == 12.f && hfi_foc_config_ok(c, FAC_CURRENT));
+	c->l_current_min_scale = 0.f;
+	assert(hfi_foc_current_limit(c) == 0.f && hfi_foc_config_ok(c, FAC_CURRENT));
+	job(CAL_CALIBRATE, NORMAL, CAL_LIMIT, 0);
+	job(CAL_FLUX, NORMAL, CAL_LIMIT, 0);
+	c->l_current_max_scale = 0.f;
+	assert(hfi_foc_has_profile(c, FAC_CURRENT) && !hfi_foc_config_ok(c, FAC_CURRENT));
+	c->l_current_max_scale = c->l_current_min_scale = 1.f;
+	c->l_current_min = -80.f;
+	assert(c->foc_hfi_sat_current == 31.f && c->foc_hfi_sat_a == a);
+	const float invalid[] = {0.f, -1.f, 31.f * FAC_CURRENT, INFINITY, NAN};
+	for (unsigned k = 0; k < sizeof(invalid) / sizeof(invalid[0]); k++) {
+		c->foc_hfi_sat_current = invalid[k];
+		assert(!hfi_foc_config_ok(c, FAC_CURRENT) && !hfi_foc_has_profile(c, FAC_CURRENT));
+	}
+	c->foc_hfi_sat_current = 31.f;
 	c->l_abs_current_max = 30.f;
 	assert(!hfi_foc_config_ok(c, FAC_CURRENT));
 	c->l_abs_current_max = 100.f;

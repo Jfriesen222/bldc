@@ -96,7 +96,8 @@ void configure(controller_t *d, setup_t s, float angle) {
 	c->foc_motor_ld_lq_diff = s.lq - s.ld;
 	c->foc_motor_flux_linkage = s.pm;
 	c->foc_motor_r = s.r;
-	c->l_current_max = s.max_current;
+	c->l_current_max = c->lo_current_max = s.max_current;
+	c->l_current_max_scale = 1.f;
 	c->l_abs_current_max = 1.5f * s.max_current;
 	c->l_max_duty = MCCONF_L_MAX_DUTY;
 	c->foc_mag_vd_max = MCCONF_FOC_MAG_VD_MAX;

@@ -603,7 +603,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			// An unusable HFI setup would leave a motor that does not start.
 			if (!hfi_foc_config_ok(mcconf, FAC_CURRENT)) {
 				commands_printf("Not written: HFI Saturation needs FOC, V0 sampling at 20 to 40 kHz, "
-						"detected motor parameters and a profile within the current limits");
+						"detected motor parameters, a valid fit and enough drive current for the probe");
 				mempools_free_mcconf(mcconf);
 				break;
 			}

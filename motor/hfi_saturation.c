@@ -244,6 +244,12 @@ HFI_INLINE bool finite_f(float x) {
 	return (bits(x) & 0x7f800000u) != 0x7f800000u;
 }
 
+// Positive finite encodings run from 1 to 0x7f7fffff. Bias the upper
+// endpoint to INT32_MAX for a single signed range check.
+HFI_INLINE bool positive_f(float x) {
+	return (int32_t)(bits(x) + 0x00800000u) > 0x00800000;
+}
+
 HFI_INLINE hfi_vec_t clarke(const float abc[3]) {
 	return (hfi_vec_t){(2.f * abc[0] - abc[1] - abc[2]) * (1.f / 3.f), (abc[1] - abc[2]) * ONE_BY_SQRT3};
 }
@@ -2932,18 +2938,22 @@ HFI_COLD static hfi_vec_t scan_dir(const hfi_sat_t *s, const hfi_settings_t *c) 
 }
 
 HFI_INLINE void pulse_scan(
-		hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
+		hfi_sat_t *s, const hfi_settings_t *c, float room, float drive, hfi_vec_t *up, hfi_vec_t *down) {
 	hfi_pulse_t *p = &s->pending;
 	hfi_sweep_t *w = &s->scan;
 	if (w->complete) {
 		return;
 	}
+	// The nominal scan covers .60 of the fitted reference. At lower
+	// drive limits let it reach .72 of the available current, leaving
+	// room for the retry boost without changing the calibration unit.
+	float scan_current = min_c(c->current, 1.20f * drive);
 	// Inductance measured during detection can exceed the one seen by
 	// a single half-period pulse. Range four diameters at half voltage
 	// first. Leave a quiet cycle and discard the pilot before the DFT.
 	if (w->sent == 4 && !s->sweep.stage && !s->sweep.scale) {
 		float peak = sqrtf(w->peak_squared);
-		float target = (hfi_sat_low_side(c) ? .32f : HFI_PROBING(s) ? .35f : .38f) * c->current;
+		float target = (hfi_sat_low_side(c) ? .32f : HFI_PROBING(s) ? .35f : .38f) * scan_current;
 		s->sweep.scale = peak > target ? target / peak : 1.f;
 		// Defer the accumulator zeroing to the idle V7 of this quiet cycle.
 		w->sent = SCAN_RESET;
@@ -2952,7 +2962,7 @@ HFI_INLINE void pulse_scan(
 	}
 	if (!w->sent && !w->primed) {
 		float max_v = min_c(c->startup, (hfi_sat_low_side(c) ? .69f : .805f) * room);
-		float base = s->base_v;
+		float base = 2.f * c->ld * scan_current * s->inv_dt;
 		float ratio = s->ld_over_lq;
 		bool deep = ratio < .45f;
 		if (hfi_sat_low_side(c)) {
@@ -3004,7 +3014,10 @@ HFI_INLINE void pulse_scan(
 			p->volts *= .92f;
 		}
 	}
-	if (!(p->volts > 0 && p->volts <= room)) {
+	// A temporary limit can drop partway through a multi-period scan.
+	// Changing amplitude in the middle of a sweep would bias the DFT.
+	if (!(p->volts > 0 && p->volts <= room) || (drive < c->current &&
+			p->volts * s->sweep.width > 2.f * c->ld * drive * s->inv_dt)) {
 		s->status = HFI_NO_ROOM;
 		return;
 	}
@@ -3106,10 +3119,10 @@ HFI_COLD static void pulse_axis_idle(hfi_sat_t *s, const hfi_settings_t *c, floa
 // Start both at zero volts and apply the common modulation once.
 HFI_COLD static bool pulse_low_rate(
 		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
-		float room, float norm, float bx, float by) {
+		float room, float norm, float bx, float by, float drive) {
 	hfi_vec_t pu = {0}, pd = {0};
 	if (s->status == HFI_ACQUIRING) {
-		pulse_scan(s, c, room, &pu, &pd);
+		pulse_scan(s, c, room, drive, &pu, &pd);
 #ifndef HFI_SAT_NO_PROBING
 	} else if (HFI_PROBING(s)) {
 		pulse_curvature_probe(s, c, room, &pu, &pd);
@@ -3179,7 +3192,7 @@ static HFI_FAST bool pulse_axis(
 		} else if (t->index || k == 0) {
 			t->index++;
 			if (t->index > 8 && k == 0) {
-				return pulse_low_rate(s, c, up, down, room, norm, bx, by);
+				return pulse_low_rate(s, c, up, down, room, norm, bx, by, c->current);
 			}
 		}
 	}
@@ -3298,7 +3311,7 @@ static bool pulse_curvature(
 		float room, float norm, float bx, float by) {
 #ifndef HFI_SAT_NO_PROBING
 	if (UTILS_UNLIKELY(HFI_PROBING(s))) {
-		return pulse_low_rate(s, c, up, down, room, norm, bx, by);
+		return pulse_low_rate(s, c, up, down, room, norm, bx, by, c->current);
 	}
 #endif
 	hfi_pulse_t *p = &s->pending;
@@ -3448,7 +3461,7 @@ static HFI_NOINLINE bool pulse_non_axis(
 
 HFI_ICODE bool hfi_sat_pulse_mod(
 		hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
-		float room, float norm, float bx, float by) {
+		float room, float norm, float bx, float by, float drive) {
 	if (UTILS_UNLIKELY(!hfi_sat_active(s))) {
 		goto error;
 	}
@@ -3457,14 +3470,20 @@ HFI_ICODE bool hfi_sat_pulse_mod(
 		goto error;
 	}
 	s->next = ADC_SEVEN;
-	// The positive finite encodings are 1..0x7f7fffff. Bias the upper
-	// endpoint to INT32_MAX for a single signed range check.
-	if (UTILS_UNLIKELY((int32_t)(bits(room) + 0x00800000u) <= 0x00800000)) {
+	if (UTILS_UNLIKELY(!positive_f(room) || !positive_f(drive))) {
 		s->status = HFI_NO_ROOM;
 		goto error;
 	}
 	if (UTILS_UNLIKELY(s->status == HFI_ACQUIRING)) {
-		return pulse_low_rate(s, c, up, down, room, norm, bx, by);
+		return pulse_low_rate(s, c, up, down, room, norm, bx, by, drive);
+	}
+	if (UTILS_UNLIKELY(drive < c->current)) {
+		// Taper the allowed half-period step as torque takes up the
+		// available current. Retain a signal at full load. The ADC
+		// still checks the actual samples against sample_limit.
+		float step = max_f(.18f * drive, .50f * drive - .4f * fabsf(s->target));
+		float volts = 2.f * c->ld * step * s->inv_dt;
+		room = min_f(room, volts);
 	}
 	if (axis_mode(s->cal.mode)) {
 		if (UTILS_UNLIKELY(HFI_PROBING(s))) {
@@ -3499,7 +3518,7 @@ error:
 }
 
 HFI_COLD void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down) {
-	hfi_sat_pulse_mod(s, c, up, down, room, 1.f, 0.f, 0.f);
+	hfi_sat_pulse_mod(s, c, up, down, room, 1.f, 0.f, 0.f, c->current);
 }
 
 float hfi_sat_rotating_kp(const hfi_sat_t *s, const hfi_settings_t *c, float kp) {
