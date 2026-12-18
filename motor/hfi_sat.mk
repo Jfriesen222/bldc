@@ -12,7 +12,7 @@ HFI_MATH_OBJS = foc_flux.o hfi_saturation.o hfi_foc.o
 ifdef HFI_CALIBRATION
 CSRC += motor/hfi_calibration.c motor/foc_calibration.c motor/foc_flux_calibration.c
 USE_OPT += -DFOC_CALIBRATION
-HFI_MATH_OBJS += hfi_calibration.o foc_calibration.o
+HFI_MATH_OBJS += hfi_calibration.o foc_calibration.o foc_flux_calibration.o
 else
 # Nothing probes or winds the motor, which drops those paths from the estimator.
 USE_OPT += -DHFI_SAT_NO_PROBING
