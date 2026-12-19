@@ -186,6 +186,11 @@ static const spec_t models[] = {
 		// QSJ165A-60 V3. Undo the detector's 0.9 on both configured
 		// axes (19.5 +/- 9.01/2 uH). See qsj165/README.md.
 		MAPPED("qsj165", QSJ165, .0017, 14.995e-6 / .9, 24.005e-6 / .9, .014879, 50., .0038, 5, 72, .252, 400),
+		// Radium Performance 6485 V8.0, 138 Kv. See MODEL.md for the terminal fit.
+		{{.name = "radium_6485", .r = .02074, .ld = 15.9e-6, .lq = 29.69e-6, .pm = .006078,
+				 .rated = 60., .inertia = .00038, .pairs = 7, .a30 = .035, .a40 = .009,
+				 .a12 = .037, .a22 = .004, .a04 = .001, .damper = .58, .tau = 35e-6, .model = RADIUM},
+				48, .08058, 23000, 120},
 };
 #undef FIELD_ROW
 #undef FIELD_AXES

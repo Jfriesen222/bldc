@@ -20,7 +20,7 @@ const fields = [
 	'input_max',
 	'gamma',
 ];
-const validConfig = (s) => /^[a-f0-9]{1016}$/.test(s);
+const validConfig = (s) => /^[a-f0-9]{1018}$/.test(s);
 const lines = (text) => text.trim().split(/\r?\n/).filter(Boolean);
 
 function run(exe, args, records) {

@@ -886,7 +886,7 @@ void check_physics(void) {
 			"g30", "g30_wide", "g30_fast", "g30_dc", "g30_wide_dc", "g30_fast_dc",
 			"tm_u8", "tm_u8lite", "tm_p80", "tm_mn1018", "tm_u15ii", "tm_mn1330", "tm_u15xxl",
 			"sting", "hypercore", "mxus_5t", "fs6384", "pancake5010", "takuma_v1", "ro80_lite", "gl35", "ec4_30",
-			"india9kw"};
+			"india9kw", "radium_6485"};
 	for (size_t i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++) {
 		gradient(model(mapped[i]));
 		energy(mapped[i]);

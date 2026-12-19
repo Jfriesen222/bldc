@@ -86,7 +86,7 @@ if (bus) {
 // The fleet uses motor-appropriate virtual inverters. Transport models get
 // additional runs with the shunt ranges and timing of the two bench boards.
 const pack =
-	/^(bbshd.*|g310.*|qs205.*|skate.*|drift|faded.*|mk3_6374|fs6384|mxus_5t|hub|hypercore|superflux.*|sting|qs138.*|g30.*)$/;
+	/^(bbshd.*|g310.*|qs205.*|skate.*|drift|faded.*|mk3_6374|radium_6485|fs6384|mxus_5t|hub|hypercore|superflux.*|sting|qs138.*|g30.*)$/;
 const highVoltage = new Set(
 	'baldor bmw_i3 brusa icem24 ipm750 model3_21 model3_3d6 ornl_ipm peic_v12 prius04 spm1500 thor upb52'.split(
 		' ',

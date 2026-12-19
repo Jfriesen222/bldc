@@ -374,6 +374,19 @@ static field_t evaluate(const machine_t *m, state_t s, const field_t *last, tens
 		f.id = m->rated *
 				(x * (kd + x * (3 * m->a30 + 4 * m->a40 * x)) + y * y * (rho * m->a12 + 2 * m->a22 * x));
 		f.iq = m->rated * y * (kq + 2 * m->a12 * x + 4 * m->a04 * y * y + 2 * m->a22 / rho * x * x);
+		if (m->model == RADIUM) {
+			// Paired saturation knees in normalized flux. Each positive-part
+			// cubic adds positive semidefinite curvature and preserves q symmetry.
+			const double w = .95, a = .08, b = 2.6;
+			for (int sign = -1; sign <= 1; sign += 2) {
+				double z = w * x + sign * y;
+				double u = fmax(0., z - .28), v = fmax(0., z - .72);
+				double g = a * u * u + b * v * v;
+				f.energy += scale * (a * u * u * u + b * v * v * v) / 3.;
+				f.id += m->rated * w * g;
+				f.iq += m->rated * sign * g / rho;
+			}
+		}
 		ht = -3 * scale * m->slot * s6 * (x * x - rho * y * y);
 	}
 	if (m->damper > 0) {
@@ -467,7 +480,7 @@ bool static_flux(machine_t m, double theta, double iq, vec_t *flux) {
 
 void initialize(plant_t *p, double theta, double speed) {
 	const machine_t *m = &p->m;
-	if (m->model != ANALYTIC && !loaded) {
+	if (m->model != ANALYTIC && m->model != RADIUM && !loaded) {
 		fprintf(stderr, "Missing magnetic map\n");
 		exit(2);
 	}

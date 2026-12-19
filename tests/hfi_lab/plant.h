@@ -10,6 +10,7 @@ typedef struct {
 } vec_t;
 
 typedef enum {
+	RADIUM = -1,
 	ANALYTIC,
 	SMOOTH,
 	STEEP,

@@ -75,7 +75,7 @@ function check(dir) {
 				+board === id && +status === r.code && board === back && code === status,
 				'Wrong write for ' + id,
 			);
-			for (const packet of [wire, received]) assert.match(packet, /^[0-9a-f]{1016}$/);
+			for (const packet of [wire, received]) assert.match(packet, /^[0-9a-f]{1018}$/);
 			if (r.code) {
 				assert.equal(wire, input, 'Declined calibration changed stored settings');
 				assert.equal(received, first ? d.wire : flux.get(id).received, 'Unexpected readback after refusal');

@@ -38,6 +38,27 @@ The explicit partial derivative is important for cogging and winding harmonics. 
 * [Current limits and motor families](RANGE.md) lists the hub motors, mid-drives, marine drive and RC inrunner.
 * [QS138](QS138.md) adds three 12-slot, 10-pole interior-magnet field solutions and four scalar winding cases with a measured impedance sweep.
 
+### Radium Performance 6485 V8.0, 138 Kv
+
+`radium_6485` fits one room-temperature, free-shaft Duet XS60 detection and calibration, including the 30 cm 12 AWG phase leads. The supplied manufacturer specifications give a 64 × 85 mm envelope, 1.1 kg total mass, 8 mm shaft, 2.5 mm steel can and curved N45SH magnets. Assume a 12-slot, 14-pole outrunner. Only the seven pole pairs enter the equations. The wizard pole count was a default. Stack length, gap, winding turns and termination are unknown. No slot ripple or delta circulation is assumed. Rotor inertia is estimated at 0.00038 kg m² from the can, magnets and end plate, with the ordinary wizard shaft drag.
+
+The [terminal parameters](cases.c) are effective inputs fitted through the detector. In particular 20.74 mΩ includes the leads and leaves room for the simulated inverter's contribution to the reported resistance. The two inductances are relaxed, zero-current values before the detector's scaling. The single 35 µs relaxation branch is a fitted approximation to dispersion. Its strength and time constant are poorly identified by one frequency.
+
+[Plant energy](plant.c) uses the analytical polynomial plus two knees in each of the normalized flux combinations 0.95x ± y. Positive-part cubics keep the differential response continuous. Differentiating the same energy for both currents gives reciprocal coupling and opposite cross response on reversal. Fit targets were R, mean L, Lq − Ld, peak phase linkage, the two observer outputs and four cross ratios. Bias and inversion were left to calibration. The observer's small-response rule can return 0.056 at its floor, so agreement there says little about curvature. Treat loads beyond 60 A and operation at other frequencies or temperatures as extrapolation.
+
+| XS60, V0 sampling, 23 kHz zero-vector rate | Bench | Simulation mean |
+| --- | ---: | ---: |
+| Phase R, mΩ | 23.285 | 23.260 |
+| Mean L, µH | 23.05 | 23.052 |
+| Lq − Ld, µH | 12.76 | 12.758 |
+| PM linkage, mWb | 6.077 | 6.078 |
+| Saturation compensation | 0.056 | 0.056 |
+| Unsaturated Lq, % of detected | 95 | 95 |
+| Bias %, invert | 0, 0 | 0, 0 |
+| Cross %, 15 / 30 / 45 / 60 A | 0.45 / 1.86 / 4.67 / 14.89 | 0.49 / 1.81 / 4.62 / 14.75 |
+
+Use `wizard/run.cjs --layout low --suite pack --hz 23000 --models radium_6485 --tests drives` with the usual build, client, tool and output arguments. The 120 W medium outrunner preset yields about 58.6 A. For the table, take each of the three seed-zero wizard-board detection packets (adc5, adc10, bench). Replay flux and HFI separately with wizard-calibrate at the runner's usual seeds and angles, retaining detected motor parameters and setting the recorded ±60 A limits, 80 A absolute limit, Kp 0.0461, Ki 46.57 and 0.269 µs controller compensation. The simulated bridge uses the XS60 default 200 ns. The bus was unrecorded. At the assumed 48 V the fitted dead-time estimate from flux calibration was 0.140 µs, well below the recorded setting. At 23.5 V the same plant gave 15.06% mean cross at 60 A. A repeat with logged bus voltage and signed d/q carrier currents at each load would separate the inverter and magnetic contributions better.
+
 ### Representative skateboard motors
 
 These are synthetic examples of the 63 mm class. The outer and active dimensions are informed by a [6374 teardown](https://forum.esk8.news/t/flipsky-6374-vs-maytech-6374-vs-ali-c6374-dickyho-motors/33471), a [6374 product example](https://flipsky.net/products/bldc-belt-motor-6374-190kv-3250w-for-electric-skateboard) and a [published detection example](https://vesc-project.com/node/811). The geometry in the research archive defines the actual winding and cross sections. The models are not vendor CAD or measured magnetic maps.
