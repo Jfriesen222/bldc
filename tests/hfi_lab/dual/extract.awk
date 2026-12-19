@@ -16,6 +16,15 @@ block && /^#pragma GCC pop_options/ { block = 0; stop++ }
 	print "if (replay_stagger >= 0) sat_now->stagger = replay_stagger;"
 	next
 }
+# production.inc has these for control_current too. The first copy is used.
+block && /^static .*void set_current_targets(_after_1dof)?\(/ {
+	targets++
+	print "#ifndef HFI_TARGETS_" targets "\n#define HFI_TARGETS_" targets
+	print
+	while ($0 != "}" && getline > 0) print
+	print "#endif"
+	next
+}
 block { print; next }
 
 /^void (mcpwm_foc_stop_pwm|mcpwm_foc_set_current)\(.*\) {$/ ||
@@ -38,7 +47,7 @@ END {
 		print "Unexpected brake extraction markers" > "/dev/stderr"
 		exit 1
 	}
-	if (state != 1 || pwm != 1 || motor != 1 || irq != 1 || stop != 1 || count != (wizard ? 5 : 6) || (!wizard && stagger != 1)) {
+	if (targets != 2 || state != 1 || pwm != 1 || motor != 1 || irq != 1 || stop != 1 || count != (wizard ? 5 : 6) || (!wizard && stagger != 1)) {
 		print "Unexpected dual FOC extraction markers" > "/dev/stderr"
 		exit 1
 	}

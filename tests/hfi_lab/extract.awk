@@ -5,7 +5,8 @@ BEGIN {
 	n = split("foc_overmod_radius foc_precalc_values foc_precalc_live_values foc_precalc_svm " \
 		"update_hfi_samples hfi_update hfi_inject_v1 hfi_inject " \
 		"control_current_legacy_hfi control_current_pwm_mode control_current_pf_fault " \
-		"update_valpha_vbeta control_2dof control_current control_loop_off", name, " ")
+		"update_valpha_vbeta control_2dof set_current_targets set_current_targets_after_1dof " \
+		"control_current control_loop_off", name, " ")
 }
 
 function origin(   path) {
@@ -62,9 +63,13 @@ END {
 			exit 1
 		}
 		if (name[i] == "control_loop_off") print "#ifdef HFI_SAT_FOC"
+		# dual/extract.awk has these for control_loop too. The first copy is used.
+		if (name[i] == "set_current_targets") print "#ifndef HFI_TARGETS_1\n#define HFI_TARGETS_1"
+		if (name[i] == "set_current_targets_after_1dof") print "#ifndef HFI_TARGETS_2\n#define HFI_TARGETS_2"
 		if (name[i] == "control_current_pf_fault") print "#ifdef HW_HAS_PHASE_FILTERS"
 		printf "%s", body[i]
-		if (name[i] == "control_loop_off" || name[i] == "control_current_pf_fault") print "#endif"
+		if (name[i] == "control_loop_off" || name[i] == "control_current_pf_fault" ||
+				index(name[i], "set_current_targets")) print "#endif"
 	}
 	print "#endif"
 }
