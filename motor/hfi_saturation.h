@@ -107,6 +107,7 @@ typedef struct {
 	hfi_vec_t wave; // Carrier direction of the last period
 	// Scan results. The pole terms are relative to axis.
 	float saliency, snr, response, pole, pole_sq;
+	float share; // Share of the scan voltage in use
 	hfi_vec_t zero, first, sum[3], part[2];
 } hfi_sat_t;
 

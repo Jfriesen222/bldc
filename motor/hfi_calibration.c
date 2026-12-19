@@ -102,6 +102,7 @@ static bool scan(hfi_fixture_t *d) {
 	hfi_sat_t *s = d->state;
 	hfi_sat_init(s, d->cfg, (hfi_cal_t){0});
 	s->raw = true;
+	s->share = 1.f;
 	s->sweeps = CAL_SWEEPS;
 	return d->execute(d, scan_step, NULL) && s->status == HFI_TRACKING;
 }
@@ -158,6 +159,7 @@ static bool pull(hfi_fixture_t *d, float to) {
 	cal_pull_t o = {.to = to};
 	hfi_sat_init(s, d->cfg, (hfi_cal_t){0});
 	s->raw = true;
+	s->share = 1.f;
 	s->sweeps = CAL_SWEEPS;
 	return d->execute(d, pull_step, &o);
 }

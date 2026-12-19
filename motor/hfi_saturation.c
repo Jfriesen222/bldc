@@ -11,8 +11,11 @@
 // cancel what is odd in the direction of a pulse: the resistive drop, dead
 // time and eddy currents would otherwise look like saturation.
 #define DIRECTIONS 16
-// Successive directions are nearly opposite, to leave the rotor at rest.
-#define STRIDE 7u
+// A start-up scan begins with this share of the scan voltage. The pole
+// goes as its square, and most motors resolve it there. The others go on
+// with the voltage that should give this margin over the confidence.
+#define SCAN_QUIET .35f
+#define SCAN_MARGIN 2.f
 // The pole must stand this many standard errors clear of zero.
 #define POLE_CONFIDENCE 4.5f
 #define MIN_SWEEPS 4
@@ -89,6 +92,7 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	s->cal = cal;
 	s->noise = 0x9e3779b9u;
 	s->sweeps = MIN_SWEEPS;
+	s->share = SCAN_QUIET;
 	// Begin in the idle interval that precedes a sweep.
 	s->pos = DIRECTIONS * 2u * c->width;
 	// The carrier flux is F at V0 and -F at the V7 after it, one tone at
@@ -125,14 +129,26 @@ HFI_COLD_OS void hfi_sat_seed(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	s->status = HFI_TRACKING;
 }
 
-HFI_COLD_OS static hfi_vec_t scan_unit(unsigned m) {
-	return unit((STRIDE * m & (DIRECTIONS - 1u)) * (2.f * (float)M_PI / DIRECTIONS));
+static inline __attribute__((always_inline)) uint32_t shuffle(uint32_t n) {
+	n ^= n << 13;
+	n ^= n >> 17;
+	return n ^ n << 5;
+}
+
+// The two ends of a diameter follow each other, which leaves the rotor at
+// rest. A sweep takes the eight diameters in an order, and each with the
+// end first, that the noise picks anew. A fixed pattern would be a tone.
+HFI_COLD_OS static hfi_vec_t scan_unit(uint32_t order, unsigned m) {
+	unsigned k = m >> 1;
+	unsigned line = (order + k * (2u * (order >> 3 & 3u) + 1u)) & 7u;
+	unsigned end = (m ^ order >> (8u + k)) & 1u;
+	return unit((line + 8u * end) * (2.f * (float)M_PI / DIRECTIONS));
 }
 
 // One direction is width PWM periods of voltage and as many of the
 // opposite voltage, so the flux visits F and returns to zero. A sweep ends
 // with one idle interval, which leaves time to decide on another sweep.
-HFI_COLD_OS static hfi_vec_t scan_volts(const hfi_settings_t *c, unsigned pos, float volts) {
+HFI_COLD_OS static hfi_vec_t scan_volts(const hfi_settings_t *c, uint32_t order, unsigned pos, float volts) {
 	unsigned span = 2u * c->width;
 	unsigned m = pos / span;
 	if (m >= DIRECTIONS) {
@@ -141,7 +157,7 @@ HFI_COLD_OS static hfi_vec_t scan_volts(const hfi_settings_t *c, unsigned pos, f
 	if (pos % span >= c->width) {
 		volts = -volts;
 	}
-	hfi_vec_t u = scan_unit(m);
+	hfi_vec_t u = scan_unit(order, m);
 	return (hfi_vec_t){volts * u.x, volts * u.y};
 }
 
@@ -151,7 +167,7 @@ HFI_COLD_OS static hfi_vec_t scan_volts(const hfi_settings_t *c, unsigned pos, f
 // with the pole P = |P| d. Each term is one harmonic of the direction.
 HFI_COLD_OS static void scan_direction(hfi_sat_t *s, unsigned m, hfi_vec_t end) {
 	hfi_vec_t r = {s->first.x - .5f * (s->zero.x + end.x), s->first.y - .5f * (s->zero.y + end.y)};
-	hfi_vec_t u = scan_unit(m);
+	hfi_vec_t u = scan_unit(s->noise, m);
 	hfi_vec_t u2 = mul(u, u);
 	accumulate(&s->sum[0], mul(r, conj_v(u)));
 	accumulate(&s->sum[1], mul(r, u));
@@ -182,6 +198,15 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	float variance = (s->pole_sq / n - pole * pole) / (n - 1);
 	s->snr = fabsf(pole) / sqrtf(variance + 1e-12f * c->current * c->current);
 	if (!s->raw && s->snr < POLE_CONFIDENCE) {
+		if (s->share < 1.f) {
+			// Start over with the voltage that should resolve it.
+			s->share = min_f(s->share * max_f(sqrtf(SCAN_MARGIN * POLE_CONFIDENCE / (s->snr + .01f)), 1.4f), 1.f);
+			s->sum[0] = s->sum[1] = (hfi_vec_t){0};
+			s->pole = s->pole_sq = 0.f;
+			s->sweep = 0;
+			s->sweeps = MIN_SWEEPS;
+			return true;
+		}
 		if (n < MAX_SWEEPS) {
 			s->sweeps = n + 1;
 			return true;
@@ -193,7 +218,7 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	float g0 = s->sum[0].x * inv;
 	float g2 = sqrtf(dot(s->sum[1], s->sum[1])) * inv;
 	float gd = g0 + g2, gq = g0 - g2;
-	if (!(gq > .02f * c->current && g2 > .004f * g0)) {
+	if (!(gq > .02f * s->share * c->current && g2 > .004f * g0)) {
 		s->status = HFI_NO_RESPONSE;
 		return false;
 	}
@@ -237,13 +262,14 @@ HFI_COLD_OS static bool scan_sample(hfi_sat_t *s, const hfi_settings_t *c, hfi_v
 HFI_COLD_OS static bool scan_pulse(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
 		float room, float norm, hfi_vec_t base) {
 	// The second half of an interval is written one V0 ahead of it.
-	float volts = norm * min_f(c->startup, room);
+	float volts = norm * min_f(s->share * c->startup, room);
 	unsigned next = s->pos + 1;
+	*up = scan_volts(c, s->noise, s->pos, volts);
 	if (next > DIRECTIONS * 2u * c->width) {
 		next = 0;
+		s->noise = shuffle(s->noise);
 	}
-	*up = scan_volts(c, s->pos, volts);
-	*down = scan_volts(c, next, volts);
+	*down = scan_volts(c, s->noise, next, volts);
 	accumulate(up, base);
 	accumulate(down, base);
 	s->pos = next;
@@ -366,10 +392,7 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 	hfi_vec_t u = {cs - sn * turn, sn + cs * turn};
 	int last = s->sign, x = 1;
 	if (s->random) {
-		uint32_t n = s->noise;
-		n ^= n << 13;
-		n ^= n >> 17;
-		n ^= n << 5;
+		uint32_t n = shuffle(s->noise);
 		s->noise = n;
 		if ((int32_t)n < 0) {
 			x = -1;
