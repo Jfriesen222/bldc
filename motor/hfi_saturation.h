@@ -115,7 +115,7 @@ typedef struct {
 	// Scan results. The pole terms are relative to axis.
 	float saliency, snr, response, pole, pole_sq;
 	float share; // Share of the scan voltage in use
-	hfi_vec_t zero, first, sum[3], part[2];
+	hfi_vec_t zero, first, sum[3], part;
 	uint16_t hold; // Estimates that only settle the carrier level
 	hfi_vec_t polev; // Sum of the pole vectors of the sweeps, and of their squares
 	float polev_sq;

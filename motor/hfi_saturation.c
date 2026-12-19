@@ -175,11 +175,9 @@ HFI_COLD_OS static hfi_vec_t scan_volts(const hfi_settings_t *c, uint32_t order,
 HFI_COLD_OS static void scan_direction(hfi_sat_t *s, unsigned m, hfi_vec_t end) {
 	hfi_vec_t r = {s->first.x - .5f * (s->zero.x + end.x), s->first.y - .5f * (s->zero.y + end.y)};
 	hfi_vec_t u = scan_unit(s->noise, m);
-	hfi_vec_t u2 = mul(u, u);
 	accumulate(&s->sum[0], mul(r, conj_v(u)));
 	accumulate(&s->sum[1], mul(r, u));
-	accumulate(&s->part[0], r);
-	accumulate(&s->part[1], mul(r, conj_v(u2)));
+	accumulate(&s->part, r);
 }
 
 // The unit vector at half the angle of v, within a quarter turn of the x
@@ -215,15 +213,16 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 		d = (hfi_vec_t){-d.x, -d.y};
 	}
 	s->axis = d;
-	// The constant term is twice as large as the one that turns with
-	// u^2. Weight the two estimates of the pole accordingly.
-	hfi_vec_t p = {4.f * s->part[0].x + 2.f * s->part[1].x, 4.f * s->part[0].y - 2.f * s->part[1].y};
-	float along = dot(p, d) * (1.f / (5.f * DIRECTIONS));
+	// The pole is the mean over the directions. The term that turns with
+	// u^2 holds it as well, but varies more from sweep to sweep on a
+	// rotor with much saliency.
+	hfi_vec_t p = s->part;
+	float along = dot(p, d) * (1.f / DIRECTIONS);
 	s->pole += along;
 	s->pole_sq += along * along;
 	accumulate(&s->polev, p);
 	s->polev_sq += dot(p, p);
-	s->part[0] = s->part[1] = (hfi_vec_t){0};
+	s->part = (hfi_vec_t){0};
 	unsigned n = ++s->sweep;
 	if (n < s->sweeps) {
 		return true;
@@ -240,10 +239,10 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	s->polar = false;
 	float line2 = dot(s->sum[1], s->sum[1]), mean0 = s->sum[0].x;
 	if (n > 1 && (s->prefer > 0 || 4.f * line2 < POLE_ONLY * POLE_ONLY * mean0 * mean0)) {
-		float k = inv * (.2f / DIRECTIONS);
+		float k = inv * (1.f / DIRECTIONS);
 		hfi_vec_t mean = {k * s->polev.x, k * s->polev.y};
 		float len2 = dot(mean, mean);
-		float var = (s->polev_sq * k * (.2f / DIRECTIONS) - len2) / (2.f * (n - 1));
+		float var = (s->polev_sq * k * (1.f / DIRECTIONS) - len2) / (2.f * (n - 1));
 		float snr = sqrtf(len2 / (var + 1e-12f * c->current * c->current));
 		if (s->prefer ? s->prefer > 0 : snr > s->snr) {
 			float len = sqrtf(len2);
