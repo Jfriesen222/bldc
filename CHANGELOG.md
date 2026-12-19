@@ -27,7 +27,7 @@
 * Removed the input current map (l_in_current_map_start and l_in_current_map_filter), as the new battery current limit replaces it.
 * Removed BLDC (six-step) motor mode, including its sensorless and hall commutation and the BLDC parameter detection: the terminal commands param_detect, rpm_dep and measure_linkage, and COMM_DETECT_MOTOR_PARAM and COMM_DETECT_MOTOR_FLUX_LINKAGE, which are no longer answered.
 * DC motor mode has its own small drive. The current is sampled in the same interrupt as the control loop, and starting while the motor coasts follows its direction.
-* Motor type numbers: FOC is 0 and DC is 1. Any other number runs FOC. NOTE: older VESC Tool versions show 0 as BLDC and write 2 for FOC.
+* Motor type numbers stay DC 1 and FOC 2. 0, which was BLDC, and any other number run FOC.
 
 ### 7.00
 #### 2026-05-15
