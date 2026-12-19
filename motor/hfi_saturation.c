@@ -17,7 +17,9 @@
 #define SCAN_QUIET .35f
 #define SCAN_MARGIN 2.f
 // The pole must stand this many standard errors clear of zero.
-#define POLE_CONFIDENCE 4.5f
+#define POLE_CONFIDENCE HFI_SAT_POLE_CONFIDENCE
+// With less saliency than this the pole can be the better angle.
+#define POLE_ONLY .06f
 #define MIN_SWEEPS 4
 #define MAX_SWEEPS 16
 
@@ -111,11 +113,9 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	// current is smaller with a bias. The points span what is left.
 	s->bias = cal.bias;
 	s->q_inv = cal.load > 0.f ? HFI_SAT_POINTS * sqrtf(1.f + s->bias * s->bias) / cal.load : 0.f;
-#ifdef HFI_TRY_SIGN
 	if (cal.load > 0.f) {
 		s->q_inv = HFI_SAT_POINTS / (cal.load * hfi_sat_span(cal.bias, cal.floor));
 	}
-#endif
 	memcpy(s->profile + 1, cal.cross, sizeof(cal.cross));
 	float wn = LOOP * c->gain;
 	s->kp = 2.f * wn * c->dt / weight;
@@ -209,10 +209,8 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	float along = dot(p, d) * (1.f / (5.f * DIRECTIONS));
 	s->pole += along;
 	s->pole_sq += along * along;
-#ifdef HFI_TRY_POLE
 	accumulate(&s->polev, p);
 	s->polev_sq += dot(p, p);
-#endif
 	s->part[0] = s->part[1] = (hfi_vec_t){0};
 	unsigned n = ++s->sweep;
 	if (n < s->sweeps) {
@@ -222,14 +220,13 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	float pole = s->pole * inv;
 	float variance = (s->pole_sq * inv - pole * pole) / (n - 1);
 	s->snr = fabsf(pole) / sqrtf(variance + 1e-12f * c->current * c->current);
-#ifdef HFI_TRY_POLE
 	// The line of a rotor with little saliency is uncertain, and the pole
 	// along it as well. It can even lie across the pole. Saturation gives
 	// the pole as a vector. Where that is the more certain of the two, it
 	// is the angle of the rotor.
 	s->polar = false;
 	float line2 = dot(s->sum[1], s->sum[1]), mean0 = s->sum[0].x;
-	if (n > 1 && 4.f * line2 < HFI_TRY_POLE * HFI_TRY_POLE * mean0 * mean0) {
+	if (n > 1 && 4.f * line2 < POLE_ONLY * POLE_ONLY * mean0 * mean0) {
 		float k = inv * (.2f / DIRECTIONS);
 		hfi_vec_t mean = {k * s->polev.x, k * s->polev.y};
 		float len2 = dot(mean, mean);
@@ -243,17 +240,14 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 			s->polar = true;
 		}
 	}
-#endif
 	if (!s->raw && s->snr < POLE_CONFIDENCE) {
 		if (s->share < 1.f) {
 			// Start over with the voltage that should resolve it.
 			s->share = min_f(s->share * max_f(sqrtf(SCAN_MARGIN * POLE_CONFIDENCE / (s->snr + .01f)), 1.4f), 1.f);
 			s->sum[0] = s->sum[1] = (hfi_vec_t){0};
 			s->pole = s->pole_sq = 0.f;
-#ifdef HFI_TRY_POLE
 			s->polev = (hfi_vec_t){0};
 			s->polev_sq = 0.f;
-#endif
 			s->sweep = 0;
 			s->sweeps = MIN_SWEEPS;
 			return true;
@@ -269,29 +263,20 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	float g0 = s->sum[0].x * inv;
 	float g2 = sqrtf(dot(s->sum[1], s->sum[1])) * inv;
 	float gd = g0 + g2, gq = g0 - g2;
-#ifdef HFI_TRY_WEAK
 	// The saliency is 2 g2 / g0.
-	const float line = .4f * HFI_TRY_WEAK;
-#else
-	const float line = .004f;
-#endif
-	if (!(gq > .02f * s->share * c->current && g2 > line * g0)) {
-#ifdef HFI_TRY_WEAK
+	if (!(gq > .02f * s->share * c->current && g2 > .0016f * g0)) {
 		// Saturation makes the saliency of a round rotor, and the quiet
 		// scan has less of it. Start over with all of the voltage.
 		if (!s->raw && s->share < 1.f && gq > .02f * s->share * c->current) {
 			s->share = 1.f;
 			s->sum[0] = s->sum[1] = (hfi_vec_t){0};
 			s->pole = s->pole_sq = 0.f;
-#ifdef HFI_TRY_POLE
 			s->polev = (hfi_vec_t){0};
 			s->polev_sq = 0.f;
-#endif
 			s->sweep = 0;
 			s->sweeps = MIN_SWEEPS;
 			return true;
 		}
-#endif
 		s->status = HFI_NO_RESPONSE;
 		return false;
 	}
@@ -396,11 +381,9 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 		float eq = (r.x * d.y - r.y * d.x) * (1.f / 16.f);
 		s->ripple += .25f * (ed - weight * s->ripple);
 		float level = s->ripple;
-#if defined(HFI_TRY_SIGN)
 		if (s->hold) {
 			s->hold--;
 		} else
-#endif
 		if (UTILS_LIKELY(level > .25f * s->level)) {
 			// What the carrier draws across itself, less what it draws
 			// there with the estimate on the pole.

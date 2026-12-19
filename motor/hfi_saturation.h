@@ -32,6 +32,9 @@
 #define HFI_SAT_MAX_SPEED 900.f
 #define HFI_SAT_SPEED_TAU .0015f
 
+// Standard deviations by which a scan must know its pole.
+#define HFI_SAT_POLE_CONFIDENCE 3.5f
+
 typedef struct {
 	float x, y;
 } hfi_vec_t;
@@ -51,9 +54,7 @@ typedef struct {
 	// draws along itself, at each quarter of that current. For positive q
 	// current. It is odd in the q current.
 	float cross[HFI_SAT_POINTS];
-#ifdef HFI_TRY_SIGN
 	float floor; // Least d current, as a part of load
-#endif
 } hfi_cal_t;
 
 typedef struct {
@@ -112,25 +113,19 @@ typedef struct {
 	float saliency, snr, response, pole, pole_sq;
 	float share; // Share of the scan voltage in use
 	hfi_vec_t zero, first, sum[3], part[2];
-#if defined(HFI_TRY_SIGN)
 	uint16_t hold; // Estimates that only settle the carrier level
-#endif
-#ifdef HFI_TRY_POLE
 	hfi_vec_t polev; // Sum of the pole vectors of the sweeps, and of their squares
 	float polev_sq;
 	bool polar; // The angle of the scan is that of the pole vector
 	int8_t prefer; // Take the pole vector if positive, the line if negative
-#endif
 } hfi_sat_t;
 
-#ifdef HFI_TRY_SIGN
 // The current limit applies to both currents. The largest q current of
 // the profile over cal.load, with the d current that goes with it.
 static inline float hfi_sat_span(float bias, float floor) {
 	float sloped = 1.f / sqrtf(1.f + bias * bias), flat = sqrtf(1.f - floor * floor);
 	return sloped < flat ? sloped : flat;
 }
-#endif
 
 // A terminal status latches until the next start.
 static inline __attribute__((always_inline)) bool hfi_sat_active(const hfi_sat_t *s) {

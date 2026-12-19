@@ -167,15 +167,9 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 		set_pll(m, 0.f, 0.f);
 	}
 	h->transfer = false;
-#ifdef HFI_TRY_FLOOR
-	h->floor = HFI_TRY_FLOOR * cfg->current;
-	h->floor_rise = 30.f / cfg->current;
-#endif
-#ifdef HFI_TRY_SIGN
 	h->least = cal.floor * cal.load;
 	h->rising = (uint16_t)(.01f / cfg->dt);
 	h->still = !moving;
-#endif
 	h->locked = moving;
 	h->observer = false;
 	h->injecting = true;
@@ -427,11 +421,7 @@ HFI_ICODE bool hfi_foc_sample(hfi_foc_t *h, motor_all_state_t *m, const float ab
 // battery, thermal and current-vector limits are applied after this.
 HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, float *iq) {
 	motor_state_t *st = &m->m_motor_state;
-#ifdef HFI_TRY_SIGN
 	hfi_sat_t *s = &h->sat;
-#else
-	const hfi_sat_t *s = &h->sat;
-#endif
 	float volts = s->volts;
 	if (UTILS_UNLIKELY(!h->locked)) {
 		*iq = 0.f;
@@ -440,7 +430,6 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 	} else {
 		// Some motors keep their saliency under load only with d current.
 		float q = fabsf(*iq);
-#ifdef HFI_TRY_DVOLT
 		// With the phases shorted to brake, the q current is what the
 		// back-EMF drives, and the set current is its limit.
 		bool shorted = m->m_was_control_duty && !m->duty_was_pi;
@@ -448,9 +437,7 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 		if (shorted) {
 			q = fabsf(st->iq_filter);
 		}
-#endif
 		*id = s->bias * q;
-#ifdef HFI_TRY_SIGN
 		// Some have none without d current either.
 		*id = max_f(*id, h->least);
 		if (UTILS_UNLIKELY(h->rising)) {
@@ -467,22 +454,11 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 				}
 			}
 		}
-#endif
-#ifdef HFI_TRY_FLOOR
-		// Without torque the d current would be gone, and the saliency
-		// with it. Keep a quarter of the least d current at rest, and all of
-		// it once the motor turns or carries torque.
-		float active = min_f(max_f(q * h->floor_rise, (fabsf(m->m_speed_est_fast) - 5.f) * .2f), 1.f);
-		float part = .25f + .75f * active;
-		*id = max_f(*id, s->bias * h->floor * part);
-#endif
-#ifdef HFI_TRY_DVOLT
 		// The brake leaves the short once the current is as large as the
 		// set current. The d current must not be what takes it there.
 		if (shorted) {
-			*id = min_f(*id, max_f(HFI_TRY_DVOLT * set - q, 0.f));
+			*id = min_f(*id, max_f(.8f * set - q, 0.f));
 		}
-#endif
 	}
 	// Ride profiles can lower the SVM limit while we are injecting. Use
 	// the same voltage budget for the current controller and both pulses.
@@ -501,7 +477,6 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm, uint32_t duty[3]) {
 	const motor_state_t *st = &m->m_motor_state;
 	float bx = st->mod_alpha_raw, by = st->mod_beta_raw;
-#ifdef HFI_TRY_DVOLT
 	// A brake that shorts the phases leaves no voltage for the current
 	// controller, and the d current that some motors need for their
 	// saliency would be gone. Hold it with the voltage on d that its
@@ -512,10 +487,11 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm
 		// The q current turns into d voltage with the speed.
 		float vd = (c->foc_motor_r * st->id_target + c->foc_current_kp * (st->id_target - st->id) -
 				h->sat.speed * m->p_lq * st->iq) * norm;
+		// The carrier keeps the half of the voltage that it has at the least.
+		vd = clamp_abs_f(vd, .5f * h->ceiling_s3);
 		bx += vd * st->phase_cos;
 		by += vd * st->phase_sin;
 	}
-#endif
 	float mag = sqrtf(bx * bx + by * by);
 	h->mod_mag = mag;
 	float bus = st->v_bus;

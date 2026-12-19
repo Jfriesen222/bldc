@@ -36,9 +36,7 @@ struct hfi_fixture {
 	float load; // Largest current for the measurement under load
 	float volts; // Voltage that drives that current, without the carrier
 	void *context;
-#ifdef HFI_TRY_SIGN
 	int8_t prefer; // How the scans of this calibration find the rotor
-#endif
 	// Execute one complete sequence. The caller owns the pattern until
 	// return. Stop advancing the step on HFI_END or on abort, and
 	// quiesce the ADC before returning.
