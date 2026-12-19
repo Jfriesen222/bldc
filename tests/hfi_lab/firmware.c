@@ -28,6 +28,11 @@ static float phase_voltage[3];
 #define virtual_motor_is_connected() true
 #define full_brake_hw(motor) abort()
 #define start_pwm_hw(motor) abort()
+// Only used with phases that full_brake_hw shorted
+#define stop_pwm_hw(motor) abort()
+#ifdef HFI_SAT_FOC
+static float ADC_curr_norm_value[6];
+#endif
 #define audio_inject(...) abort()
 static void commands_plot_set_graph(int n) {
 	(void)n;

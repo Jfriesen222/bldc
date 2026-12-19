@@ -15,7 +15,7 @@
 static uint8_t wire[520];
 
 // Wire bytes of the stock configuration, where the HFI fields start.
-#define STOCK_LEN 493
+#define STOCK_LEN 495
 
 int main(void) {
 	mc_configuration c = {0};

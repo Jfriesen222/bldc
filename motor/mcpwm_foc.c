@@ -111,17 +111,19 @@ static void timer_update(motor_all_state_t *motor, float dt);
 static void hfi_update(volatile motor_all_state_t *motor, float dt);
 
 // Threads
+enum {
+	WORKER_THD_TIMER = 0,
+	WORKER_THD_HFI,
+	WORKER_THD_PID,
+	WORKER_THD_NUM,
+};
 static THD_WORKING_AREA(timer_thread_wa, 512);
 static THD_FUNCTION(timer_thread, arg);
-static volatile bool timer_thd_stop;
-
 static THD_WORKING_AREA(hfi_thread_wa, 512);
 static THD_FUNCTION(hfi_thread, arg);
-static volatile bool hfi_thd_stop;
-
 static THD_WORKING_AREA(pid_thread_wa, 256);
 static THD_FUNCTION(pid_thread, arg);
-static volatile bool pid_thd_stop;
+static thread_t *worker_thds[WORKER_THD_NUM];
 
 // Macros
 #ifdef HW_HAS_3_SHUNTS
@@ -547,6 +549,9 @@ static void init_audio_state(volatile mc_audio_state *s) {
 }
 
 void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
+	m_init_done = false;
+	utils_sys_stop_threads(worker_thds, WORKER_THD_NUM);
+
 	utils_sys_lock_cnt();
 
 #ifndef HW_HAS_DUAL_MOTORS
@@ -555,8 +560,6 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	// Older records can disagree. Both timers use motor 1's period.
 	conf_m2->foc_f_zv = conf_m1->foc_f_zv;
 #endif
-
-	m_init_done = false;
 
 	memset((void*)&m_motor_1, 0, sizeof(motor_all_state_t));
 #ifdef HFI_SAT_FOC
@@ -775,14 +778,9 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	}
 #endif
 	// Start threads
-	timer_thd_stop = false;
-	chThdCreateStatic(timer_thread_wa, sizeof(timer_thread_wa), NORMALPRIO, timer_thread, NULL);
-
-	hfi_thd_stop = false;
-	chThdCreateStatic(hfi_thread_wa, sizeof(hfi_thread_wa), NORMALPRIO, hfi_thread, NULL);
-
-	pid_thd_stop = false;
-	chThdCreateStatic(pid_thread_wa, sizeof(pid_thread_wa), NORMALPRIO, pid_thread, NULL);
+	worker_thds[WORKER_THD_TIMER] = chThdCreateStatic(timer_thread_wa, sizeof(timer_thread_wa), NORMALPRIO, timer_thread, NULL);
+	worker_thds[WORKER_THD_HFI] = chThdCreateStatic(hfi_thread_wa, sizeof(hfi_thread_wa), NORMALPRIO, hfi_thread, NULL);
+	worker_thds[WORKER_THD_PID] = chThdCreateStatic(pid_thread_wa, sizeof(pid_thread_wa), NORMALPRIO, pid_thread, NULL);
 
 	// Check if the system has resumed from IWDG reset and generate fault if it has. This can be used to
 	// tell if some frozen thread caused a watchdog reset. Note that this also will trigger after running
@@ -807,20 +805,7 @@ void mcpwm_foc_deinit(void) {
 
 	m_init_done = false;
 
-	timer_thd_stop = true;
-	while (timer_thd_stop) {
-		chThdSleepMilliseconds(1);
-	}
-
-	hfi_thd_stop = true;
-	while (hfi_thd_stop) {
-		chThdSleepMilliseconds(1);
-	}
-
-	pid_thd_stop = true;
-	while (pid_thd_stop) {
-		chThdSleepMilliseconds(1);
-	}
+	utils_sys_stop_threads(worker_thds, WORKER_THD_NUM);
 
 	TIM_DeInit(TIM1);
 	TIM_DeInit(TIM2);
@@ -962,6 +947,33 @@ void mcpwm_foc_stop_pwm(bool is_second_motor) {
 	motor->m_control_mode = CONTROL_MODE_NONE;
 	motor->m_state = MC_STATE_OFF;
 	stop_pwm_hw(motor);
+}
+
+/**
+ * Short all phases with the low-side FETs, for faults where switching them off would charge the input
+ * through the body diodes at high speed. They stay shorted until the back-EMF is below the input voltage
+ * or the motor is driven again, and mc_interface holds the fault until then unless m_fault_short_release
+ * is set for it. Switches all FETs off instead when the current could reach the absolute current limit.
+ * The short-circuit current approaches lambda / Ld and peaked at 1.7 times that in simulation when the
+ * short starts from zero current. The current at the fault adds to that, and it is large in regenerative
+ * braking, where the over voltage fault happens.
+ */
+void mcpwm_foc_short_phases(bool is_second_motor) {
+	motor_all_state_t *motor = (motor_all_state_t*)M_MOTOR(is_second_motor);
+	const mc_configuration *conf = motor->m_conf;
+
+	if (2.0 * conf->foc_motor_flux_linkage + motor->m_motor_state.i_abs_filter * motor->p_ld >
+			conf->l_abs_current_max * motor->p_ld) {
+		mcpwm_foc_stop_pwm(is_second_motor);
+		return;
+	}
+
+	// From a thread, so that the control loop does not run between the timers of parallel bridges
+	utils_sys_lock_cnt();
+	motor->m_control_mode = CONTROL_MODE_NONE;
+	motor->m_state = MC_STATE_OFF;
+	full_brake_hw(motor);
+	utils_sys_unlock_cnt();
 }
 
 static void start_motor_if_needed(volatile motor_all_state_t *motor) {
@@ -1384,6 +1396,14 @@ float mcpwm_foc_get_abs_motor_current_filtered_motor(bool is_second_motor) {
 
 mc_state mcpwm_foc_get_state_motor(bool is_second_motor) {
 	return M_MOTOR(is_second_motor)->m_state;
+}
+
+/**
+ * The phases are shorted after a fault, see mcpwm_foc_short_phases.
+ */
+bool mcpwm_foc_is_shorted(bool is_second_motor) {
+	volatile motor_all_state_t *motor = M_MOTOR(is_second_motor);
+	return motor->m_state == MC_STATE_OFF && motor->m_pwm_mode == FOC_PWM_FULL_BRAKE;
 }
 
 /**
@@ -4561,13 +4581,8 @@ static THD_FUNCTION(timer_thread, arg) {
 
 	chRegSetThreadName("foc timer");
 
-	for(;;) {
+	while (!chThdShouldTerminateX()) {
 		const float dt = 0.001;
-
-		if (timer_thd_stop) {
-			timer_thd_stop = false;
-			return;
-		}
 
 		mc_interface_select_motor_thread(1);
 		timer_update((motor_all_state_t*)&m_motor_1, dt);
@@ -4861,12 +4876,7 @@ static THD_FUNCTION(hfi_thread, arg) {
 
 	uint32_t t_last = timer_time_now();
 
-	for(;;) {
-		if (hfi_thd_stop) {
-			hfi_thd_stop = false;
-			return;
-		}
-
+	while (!chThdShouldTerminateX()) {
 		float dt = timer_seconds_elapsed_since(t_last);
 		t_last = timer_time_now();
 
@@ -4886,12 +4896,7 @@ static THD_FUNCTION(pid_thread, arg) {
 
 	uint32_t last_time = timer_time_now();
 
-	for(;;) {
-		if (pid_thd_stop) {
-			pid_thd_stop = false;
-			return;
-		}
-
+	while (!chThdShouldTerminateX()) {
 		switch (m_motor_1.m_conf->sp_pid_loop_rate) {
 		case PID_RATE_25_HZ: chThdSleepMicroseconds(1000000 / 25); break;
 		case PID_RATE_50_HZ: chThdSleepMicroseconds(1000000 / 50); break;
@@ -5878,13 +5883,26 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 	motor_state_t *state_now = &motor_now->m_motor_state;
 	(void)is_second_motor;
 
-	// The current is 0 when the motor is undriven
-	state_now->i_alpha = 0.0;
-	state_now->i_beta = 0.0;
-	state_now->id = 0.0;
-	state_now->iq = 0.0;
-	state_now->id_filter = 0.0;
-	state_now->iq_filter = 0.0;
+	// The current is 0 when the motor is undriven. When the phases are shorted after a fault the
+	// measured current is kept, as with it the observer tracks at zero voltage and the overcurrent
+	// fault still works.
+	const bool shorted = motor_now->m_pwm_mode == FOC_PWM_FULL_BRAKE;
+	if (!shorted) {
+		state_now->i_alpha = 0.0;
+		state_now->i_beta = 0.0;
+		state_now->id = 0.0;
+		state_now->iq = 0.0;
+		state_now->id_filter = 0.0;
+		state_now->iq_filter = 0.0;
+		state_now->i_abs = 0.0;
+		state_now->i_abs_filter = 0.0;
+	} else {
+		// Clarke transform assuming balanced currents, of the samples that control_loop stored
+		const volatile float *curr = &ADC_curr_norm_value[is_second_motor ? 3 : 0];
+		const float ia = curr[0];
+		state_now->i_alpha = ia;
+		state_now->i_beta = ONE_BY_SQRT3 * ia + TWO_BY_SQRT3 * curr[1];
+	}
 	motor_now->m_duty_i_term = 0.0;
 	motor_now->duty_pi_limit = 0.0f;
 	motor_now->m_1dof.active = false;
@@ -5892,8 +5910,6 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 	GET_INPUT_CURRENT_OFFSET(); // TODO: should this be done here?
 #endif
 	state_now->i_bus = 0.0;
-	state_now->i_abs = 0.0;
-	state_now->i_abs_filter = 0.0;
 
 	// Track back emf
 	update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus, false);
@@ -5911,16 +5927,26 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 #endif
 
 	// Run observer
+	float phase_shorted = 0.0;
 	foc_observer_update(state_now->v_alpha, state_now->v_beta,
 					state_now->i_alpha, state_now->i_beta,
-					dt, &(motor_now->m_observer_state), 0, motor_now);
-	motor_now->m_phase_now_observer = utils_fast_atan2(motor_now->m_x2_prev + motor_now->m_observer_state.x2,
-													   motor_now->m_x1_prev + motor_now->m_observer_state.x1);
+					dt, &(motor_now->m_observer_state), shorted ? &phase_shorted : 0, motor_now);
 
 	// The observer phase offset has to be added here as well, with 0.5 switching cycles offset
 	// compared to when running. Otherwise going from undriven to driven causes a current
 	// spike.
-	motor_now->m_phase_now_observer += motor_now->m_pll_speed * dt * conf_now->foc_observer_offset;
+	float phase_offset = conf_now->foc_observer_offset;
+	if (shorted) {
+		// The state of Ortega and MXV is the stator flux, which only has the angle of the rotor without
+		// current. Its phase output subtracts the current, as when running. Without that the angle stopped
+		// during the short and the short was released at speed.
+		motor_now->m_phase_now_observer = phase_shorted;
+		phase_offset += 0.5;
+	} else {
+		motor_now->m_phase_now_observer = utils_fast_atan2(motor_now->m_x2_prev + motor_now->m_observer_state.x2,
+														   motor_now->m_x1_prev + motor_now->m_observer_state.x1);
+	}
+	motor_now->m_phase_now_observer += motor_now->m_pll_speed * dt * phase_offset;
 	utils_norm_angle_rad((float*)&motor_now->m_phase_now_observer);
 
 	motor_now->m_x1_prev = motor_now->m_observer_state.x1;
@@ -5992,6 +6018,27 @@ static void control_loop_off(motor_all_state_t *motor_now, float dt, bool is_sec
 
 	float s = state_now->phase_sin;
 	float c = state_now->phase_cos;
+
+	if (shorted) {
+		state_now->id = c * state_now->i_alpha + s * state_now->i_beta;
+		state_now->iq = c * state_now->i_beta  - s * state_now->i_alpha;
+		state_now->id_filter = ema_next(state_now->id_filter, state_now->id, conf_now->foc_current_filter_const);
+		state_now->iq_filter = ema_next(state_now->iq_filter, state_now->iq, conf_now->foc_current_filter_const);
+		state_now->i_abs = NORM2_f(state_now->id, state_now->iq);
+		state_now->i_abs_filter = NORM2_f(state_now->id_filter, state_now->iq_filter);
+
+		// Field weakening starts from the d axis current of the short when the motor is driven again, as
+		// otherwise the current controllers would remove it at the voltage limit and charge the input.
+		motor_now->m_i_fw_set = fminf(fmaxf(-state_now->id_filter, 0.0), conf_now->foc_fw_current_max);
+
+		// Switched off once the line back-EMF is below the input voltage, where the body diodes no
+		// longer rectify. Below that the short only brakes.
+		if ((1.0 / ONE_BY_SQRT3) * conf_now->foc_motor_flux_linkage * fabsf(motor_now->m_speed_est_fast) <
+				0.9 * state_now->v_bus) {
+			stop_pwm_hw(motor_now);
+			motor_now->m_i_fw_set = 0.0;
+		}
+	}
 
 	// Park transform
 	float vd_tmp = c * state_now->v_alpha + s * state_now->v_beta;
@@ -6480,7 +6527,9 @@ static void full_brake_hw(motor_all_state_t *motor) {
 	if (motor == &m_motor_1) {
 		set_bridge(TIM1, TIM_ForcedAction_InActive, true);
 
+#ifndef HW_HAS_DUAL_PARALLEL
 		TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
+#endif
 		PHASE_FILTER_ON();
 
 #ifdef HW_HAS_DRV8313
@@ -6490,6 +6539,10 @@ static void full_brake_hw(motor_all_state_t *motor) {
 #ifdef HW_HAS_DUAL_PARALLEL
 		set_bridge(TIM8, TIM_ForcedAction_InActive, true);
 
+		// Both bridges drive the same phases and the dead time only acts within one timer, so the outputs
+		// of both change together. Otherwise a low side of one bridge could be on together with the high
+		// side of the same phase of the other.
+		TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
 		TIM_GenerateEvent(TIM8, TIM_EventSource_COM);
 		PHASE_FILTER_ON_M2();
 
