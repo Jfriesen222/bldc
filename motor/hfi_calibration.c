@@ -507,9 +507,10 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		to -= off;
 	}
 	float lead = to - angle;
-	if (s->snr < HFI_SAT_POLE_CONFIDENCE) {
-		return HFI_CAL_AMBIGUOUS;
-	}
+	// Dead time shows as a pole toward the nearest phase. It can outweigh
+	// the pole of a rotor that saturates little, but not over the places
+	// that the rotor goes to: they are spread over the phases.
+	float north = flip ? -s->pole : s->pole, spread = s->pole * s->pole / (s->snr * s->snr + 1e-9f);
 	if (!s->polar && s->saliency < CAL_WEAKEST) {
 		return HFI_CAL_WEAK;
 	}
@@ -575,6 +576,8 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		if (polar) {
 			next += fold(s->angle - next, &other);
 		}
+		north += other ? -s->pole : s->pole;
+		spread += s->pole * s->pole / (s->snr * s->snr + 1e-9f);
 		float floor = cal.floor;
 		pole = s->angle = next;
 		cal_turn_t one = {0};
@@ -598,6 +601,10 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (!load_fit(&sum, cal.cross, &weakest, 0)) {
 		return HFI_CAL_FIT;
 	}
+	if (north * north < HFI_SAT_POLE_CONFIDENCE * HFI_SAT_POLE_CONFIDENCE * spread) {
+		return HFI_CAL_AMBIGUOUS;
+	}
+	cal.invert = north < 0.f;
 	// Report the pole for the caller to compare with the rotor.
 	s->angle = pole;
 	*result = cal;
