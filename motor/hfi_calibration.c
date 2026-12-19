@@ -126,6 +126,15 @@ static bool scan(hfi_fixture_t *d) {
 	return d->execute(d, scan_step, NULL) && s->status == HFI_TRACKING;
 }
 
+// Hold the angle of the estimator and turn the carrier through all
+// directions instead.
+static void turn_carrier(hfi_sat_t *s) {
+	s->open = true;
+	s->level = s->volts / s->amps_inv;
+	s->wave = (hfi_vec_t){1.f, 0.f};
+	s->skip = 3;
+}
+
 // A pull of the rotor to an angle.
 typedef struct {
 	float to, slow, mark;
@@ -152,13 +161,18 @@ static bool quiet(cal_pull_t *o, float dt) {
 static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 	(void)k;
 	cal_pull_t *o = pattern;
-	const hfi_sat_t *s = d->state;
+	hfi_sat_t *s = d->state;
 	if (s->status != HFI_TRACKING) {
 		return (hfi_drive_t){.mode = s->status == HFI_ACQUIRING ? HFI_PROBE : HFI_END};
 	}
 	float t = o->periods++ * d->cfg->dt;
 	if (t == 0.f) {
 		o->slow = o->mark = s->angle;
+		if (o->blind) {
+			// An angle that wanders would take the current with it
+			// and throw the rotor about.
+			turn_carrier(s);
+		}
 	}
 	float ahead = s->angle - o->slow;
 	utils_norm_angle_rad_call(&ahead);
@@ -180,16 +194,13 @@ static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 		}
 	} else if (level >= 1.f) {
 		level = 1.f;
-		if (quiet(o, d->cfg->dt) || t > CAL_RAMP + CAL_HOLD) {
+		if ((!o->blind && quiet(o, d->cfg->dt)) || t > CAL_RAMP + CAL_HOLD) {
 			o->fall = o->periods;
 			o->held = o->slow;
 			o->still = 0;
 		}
 	}
 	ahead *= CAL_LEAD;
-	if (o->blind) {
-		ahead = 0.f;
-	}
 	float at = o->to - s->angle - (ahead > CAL_BAND ? CAL_BAND : ahead < -CAL_BAND ? -CAL_BAND : ahead);
 	level *= CAL_ALIGN_CURRENT * d->cfg->current;
 	return (hfi_drive_t){.mode = HFI_PROBE, .id = level * cosf(at), .iq = level * sinf(at)};
@@ -207,6 +218,7 @@ static bool pull(hfi_fixture_t *d, float to, float *slid) {
 	s->share = 1.f;
 	s->sweeps = CAL_SWEEPS;
 	bool done = d->execute(d, pull_step, &o);
+	s->open = false;
 	*slid = o.slid;
 	return done;
 }
@@ -393,13 +405,10 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 			.step = d->load / (HFI_SAT_POINTS * sqrtf(1.f + bias * bias))};
 	o.least = least * d->load;
 	o.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS);
-	s->open = true;
 	// The carrier is the unit of the measurement. It has to fit beside
 	// the voltage that drives the current.
 	s->volts = min_f(s->volts, d->carrier);
-	s->level = s->volts / s->amps_inv;
-	s->wave = (hfi_vec_t){1.f, 0.f};
-	s->skip = 3;
+	turn_carrier(s);
 	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};
 	s->pole_sq = 0.f;
 	bool done = d->execute(d, load_step, &o);
