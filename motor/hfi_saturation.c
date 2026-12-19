@@ -195,6 +195,18 @@ HFI_COLD_OS static hfi_vec_t half(hfi_vec_t v) {
 	return v.x >= 0.f ? (hfi_vec_t){large, small} : (hfi_vec_t){fabsf(small), v.y < 0.f ? -large : large};
 }
 
+// Start the scan over with another share of its voltage.
+HFI_COLD_OS static bool rescan(hfi_sat_t *s, float share) {
+	s->share = share;
+	s->sum[0] = s->sum[1] = (hfi_vec_t){0};
+	s->pole = s->pole_sq = 0.f;
+	s->polev = (hfi_vec_t){0};
+	s->polev_sq = 0.f;
+	s->sweep = 0;
+	s->sweeps = MIN_SWEEPS;
+	return true;
+}
+
 // After each sweep project its pole onto the line found so far. The
 // spread between sweeps is the noise of that projection.
 HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t now) {
@@ -241,17 +253,15 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 			s->polar = true;
 		}
 	}
+	if (!s->raw && s->polar && s->share < 1.f) {
+		// The pole vector grows with the square of the voltage. What a
+		// turning rotor adds to it does not grow at all.
+		return rescan(s, 1.f);
+	}
 	if (!s->raw && s->snr < POLE_CONFIDENCE) {
 		if (s->share < 1.f) {
 			// Start over with the voltage that should resolve it.
-			s->share = min_f(s->share * max_f(sqrtf(SCAN_MARGIN * POLE_CONFIDENCE / (s->snr + .01f)), 1.4f), 1.f);
-			s->sum[0] = s->sum[1] = (hfi_vec_t){0};
-			s->pole = s->pole_sq = 0.f;
-			s->polev = (hfi_vec_t){0};
-			s->polev_sq = 0.f;
-			s->sweep = 0;
-			s->sweeps = MIN_SWEEPS;
-			return true;
+			return rescan(s, min_f(s->share * max_f(sqrtf(SCAN_MARGIN * POLE_CONFIDENCE / (s->snr + .01f)), 1.4f), 1.f));
 		}
 		if (n < MAX_SWEEPS) {
 			s->sweeps = n + 1;
@@ -270,14 +280,7 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 		// Saturation makes the saliency of a round rotor, and the quiet
 		// scan has less of it. Start over with all of the voltage.
 		if (!s->raw && s->share < 1.f && gq > .02f * s->share * c->current) {
-			s->share = 1.f;
-			s->sum[0] = s->sum[1] = (hfi_vec_t){0};
-			s->pole = s->pole_sq = 0.f;
-			s->polev = (hfi_vec_t){0};
-			s->polev_sq = 0.f;
-			s->sweep = 0;
-			s->sweeps = MIN_SWEEPS;
-			return true;
+			return rescan(s, 1.f);
 		}
 		s->status = HFI_NO_RESPONSE;
 		return false;
