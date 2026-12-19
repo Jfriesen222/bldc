@@ -114,10 +114,10 @@ typedef enum {
 	TEMP_SENSOR_DISABLED
 } temp_sensor_type;
 
+// mc_interface runs any other number as FOC.
 typedef enum {
-	MOTOR_TYPE_BLDC = 0,
-	MOTOR_TYPE_DC,
-	MOTOR_TYPE_FOC
+	MOTOR_TYPE_FOC = 0,
+	MOTOR_TYPE_DC = 1
 } mc_motor_type;
 
 // FOC current controller decoupling mode.
