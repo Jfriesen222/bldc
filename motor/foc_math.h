@@ -529,6 +529,17 @@ static inline void foc_svm(float alpha, float beta, const motor_all_state_t *mot
 }
 
 /**
+ * foc_svm for the code that runs from RAM, which is short of space. All of that code calls
+ * this one copy. The host tests have no RAM section and use foc_svm as it is.
+ */
+#ifdef USE_STDPERIPH_DRIVER
+void foc_svm_ram(float alpha, float beta, const motor_all_state_t *motor,
+		uint32_t *tAout, uint32_t *tBout, uint32_t *tCout);
+#else
+#define foc_svm_ram foc_svm
+#endif
+
+/**
  * Limit the modulation to what foc_svm applies, without the rounding to timer counts.
  * With overmodulation foc_svm clips it to the hexagon, so the voltage estimates must
  * use this instead of the requested modulation.
