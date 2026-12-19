@@ -16,11 +16,11 @@ HFI_COLD_OS static void set_pll(motor_all_state_t *m, float phase, float speed) 
 	m->m_pll_speed = m->m_speed_est_fast = m->m_speed_est_faster = speed;
 }
 
-HFI_COLD_OS static void set_obs_flux(motor_all_state_t *m, float x1, float x2, float ia, float ib) {
+HFI_COLD_OS static void set_obs_flux(motor_all_state_t *m, float x1, float x2, float l_ia, float l_ib) {
 	observer_state *obs = &m->m_observer_state;
 	obs->lambda_est = m->m_conf->foc_motor_flux_linkage;
-	obs->i_alpha_last = ia;
-	obs->i_beta_last = ib;
+	obs->l_ia_last = l_ia;
+	obs->l_ib_last = l_ib;
 	obs->x1 = x1;
 	obs->x2 = x2;
 }
@@ -212,7 +212,10 @@ HFI_COLD_OS static void handover(motor_all_state_t *m) {
 	utils_fast_sincos_call(st->phase, &sn, &cs);
 	float ia = cs * st->id - sn * st->iq;
 	float ib = sn * st->id + cs * st->iq;
-	set_obs_flux(m, cs * lam + l * ia, sn * lam + l * ib, ia, ib);
+	// MxLemming subtracts the change of L * i, with L along the current.
+	float i2 = st->id * st->id + st->iq * st->iq;
+	float li = c->foc_motor_l + (i2 > .01f ? c->foc_motor_ld_lq_diff * (st->iq * st->iq / i2 - .5f) : 0.f);
+	set_obs_flux(m, cs * lam + l * ia, sn * lam + l * ib, li * ia, li * ib);
 }
 
 // Restore rotor flux before the off-state observer starts integrating

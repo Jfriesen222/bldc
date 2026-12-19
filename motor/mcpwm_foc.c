@@ -857,7 +857,7 @@ void mcpwm_foc_update_duty_norm(void) {
 
 	volatile motor_all_state_t *motor = get_motor_now();
 	motor->p_overmod_radius = foc_overmod_radius(fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL), motor->m_conf->l_max_duty);
-	motor->p_duty_norm = TWO_BY_SQRT3 / motor->p_overmod_radius;
+	motor->p_duty_norm = TWO_BY_SQRT3 / fminf(motor->m_conf->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL);
 	motor->p_1dof_radius = foc_overmod_radius(motor->m_conf->foc_overmod_factor, motor->m_conf->l_max_duty);
 }
 
@@ -4034,10 +4034,19 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 			motor_now->m_i_fw_set = 0.0;
 		} else if (motor_now->p_fw_enabled) {
 			foc_run_fw(motor_now, dt);
-		} else if (UTILS_UNLIKELY(motor_now->m_i_fw_set != 0.0f)) {
-			// FW was disabled while active. Ramp out the last value at a fixed rate as p_fw_ramp_rate is 0
-			// when FW max is 0, and a step at speed would brake the motor.
-			utils_step_towards((float*)&motor_now->m_i_fw_set, 0.0f, dt * 20.0f);
+		} else {
+			// The d axis current the back-EMF above the voltage limit needs, so that the current controllers
+			// keep zero torque when coasting after 1-DOF. At a fixed rate, as p_fw_ramp_rate is 0 when FW max
+			// is 0, and a step at speed would brake the motor. Without overmodulation, for margin.
+			const float speed_abs = fabsf(motor_now->m_speed_est_fast);
+			const float bemf = conf_now->foc_motor_flux_linkage * speed_abs;
+			const float v_max = ONE_BY_SQRT3 * conf_now->l_max_duty * state_now->v_bus;
+			const float i_fw_need = bemf > v_max ? (bemf - v_max) / (motor_now->p_ld * speed_abs) : 0.0;
+			const float i_fw_target = fminf(i_fw_need, conf_now->foc_fw_current_max);
+			utils_step_towards((float*)&motor_now->m_i_fw_set, i_fw_target, dt * 20.0);
+			// Down with the speed at once, as after leaving 1-DOF the ramp held the d axis current from six-step
+			// until long after the motor stopped.
+			motor_now->m_i_fw_set = fminf(motor_now->m_i_fw_set, i_fw_need);
 		}
 
 		// The currents are only changed when field weakening is active
@@ -4148,7 +4157,11 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 #else
 		const float duty_mag = NORM2_f(state_now->mod_d, state_now->mod_q);
 #endif
-		const float duty = duty_mag * motor_now->p_duty_norm; // p_duty_norm = TWO_BY_SQRT3 / p_overmod_radius
+		// Scaled as max_duty is applied below l_max_duty, so that duty cycle control continues at the same
+		// voltage when it leaves the ramp-down controller, which runs at l_max_duty. Scaled by the radius
+		// instead, braking from high speed read about 0.65 of the duty cycle and then limited the voltage
+		// far below the back-EMF.
+		const float duty = fminf(duty_mag * motor_now->p_duty_norm, conf_now->l_max_duty);
 		state_now->duty_now = state_now->vq < 0.0f ? -duty : duty;
 	}
 
@@ -5155,7 +5168,9 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	// Calculate the max length of the voltage space vector without overmodulation.
 	// Is simply 1/sqrt(3) * v_bus. See https://microchipdeveloper.com/mct5001:start. Adds margin with max_duty.
 	const float v_lin = ONE_BY_SQRT3 * max_duty * state_m->v_bus;
-	const float max_v_mag = v_lin * motor->p_overmod_radius;
+	// The radius is for the hexagon at l_max_duty. Below that nothing is clipped, so the factor itself is the radius.
+	const float max_v_mag = v_lin * (max_duty < conf_now->l_max_duty ?
+			fminf(conf_now->foc_overmod_factor, FOC_OVERMOD_MAX_CURRENT_CTRL) : motor->p_overmod_radius);
 
 	if (!foc_1dof_update(motor, dt, v_lin)) {
 		control_2dof(motor, dt, max_v_mag, Ierr_d, Ierr_q, use_flux);
