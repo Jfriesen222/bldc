@@ -15,7 +15,7 @@
 static uint8_t wire[520];
 
 // Wire bytes of the stock configuration, where the HFI fields start.
-#define STOCK_LEN 495
+#define STOCK_LEN 444
 
 int main(void) {
 	mc_configuration c = {0};
@@ -37,7 +37,7 @@ int main(void) {
 	c.foc_hfi_sat_floor = 30;
 	assert(confgenerator_serialize_mcconf(wire, &c) == HFI_MCCONF_LEN);
 	assert(wire[STOCK_LEN] == 1 && wire[STOCK_LEN + 3] == 0xf5 && wire[STOCK_LEN + 4] == 0x8d && wire[STOCK_LEN + 5] == 0xfe &&
-			wire[STOCK_LEN + 6] == 0xbb && wire[STOCK_LEN + 7] == 60 && wire[149] == 10);
+			wire[STOCK_LEN + 6] == 0xbb && wire[STOCK_LEN + 7] == 60 && wire[106] == 10);
 	assert(HFI_MCCONF_LEN + 3 <= sizeof(wire) && wire[HFI_MCCONF_LEN - 1] == 121);
 	mc_configuration copy = {0};
 	assert(confgenerator_deserialize_mcconf(wire, &copy));
@@ -71,8 +71,8 @@ int main(void) {
 			!c.foc_hfi_sat_cross[0] && !c.foc_hfi_sat_cross[1] && !c.foc_hfi_sat_slot && c.foc_flux_lq == MCCONF_FOC_FLUX_LQ);
 	printf("HFI   %d wire bytes, signature %u. Range checks passed.\n", HFI_MCCONF_LEN, (unsigned)MCCONF_SIGNATURE);
 #else
-	assert(MCCONF_SIGNATURE == 319406124 && confgenerator_serialize_mcconf(wire, &c) == STOCK_LEN);
-	printf("Stock %d wire bytes, signature %u.\n", STOCK_LEN, MCCONF_SIGNATURE);
+	assert(MCCONF_SIGNATURE == 3391417598 && confgenerator_serialize_mcconf(wire, &c) == STOCK_LEN);
+	printf("Stock %d wire bytes, signature %u.\n", STOCK_LEN, (unsigned)MCCONF_SIGNATURE);
 #endif
 	return 0;
 }
