@@ -35,6 +35,7 @@ struct hfi_fixture {
 	float bus;
 	float load; // Largest current for the measurement under load
 	float volts; // Voltage that drives that current, without the carrier
+	float carrier; // Voltage that this leaves the carrier
 	void *context;
 	int8_t prefer; // How the scans of this calibration find the rotor
 	// Execute one complete sequence. The caller owns the pattern until

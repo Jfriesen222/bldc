@@ -394,6 +394,10 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 	o.least = least * d->load;
 	o.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS);
 	s->open = true;
+	// The carrier is the unit of the measurement. It has to fit beside
+	// the voltage that drives the current.
+	s->volts = min_f(s->volts, d->carrier);
+	s->level = s->volts / s->amps_inv;
 	s->wave = (hfi_vec_t){1.f, 0.f};
 	s->skip = 3;
 	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};

@@ -719,7 +719,8 @@ __attribute__((cold)) void foc_calibration_execute(hfi_reply_t reply) {
 		mc_interface_lock();
 		hfi_fixture_t test = {.state = drive.est, .cfg = drive.cfg, .execute = execute,
 				.bus = mc_interface_get_input_voltage_filtered(), .load = drive.load,
-				.volts = CAL_OPEN_BASE * drive.span * drive.bus, .context = &drive};
+				.volts = CAL_OPEN_BASE * drive.span * drive.bus,
+				.carrier = (CAL_OPEN_SPAN - CAL_OPEN_BASE) * drive.span * drive.bus, .context = &drive};
 		if (op == CAL_CALIBRATE) {
 			code = hfi_calibrate(&test, &found);
 			drive.angle = drive.est->angle;
