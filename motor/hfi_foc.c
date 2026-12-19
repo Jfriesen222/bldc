@@ -116,6 +116,9 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	float dead = max_f(bus * c->foc_dt_us * 1e-6f / cfg->ld, 2.f * step);
 	cfg->run = clip_f(dead / max_f(1.f - cfg->ld / cfg->lq, .1f),
 			.01f * cfg->current, .12f * cfg->current);
+	// With more than a quarter of the bus the bridge runs out of room for
+	// it beside the voltage that drives the current.
+	cfg->run = min_f(cfg->run, .0625f * bus * cfg->dt / cfg->ld);
 }
 
 static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {
