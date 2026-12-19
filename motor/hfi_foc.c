@@ -326,13 +326,14 @@ static inline float torque_current(const motor_all_state_t *m) {
 }
 
 // Keep HFI until the back-EMF is comparable with the winding voltage drop.
-HFI_COLD_OS static float handover_speed(const hfi_foc_t *h, const motor_all_state_t *m) {
+static inline float handover_speed(const hfi_foc_t *h, const motor_all_state_t *m) {
 	float drop = min_f(fabsf(torque_current(m)) * h->r_inv_pm, HFI_FOC_HANDOVER_LIMIT);
 	return max_f(drop, h->crossover);
 }
 
 // Decide on V7 after writing PWM. Consume the decision at the next V0.
-HFI_COLD_OS static bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
+// With low side shunts this is part of the longest tracking interrupt.
+static inline bool transfer_ready(const hfi_foc_t *h, motor_all_state_t *m) {
 	float speed = fabsf(m->m_speed_est_fast);
 	float tracker = fabsf(h->sat.speed);
 	float threshold = handover_speed(h, m);
@@ -425,7 +426,8 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 		volts = h->cfg.startup;
 	} else {
 		// Some motors keep their saliency under load only with d current.
-		*id = s->bias * fabsf(*iq);
+		float q = fabsf(*iq);
+		*id = s->bias * q;
 	}
 	// Ride profiles can lower the SVM limit while we are injecting. Use
 	// the same voltage budget for the current controller and both pulses.
@@ -440,7 +442,8 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 	st->max_duty = clamp_abs_f(st->max_duty, limit);
 }
 
-HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
+// norm is 1.5 over the bus voltage, which the current controller has.
+HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm, uint32_t duty[3]) {
 	const motor_state_t *st = &m->m_motor_state;
 	float bx = st->mod_alpha_raw, by = st->mod_beta_raw;
 	float mag = sqrtf(bx * bx + by * by);
@@ -448,7 +451,7 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 	float bus = st->v_bus;
 	float room = (h->ceiling_s3 - mag) * (bus * (2.f / 3.f));
 	hfi_vec_t mod;
-	if (UTILS_UNLIKELY(!hfi_sat_pulse_mod(&h->sat, &h->cfg, &mod, &h->next, room, 1.5f / bus, bx, by,
+	if (UTILS_UNLIKELY(!hfi_sat_pulse_mod(&h->sat, &h->cfg, &mod, &h->next, room, norm, bx, by,
 			st->phase_cos, st->phase_sin))) {
 		return false;
 	}
@@ -459,6 +462,7 @@ HFI_ICODE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, uint32_t d
 HFI_ICODE void hfi_foc_voltage_v7(hfi_foc_t *h, motor_all_state_t *m, uint32_t duty[3]) {
 	foc_svm(h->next.x, h->next.y, m, duty, duty + 1, duty + 2);
 }
+
 
 HFI_ICODE void hfi_foc_seven(hfi_foc_t *h, motor_all_state_t *m, const float abc[3]) {
 	if (abc) {

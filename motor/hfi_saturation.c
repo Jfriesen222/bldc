@@ -141,8 +141,10 @@ static inline __attribute__((always_inline)) uint32_t shuffle(uint32_t n) {
 HFI_COLD_OS static hfi_vec_t scan_unit(uint32_t order, unsigned m) {
 	unsigned k = m >> 1;
 	unsigned line = (order + k * (2u * (order >> 3 & 3u) + 1u)) & 7u;
-	unsigned end = (m ^ order >> (8u + k)) & 1u;
-	return unit((line + 8u * end) * (2.f * (float)M_PI / DIRECTIONS));
+	unsigned n = line + 8u * ((m ^ order >> (8u + k)) & 1u);
+	// The tables hold 32 points of a turn.
+	n *= 32u / DIRECTIONS;
+	return (hfi_vec_t){utils_tab_cos_32_1[n], utils_tab_sin_32_1[n]};
 }
 
 // One direction is width PWM periods of voltage and as many of the
@@ -175,10 +177,23 @@ HFI_COLD_OS static void scan_direction(hfi_sat_t *s, unsigned m, hfi_vec_t end) 
 	accumulate(&s->part[1], mul(r, conj_v(u2)));
 }
 
+// The unit vector at half the angle of v, within a quarter turn of the x
+// axis. The larger of its components comes from the root, the other from
+// sin 2a = 2 sin a cos a.
+HFI_COLD_OS static hfi_vec_t half(hfi_vec_t v) {
+	float r = sqrtf(dot(v, v));
+	if (!(r > 0.f)) {
+		return (hfi_vec_t){1.f, 0.f};
+	}
+	float large = sqrtf(.5f + .5f * fabsf(v.x) / r);
+	float small = .5f * v.y / (r * large);
+	return v.x >= 0.f ? (hfi_vec_t){large, small} : (hfi_vec_t){fabsf(small), v.y < 0.f ? -large : large};
+}
+
 // After each sweep project its pole onto the line found so far. The
 // spread between sweeps is the noise of that projection.
 HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t now) {
-	hfi_vec_t d = unit(.5f * utils_fast_atan2_call(s->sum[1].y, s->sum[1].x));
+	hfi_vec_t d = half(s->sum[1]);
 	if (s->sweep && dot(d, s->axis) < 0.f) {
 		d = (hfi_vec_t){-d.x, -d.y};
 	}
@@ -194,8 +209,9 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	if (n < s->sweeps) {
 		return true;
 	}
-	float pole = s->pole / n;
-	float variance = (s->pole_sq / n - pole * pole) / (n - 1);
+	float inv = 1.f / n;
+	float pole = s->pole * inv;
+	float variance = (s->pole_sq * inv - pole * pole) / (n - 1);
 	s->snr = fabsf(pole) / sqrtf(variance + 1e-12f * c->current * c->current);
 	if (!s->raw && s->snr < POLE_CONFIDENCE) {
 		if (s->share < 1.f) {
@@ -214,11 +230,12 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 		s->status = HFI_INCONCLUSIVE;
 		return false;
 	}
-	float inv = 1.f / (DIRECTIONS * n);
+	inv *= 1.f / DIRECTIONS;
 	float g0 = s->sum[0].x * inv;
 	float g2 = sqrtf(dot(s->sum[1], s->sum[1])) * inv;
 	float gd = g0 + g2, gq = g0 - g2;
-	if (!(gq > .02f * s->share * c->current && g2 > .004f * g0)) {
+	const float line = .004f;
+	if (!(gq > .02f * s->share * c->current && g2 > line * g0)) {
 		s->status = HFI_NO_RESPONSE;
 		return false;
 	}
@@ -326,7 +343,8 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 		if (UTILS_LIKELY(level > .25f * s->level)) {
 			// What the carrier draws across itself, less what it draws
 			// there with the estimate on the pole.
-			float err = clamp_abs_f((eq / level - weight * s->cross) * s->gain, .2f);
+			float seen = eq / level;
+			float err = clamp_abs_f((seen - weight * s->cross) * s->gain, .2f);
 			angle += s->kp * err;
 			s->speed = clamp_abs_f(s->speed + s->ki * err, HFI_SAT_MAX_SPEED);
 			s->miss = 0;

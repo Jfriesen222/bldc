@@ -5199,7 +5199,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #ifdef HFI_SAT_FOC
 	if (sat->injecting) {
 		uint32_t pwm[3];
-		if (!hfi_foc_voltage_v0(sat, motor, pwm)) {
+		if (!hfi_foc_voltage_v0(sat, motor, voltage_normalize, pwm)) {
 #ifdef HW_HAS_DUAL_MOTORS
 			hfi_stop(motor != &m_motor_1);
 #else
