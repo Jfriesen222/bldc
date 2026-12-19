@@ -32,6 +32,7 @@ typedef struct {
 	float coast_time, coast_turn;
 	float ceiling_s3, crossover, r_inv_pm, mod_mag;
 	float least; // d current that stays without q current
+	float step; // Amps in one step of the current measurement
 	uint16_t rising; // Periods left for it to rise before the estimate goes on
 	bool still; // Started with a scan, at rest
 	hfi_sat_t sat;

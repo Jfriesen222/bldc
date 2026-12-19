@@ -80,6 +80,7 @@ static void configure_run(run_t *r) {
 	timers[i] = (TIM_TypeDef){.ARR = m->p_svm_top};
 	timers[i].CCR1 = timers[i].CCR2 = timers[i].CCR3 = m->p_svm_top / 2;
 	hfi_foc_reset(M_SAT(m));
+	M_SAT(m)->step = shunt_step;
 	mcpwm_foc_stop_pwm(i);
 	// Demand reachable by the measured motor at the selected load.
 	float lq = c->foc_motor_l + .5f * c->foc_motor_ld_lq_diff;

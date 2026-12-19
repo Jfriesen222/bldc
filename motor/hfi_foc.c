@@ -102,7 +102,7 @@ static hfi_cal_t profile(const mc_configuration *c) {
 }
 
 // The measurements that the pulse levels and the tracker were set up for.
-HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m) {
+HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m, float step) {
 	const mc_configuration *c = m->m_conf;
 	*cfg = (hfi_settings_t){.dt = m->p_dt, .current = c->foc_hfi_sat_current, .ld = m->p_ld, .lq = m->p_lq,
 			.flux = c->foc_motor_flux_linkage, .resistance = c->foc_motor_r, .low_side = HFI_SAT_LOW_SIDE};
@@ -110,9 +110,10 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	hfi_sat_defaults(cfg, bus);
 	// Tracking takes less carrier than the calibration. A phase current
 	// that changes sign moves the current by what the bus drives through
-	// Ld in the dead time. The carrier stands above that by as much as
+	// Ld in the dead time, and the converter measures in steps. The
+	// carrier stands above that and above two of the steps by as much as
 	// the saliency is small, within 1 to 12 % of the calibration current.
-	float dead = bus * c->foc_dt_us * 1e-6f / cfg->ld;
+	float dead = max_f(bus * c->foc_dt_us * 1e-6f / cfg->ld, 2.f * step);
 	cfg->run = clip_f(dead / max_f(1.f - cfg->ld / cfg->lq, .1f),
 			.01f * cfg->current, .12f * cfg->current);
 }
@@ -149,7 +150,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 	const mc_configuration *c = m->m_conf;
 	hfi_settings_t *cfg = &h->cfg;
 	hfi_cal_t cal = profile(c);
-	settings(cfg, m);
+	settings(cfg, m, h->step);
 	if (!hfi_foc_supported(c, c->foc_f_zv) || !hfi_sat_valid(cfg, cal)) {
 		h->sat.status = HFI_BAD_CONFIG;
 		return false;

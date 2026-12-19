@@ -558,6 +558,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	memset((void*)&m_motor_1, 0, sizeof(motor_all_state_t));
 #ifdef HFI_SAT_FOC
 	hfi_foc_reset(M_SAT(&m_motor_1));
+	M_SAT(&m_motor_1)->step = FAC_CURRENT1;
 #endif
 	m_isr_motor = 0;
 
@@ -576,6 +577,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	memset((void*)&m_motor_2, 0, sizeof(motor_all_state_t));
 #ifdef HFI_SAT_FOC
 	hfi_foc_reset(M_SAT(&m_motor_2));
+	M_SAT(&m_motor_2)->step = FAC_CURRENT1_M2;
 #endif
 	m_motor_2.m_conf = conf_m2;
 	m_motor_2.m_state = MC_STATE_OFF;
