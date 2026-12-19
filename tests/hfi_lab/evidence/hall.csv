@@ -1,3 +1,0 @@
-board,firmware,motor,current_A,detect_status,hall0,hall1,hall2,hall3,hall4,hall5,hall6,hall7,config_equal,final_duty,final_erpm,final_fault
-60_MK3,8.0,6374,2,1,255,255,255,255,255,199,255,255,1,0,0,0
-60_MK3,8.0,6374,10,0,255,163,26,192,90,125,63,255,1,0,0,0
