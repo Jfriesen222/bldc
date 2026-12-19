@@ -328,7 +328,8 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 #ifdef HFI_LAB_LOW_SIDE
 	inv->low_side = true;
 #endif
-	inv->bus = cfg->bus;
+	// The controllers are used at 50 V and above, also for small motors.
+	inv->bus = fmax(cfg->bus, 50.);
 	// Default settings use the same voltage scale. The pulse shape,
 	// actual current ripple and dissipation differ between carriers.
 	// The configured inductances follow the 0.9 multiplier in detection.
@@ -337,7 +338,7 @@ void prepare(const job_t *j, plant_t *p, setup_t *s) {
 			.lq = .9 * m->lq,
 			.pm = drift ? .00416 : m->pm, // Preserve the original measurement after remanence changes.
 			.max_current = m->rated,
-			.bus = cfg->bus,
+			.bus = inv->bus,
 			.f_zv = drive_rate(cfg->zv, j->freq),
 			.samples = 16,
 			.start_count = 0,

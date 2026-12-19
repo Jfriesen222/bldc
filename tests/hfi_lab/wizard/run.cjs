@@ -28,7 +28,7 @@ const { values: args } = parseArgs({
 const low = args.layout === 'low';
 const hz = Number(args.hz || (low ? 30000 : 40000));
 const offset = Number(args.seed);
-const buses = { fleet: null, pack: 48, bench: 23.5 };
+const buses = { fleet: null, pack: 50, bench: 23.5 };
 if (
 	!(low || args.layout === 'phase') ||
 	!(low ? [20000, 23000, 30000] : [20000, 23000, 30000, 40000]).includes(hz) ||
