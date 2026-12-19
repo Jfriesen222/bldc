@@ -411,20 +411,33 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 	return true;
 }
 
+// How far each phase current is below where a half period began, or above
+// where it ends, at its own edge. A phase current falls for as long as
+// another phase is high and it is not.
+static inline void edge_turn(hfi_vec_t v, float scale, float *d) {
+	float h = .8660254f * v.y, ab = 1.5f * v.x - h, bc = 2.f * h, ca = -1.5f * v.x - h;
+	d[0] = scale * (max_f(-ab, 0.f) + max_f(ca, 0.f));
+	d[1] = scale * (max_f(ab, 0.f) + max_f(-bc, 0.f));
+	d[2] = scale * (max_f(bc, 0.f) + max_f(-ca, 0.f));
+}
+
 // The carrier flux that the dead time took since the last V0. A phase
-// holds its voltage through the dead time for as long as its current
-// flows: with positive current it rises late, with negative it falls late.
-// The phases rise while the first half of the carrier flux turns the
-// current and fall during the second, so each edge meets about half of
-// that turn. Where a phase current is near zero the carrier decides its
-// sign, and without this the estimate sticks to that phase.
+// holds its voltage through the dead time unless its current moves the
+// charge of its node to the other rail in that time: it rises late unless
+// that much current flows in, and falls late unless it flows out. The
+// phases rise during the first half period and fall during the second,
+// each at the lowest and at the highest current that the half has for it.
+// So where the carrier turns a phase current around, neither edge waits,
+// and with the current of the middle of each half instead the estimate
+// sticks to the phase whose current crosses zero.
 static inline hfi_vec_t dead_flux(const hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) {
-	float half = .5f * s->ripple, k = c->hold_inv;
-	hfi_vec_t r = {k * (s->last.x + half * s->b.x), .8660254f * k * (s->last.y + half * s->b.y)};
-	hfi_vec_t f = {k * (i.x - half * s->a.x), .8660254f * k * (i.y - half * s->a.y)};
-	float pa = clamp_abs_f(r.x, 1.f) + clamp_abs_f(f.x, 1.f);
-	float pb = clamp_abs_f(r.y - .5f * r.x, 1.f) + clamp_abs_f(f.y - .5f * f.x, 1.f);
-	float pc = clamp_abs_f(-r.y - .5f * r.x, 1.f) + clamp_abs_f(-f.y - .5f * f.x, 1.f);
+	float k = c->hold_inv, third = k * s->ripple * (1.f / 3.f), r[3], f[3];
+	edge_turn(s->b, third, r);
+	edge_turn(s->a, third, f);
+	float lx = k * s->last.x, lh = .8660254f * k * s->last.y, ix = k * i.x, ih = .8660254f * k * i.y;
+	float pa = clamp_abs_f(lx - r[0] + .5f, 1.f) + clamp_abs_f(ix + f[0] - .5f, 1.f);
+	float pb = clamp_abs_f(lh - .5f * lx - r[1] + .5f, 1.f) + clamp_abs_f(ih - .5f * ix + f[1] - .5f, 1.f);
+	float pc = clamp_abs_f(-lh - .5f * lx - r[2] + .5f, 1.f) + clamp_abs_f(-ih - .5f * ix + f[2] - .5f, 1.f);
 	return (hfi_vec_t){s->dead * (2.f * pa - pb - pc), 1.7320508f * s->dead * (pb - pc)};
 }
 

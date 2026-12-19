@@ -101,6 +101,11 @@ static hfi_cal_t profile(const mc_configuration *c) {
 	return cal;
 }
 
+// The charge that takes a phase node from one rail to the other, in
+// coulombs, for the bridges this runs on. The dead-time compensation
+// changes little from three quarters of this to nearly twice.
+#define NODE_CHARGE 1.8e-7f
+
 // The measurements that the pulse levels and the tracker were set up for.
 HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m, float step) {
 	const mc_configuration *c = m->m_conf;
@@ -120,10 +125,10 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	// With more than a quarter of the bus the bridge runs out of room for
 	// it beside the voltage that drives the current.
 	cfg->run = min_f(cfg->run, .0625f * bus * cfg->dt / cfg->ld);
-	// A phase current that the bus stops within twice the dead time does
-	// not hold the phase through all of it.
+	// A current that moves the charge of a phase node within the dead
+	// time does not leave the phase waiting through it.
 	cfg->dead = blank / cfg->dt;
-	cfg->hold_inv = blank > 0.f ? cfg->ld / (2.f * bus * blank) : 0.f;
+	cfg->hold_inv = blank * (1.f / NODE_CHARGE);
 }
 
 static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {

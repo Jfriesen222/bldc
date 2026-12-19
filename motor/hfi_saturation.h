@@ -63,7 +63,7 @@ typedef struct {
 	// Scan volts, carrier amps and tracking gain. See hfi_sat_defaults.
 	float startup, run, gain;
 	// Dead time as a part of the period, and one over the phase current
-	// that lasts through all of it.
+	// that moves the charge of its node in that time.
 	float dead, hold_inv;
 	uint8_t width; // PWM periods in half a scan pulse
 	bool low_side;
