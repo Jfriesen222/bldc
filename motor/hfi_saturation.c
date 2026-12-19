@@ -265,7 +265,8 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	float g2 = sqrtf(dot(s->sum[1], s->sum[1])) * inv;
 	float gd = g0 + g2, gq = g0 - g2;
 	// The saliency is 2 g2 / g0.
-	if (!(gq > .02f * s->share * c->current && g2 > .0016f * g0)) {
+	// A rotor found by its pole vector needs no line.
+	if (!(gq > .02f * s->share * c->current && (s->polar || g2 > .0016f * g0))) {
 		// Saturation makes the saliency of a round rotor, and the quiet
 		// scan has less of it. Start over with all of the voltage.
 		if (!s->raw && s->share < 1.f && gq > .02f * s->share * c->current) {

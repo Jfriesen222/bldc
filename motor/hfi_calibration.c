@@ -510,7 +510,7 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (s->snr < HFI_SAT_POLE_CONFIDENCE) {
 		return HFI_CAL_AMBIGUOUS;
 	}
-	if (s->saliency < CAL_WEAKEST) {
+	if (!s->polar && s->saliency < CAL_WEAKEST) {
 		return HFI_CAL_WEAK;
 	}
 	if (flip) {
