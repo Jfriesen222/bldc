@@ -31,6 +31,14 @@ typedef struct {
 	hfi_vec_t lag, terminal[3]; // Terminal voltages while coasting
 	float coast_time, coast_turn;
 	float ceiling_s3, crossover, r_inv_pm, mod_mag;
+#ifdef HFI_TRY_SIGN
+	float least; // d current that stays without q current
+	uint16_t rising; // Periods left for it to rise before the estimate goes on
+	bool still; // Started with a scan, at rest
+#endif
+#ifdef HFI_TRY_FLOOR
+	float floor, floor_rise; // Least d current, and its rise per amp of q current
+#endif
 	hfi_sat_t sat;
 } hfi_foc_t;
 

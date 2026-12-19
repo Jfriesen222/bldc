@@ -124,6 +124,9 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		out[8] = 1;
 		out[9] = found->invert;
 		vals[0] = found->load;
+#ifdef HFI_TRY_SIGN
+		vals[1] = 100.f * found->floor;
+#endif
 		vals[2] = drive.cfg->current;
 		vals[7] = 100.f * found->bias;
 		for (int k = 0; k < HFI_SAT_POINTS; k++) {
