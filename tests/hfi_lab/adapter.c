@@ -380,7 +380,6 @@ static void setup_board(setup_t s) {
 		c->l_max_vin = 55.f;
 		c->l_temp_fet_start = 85.f;
 		c->l_abs_current_max = 100.f;
-		c->foc_hfi_sat_scale = 100;
 	}
 	board = &boards[thread - 1];
 }

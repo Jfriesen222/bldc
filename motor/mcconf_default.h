@@ -469,11 +469,11 @@
 #ifndef MCCONF_FOC_HFI_SAT_BIAS
 #define MCCONF_FOC_HFI_SAT_BIAS			0 // d current in percent of the q current
 #endif
+#ifndef MCCONF_FOC_HFI_SAT_FLOOR
+#define MCCONF_FOC_HFI_SAT_FLOOR		0 // Least d current in percent of the load current
+#endif
 #ifndef MCCONF_FOC_HFI_SAT_CURRENT
 #define MCCONF_FOC_HFI_SAT_CURRENT		0.0 // Calibration current, zero without a calibration
-#endif
-#ifndef MCCONF_FOC_HFI_SAT_SCALE
-#define MCCONF_FOC_HFI_SAT_SCALE		100 // Tracking carrier in percent of the automatic level
 #endif
 #ifndef MCCONF_FOC_FLUX_LQ
 // The stock measurement gives about 90 percent of the unsaturated Lq

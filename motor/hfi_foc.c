@@ -94,7 +94,7 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 
 static hfi_cal_t profile(const mc_configuration *c) {
 	hfi_cal_t cal = {.invert = c->foc_hfi_sat_invert, .bias = .01f * c->foc_hfi_sat_bias,
-			.load = c->foc_hfi_sat_load};
+			.floor = .01f * c->foc_hfi_sat_floor, .load = c->foc_hfi_sat_load};
 	for (int k = 0; k < HFI_SAT_POINTS; k++) {
 		cal.cross[k] = .01f * c->foc_hfi_sat_cross[k];
 	}
@@ -113,14 +113,13 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	// Ld in the dead time. The carrier stands above that by as much as
 	// the saliency is small, within 1 to 12 % of the calibration current.
 	float dead = bus * c->foc_dt_us * 1e-6f / cfg->ld;
-	cfg->scale = .01f * c->foc_hfi_sat_scale;
-	cfg->run = cfg->scale * clip_f(dead / max_f(1.f - cfg->ld / cfg->lq, .1f),
+	cfg->run = clip_f(dead / max_f(1.f - cfg->ld / cfg->lq, .1f),
 			.01f * cfg->current, .12f * cfg->current);
 }
 
 static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {
 	hfi_cal_t now = profile(c);
-	return cal->invert == now.invert && cal->bias == now.bias && cal->load == now.load &&
+	return cal->invert == now.invert && cal->bias == now.bias && cal->floor == now.floor && cal->load == now.load &&
 			!memcmp(cal->cross, now.cross, sizeof(now.cross));
 }
 
@@ -137,7 +136,7 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
 			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 && cfg->dt == m->p_dt &&
 			cfg->ld == ld && cfg->lq == lq && cfg->current == c->foc_hfi_sat_current &&
-			cfg->scale == .01f * c->foc_hfi_sat_scale && same_profile(cal, c)) {
+			same_profile(cal, c)) {
 		return true;
 	}
 	h->scanned = false;

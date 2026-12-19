@@ -62,7 +62,6 @@ typedef struct {
 	float dt, current, ld, lq, flux, resistance;
 	// Scan volts, carrier amps and tracking gain. See hfi_sat_defaults.
 	float startup, run, gain;
-	float scale; // Share of the tracking carrier that the user asks for
 	uint8_t width; // PWM periods in half a scan pulse
 	bool low_side;
 } hfi_settings_t;

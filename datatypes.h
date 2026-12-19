@@ -528,7 +528,7 @@ typedef struct {
 	// 75 and 100 % of that current
 	float foc_hfi_sat_cross[4];
 	uint8_t foc_hfi_sat_bias; // d current in percent of the q current
-	uint8_t foc_hfi_sat_scale; // Tracking carrier in percent of the automatic level, 50 to 200
+	uint8_t foc_hfi_sat_floor; // Least d current in percent of the load current
 	uint8_t foc_hfi_sat_invert; // Keep the received byte to reject values other than 0 or 1
 #endif
 #if defined(HFI_SAT_FOC) || defined(FOC_FLUX_OBSERVER)

@@ -134,6 +134,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		out[8] = !flux;
 		out[9] = c->foc_hfi_sat_invert != 0;
 		vals[0] = c->foc_hfi_sat_load;
+		vals[1] = c->foc_hfi_sat_floor;
 		vals[2] = c->foc_hfi_sat_current;
 		vals[7] = c->foc_hfi_sat_bias;
 		for (int k = 0; k < HFI_SAT_POINTS; k++) {

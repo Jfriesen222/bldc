@@ -68,7 +68,6 @@ static void setup(float angle, int rate, int observer) {
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	c->foc_hfi_sat_current = 31.f;
 	set_cross(c, .055321831f);
-	c->foc_hfi_sat_scale = 100;
 	c->foc_current_kp = .03f;
 	c->foc_current_ki = 50.f;
 	c->foc_sl_erpm_hfi = 3000;
@@ -685,7 +684,6 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	c->foc_hfi_sat_current = s.reference;
 	set_cross(c, cal.a);
 	c->foc_hfi_sat_invert = cal.invert;
-	c->foc_hfi_sat_scale = 100;
 	c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c->foc_observer_gain = 1e3f / SQ(s.pm);
 	c->foc_observer_gain_slow = MCCONF_FOC_OBSERVER_GAIN_SLOW;

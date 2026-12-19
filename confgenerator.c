@@ -14,8 +14,7 @@ static bool hfi_conf_valid(const mc_configuration *c) {
 			c->foc_observer_type <= FOC_OBSERVER_SATURATED_FLUX &&
 			c->foc_sat_comp_mode <= SAT_COMP_LAMBDA_AND_FACTOR &&
 			c->foc_hfi_sat_invert <= 1 && c->foc_hfi_sat_bias <= 100.f * HFI_SAT_BIAS_MAX &&
-			c->foc_hfi_sat_load >= 0.f &&
-			c->foc_hfi_sat_scale >= 50 && c->foc_hfi_sat_scale <= 200 &&
+			c->foc_hfi_sat_floor <= 100 && c->foc_hfi_sat_load >= 0.f &&
 			c->foc_flux_lq >= 35;
 }
 #endif
@@ -242,7 +241,7 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer[ind++] = conf->foc_hfi_sat_bias;
 	buffer_append_float16(buffer, conf->foc_hfi_sat_current, 10, &ind);
 	buffer_append_float16(buffer, conf->foc_hfi_sat_load, 10, &ind);
-	buffer[ind++] = conf->foc_hfi_sat_scale;
+	buffer[ind++] = conf->foc_hfi_sat_floor;
 	buffer[ind++] = conf->foc_flux_lq;
 #endif
 	// HFI end
@@ -607,7 +606,7 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->foc_hfi_sat_bias = buffer[ind++];
 	conf->foc_hfi_sat_current = buffer_get_float16(buffer, 10, &ind);
 	conf->foc_hfi_sat_load = buffer_get_float16(buffer, 10, &ind);
-	conf->foc_hfi_sat_scale = buffer[ind++];
+	conf->foc_hfi_sat_floor = buffer[ind++];
 	conf->foc_flux_lq = buffer[ind++];
 	if (ind != HFI_MCCONF_LEN || !hfi_conf_valid(conf)) {
 		return false;
@@ -979,7 +978,7 @@ void confgenerator_set_hfi_defaults(mc_configuration *conf) {
 	conf->foc_hfi_sat_bias = MCCONF_FOC_HFI_SAT_BIAS;
 	conf->foc_hfi_sat_current = MCCONF_FOC_HFI_SAT_CURRENT;
 	conf->foc_hfi_sat_load = MCCONF_FOC_HFI_SAT_LOAD;
-	conf->foc_hfi_sat_scale = MCCONF_FOC_HFI_SAT_SCALE;
+	conf->foc_hfi_sat_floor = MCCONF_FOC_HFI_SAT_FLOOR;
 	conf->foc_flux_lq = MCCONF_FOC_FLUX_LQ;
 }
 #endif

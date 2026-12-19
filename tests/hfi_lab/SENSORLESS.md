@@ -12,7 +12,7 @@ The [FOC checks](../../motor/hfi_foc.c) require V0 sampling at 20–30 kHz on du
 2. With the shaft unloaded, select **FOC → Sensorless → Flux observer calibration**. The result reports resistance, effective dead time and whether Lq was measured or estimated. Review and write the settings.
 3. For low-speed injection, use **FOC → HFI → Calibrate**. The wizard selects the method, magnetic polarity and response coefficients, then selects HFI Saturation under **General**. Review and write. Changing the motor or the HFI reference current requires a fresh HFI calibration.
 
-The flux wizard selects cross and back-EMF decoupling and Lambda and Factor compensation. It scales current-loop Ki with R to preserve Ki/R. It leaves the HFI profile and sensor mode alone. HFI method, polarity and coefficients are editable. Gain and carrier scale are the two optional tuning controls. A lower carrier setting can lose tracking.
+The flux wizard selects cross and back-EMF decoupling and Lambda and Factor compensation. It scales current-loop Ki with R to preserve Ki/R. It leaves the HFI profile and sensor mode alone. HFI method, polarity and coefficients are editable.
 
 The new observer adds one byte, `foc_flux_lq`, expressed as a percentage of the detected Lq. `foc_sat_comp` stores the fractional drop in secant Lq at the current where unsaturated q flux equals magnet linkage. Both numbers stay fixed when a current limit changes. The engineering image uses the HFI Lab 2 motor packet (508 serialized bytes, signature 780602785). The storage tests cover legacy settings and return to stock.
 
