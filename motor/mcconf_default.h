@@ -457,6 +457,9 @@
 #ifndef MCCONF_FOC_HFI_SAT_CROSS_2
 #define MCCONF_FOC_HFI_SAT_CROSS_2		0 // The part that grows with the square of the q current
 #endif
+#ifndef MCCONF_FOC_HFI_SAT_SLOT
+#define MCCONF_FOC_HFI_SAT_SLOT			0 // Percent that the slots of the stator add to it without load
+#endif
 #ifndef MCCONF_FOC_HFI_SAT_LOAD
 #define MCCONF_FOC_HFI_SAT_LOAD			0.0 // Largest current of the calibration under load
 #endif

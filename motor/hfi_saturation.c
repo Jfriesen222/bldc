@@ -32,6 +32,13 @@
 #define LOOP 1500.f
 // Flux steps this many times the carrier's are a change of load.
 #define OPEN_STEP 64.f
+// How much the slots add to the cross response at the largest q current
+// of the profile, a quarter of their turn ahead, for each part at rest.
+#define SLOT_LOAD .7f
+// The slot term turns six times as fast as the angle. Too much of it
+// against the saliency gives the angle loop places of its own to rest
+// at, so its size times the gain of the angle error stays below this.
+#define SLOT_MAX .123f
 
 static inline hfi_vec_t clarke(const float abc[3]) {
 	return (hfi_vec_t){(2.f * abc[0] - abc[1] - abc[2]) * (1.f / 3.f), (abc[1] - abc[2]) * ONE_BY_SQRT3};
@@ -113,6 +120,7 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	// current is smaller with a bias. The points span what is left.
 	s->bias = cal.bias;
 	s->q_inv = cal.load > 0.f ? 1.f / (cal.load * hfi_sat_span(cal.bias, cal.floor)) : 0.f;
+	s->cal.slot = clamp_abs_f(cal.slot, SLOT_MAX / s->gain);
 	float wn = LOOP * c->gain;
 	s->kp = 2.f * wn * c->dt / weight;
 	s->ki = wn * wn * c->dt / weight;
@@ -519,8 +527,13 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 		// A current somewhat above the calibrated one continues the
 		// profile.
 		float mag = min_f(fabsf(q), 1.25f);
-		float cross = mag * (s->cal.cross[0] + mag * s->cal.cross[1]);
-		s->cross = q < 0.f ? -cross : cross;
+		q = q < 0.f ? -mag : mag;
+		// The slots of the stator add a part that goes around six times
+		// in a turn of the rotor: the sine and cosine of three times
+		// twice the angle.
+		float c2 = u.x * u.x - u.y * u.y, s2 = 2.f * u.x * u.y, c4 = 4.f * c2 * c2;
+		s->cross = q * (s->cal.cross[0] + mag * s->cal.cross[1]) -
+				s->cal.slot * (s2 * (c4 - 1.f) + SLOT_LOAD * q * c2 * (c4 - 3.f));
 		w = u;
 	}
 	// From the opposite flux at V7 to this one at V0, and back. The

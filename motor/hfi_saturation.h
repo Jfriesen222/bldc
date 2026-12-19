@@ -55,6 +55,9 @@ typedef struct {
 	// draws along itself, is x (cross[0] + cross[1] x) with the q current
 	// at x parts of that current. It is odd in the q current.
 	float cross[HFI_SAT_TERMS];
+	// What the slots of the stator add to it without load, as the sine of
+	// six times the angle of the rotor
+	float slot;
 	float floor; // Least d current, as a part of load
 } hfi_cal_t;
 

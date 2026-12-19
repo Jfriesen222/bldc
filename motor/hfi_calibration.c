@@ -59,6 +59,11 @@
 // and the angles so far then have to do.
 #define CAL_PLACES 3
 #define CAL_PLACE 1.3963f
+// The carrier volts of a hold are averaged over this many seconds.
+#define CAL_STIFF .03f
+// The angles of the holds fit the slots with a cosine part below this share
+// of the sine part.
+#define CAL_SLOT_SINE .3f
 // A later scan may be this far from where the rotor was pulled to.
 #define CAL_PLACE_NEAR .87f
 // Sum of squared flux steps that a point needs.
@@ -128,11 +133,28 @@ static void turn_carrier(hfi_sat_t *s) {
 	s->skip = 3;
 }
 
+// How far a line is from an angle, and whether by its other end.
+static float fold(float off, bool *flip) {
+	utils_norm_angle_rad_call(&off);
+	*flip = fabsf(off) > .5f * (float)M_PI;
+	if (*flip) {
+		off += off > 0.f ? -(float)M_PI : (float)M_PI;
+	}
+	return off;
+}
+
+// What the end of a hold tells of the slots of the stator.
+typedef struct {
+	float lag; // The estimator's rotor past the current, times the saliency
+	float stiff; // Carrier volts for the ripple that they give
+} cal_hold_t;
+
 // A pull of the rotor to an angle.
 typedef struct {
 	float to, slow, mark;
 	float held; // Where the estimator had the rotor under the current
 	float slid; // How far the rotor went on without it
+	cal_hold_t hold;
 	bool blind; // The estimator does not see this rotor swing
 	int periods, still, fall;
 } cal_pull_t;
@@ -171,6 +193,10 @@ static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 	utils_norm_angle_rad_call(&ahead);
 	o->slow += d->cfg->dt * (1.f / CAL_AGO) * ahead;
 	utils_norm_angle_rad_call(&o->slow);
+	if (!o->fall) {
+		float stiff = s->volts / s->ripple;
+		o->hold.stiff = t == 0.f ? stiff : o->hold.stiff + d->cfg->dt * (1.f / CAL_STIFF) * (stiff - o->hold.stiff);
+	}
 	float level = t * (1.f / CAL_RAMP);
 	if (o->fall) {
 		level = 1.f - (o->periods - o->fall) * d->cfg->dt * (1.f / CAL_RAMP);
@@ -190,6 +216,10 @@ static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 		if ((!o->blind && quiet(o, d->cfg->dt)) || t > CAL_RAMP + CAL_HOLD) {
 			o->fall = o->periods;
 			o->held = o->slow;
+			if (!o->blind) {
+				bool flip;
+				o->hold.lag = fold(o->held - o->to, &flip) * s->saliency;
+			}
 			o->still = 0;
 		}
 	}
@@ -200,7 +230,7 @@ static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 }
 
 // slid is how far the rotor went on once the current was gone.
-static bool pull(hfi_fixture_t *d, float to, float *slid) {
+static bool pull(hfi_fixture_t *d, float to, float *slid, cal_hold_t *hold) {
 	hfi_sat_t *s = d->state;
 	cal_pull_t o = {.to = to};
 	// The scan before this pull found the rotor by its pole vector. The
@@ -213,6 +243,7 @@ static bool pull(hfi_fixture_t *d, float to, float *slid) {
 	bool done = d->execute(d, pull_step, &o);
 	s->open = false;
 	*slid = o.slid;
+	*hold = o.hold;
 	return done;
 }
 
@@ -424,16 +455,6 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 	return fit ? HFI_CAL_OK : HFI_CAL_FIT;
 }
 
-// How far a line is from an angle, and whether by its other end.
-static float fold(float off, bool *flip) {
-	utils_norm_angle_rad_call(&off);
-	*flip = fabsf(off) > .5f * (float)M_PI;
-	if (*flip) {
-		off += off > 0.f ? -(float)M_PI : (float)M_PI;
-	}
-	return off;
-}
-
 // How far the scan is from where the rotor should be. The rotor stayed
 // where it was pulled to, or it went on as the estimator saw, whichever
 // the scan is nearer to. The estimator can see a slide that was none.
@@ -446,6 +467,29 @@ static float place(float off, float *slid, bool *flip) {
 	*slid = 0.f;
 	*flip = other;
 	return stayed;
+}
+
+// The slots of the stator make both responses of the carrier swing six
+// times in a turn of the rotor: the one along the carrier as the cosine of
+// six times the angle, and the one across it, which the estimator takes
+// for an angle, as the sine. The holds are a third of that swing apart. A
+// rotor that cogs or sticks lags the current as well, which only the
+// angle shows. So the two must agree in sign, and the smaller one counts.
+static float slots(const cal_hold_t *hold, float to) {
+	float ls = 0.f, lc = 0.f, vc = 0.f, v = 0.f;
+	for (int i = 0; i < CAL_PLACES; i++) {
+		float at = 6.f * (to + i * CAL_PLACE), sn = sinf(at), cs = cosf(at);
+		ls -= hold[i].lag * sn;
+		lc += hold[i].lag * cs;
+		vc -= hold[i].stiff * cs;
+		v += hold[i].stiff;
+	}
+	float a = (2.f / CAL_PLACES) * ls, b = 2.f * vc / v;
+	// The sine alone fits the angles that the slots give.
+	if (fabsf(lc) > CAL_SLOT_SINE * fabsf(ls) || !(a * b > 0.f)) {
+		return 0.f;
+	}
+	return fabsf(a) < fabsf(b) ? a : b;
 }
 
 // Scan, pull the rotor to a known angle and scan again. The second scan
@@ -464,8 +508,9 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	utils_norm_angle_rad_call(&angle);
 	to = angle;
 	bool flip;
+	cal_hold_t hold[CAL_PLACES];
 	for (int i = 0;; i++) {
-		if (!pull(d, to, &slid)) {
+		if (!pull(d, to, &slid, &hold[0])) {
 			return HFI_CAL_ABORTED;
 		}
 		if (!scan(d)) {
@@ -551,7 +596,7 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	for (int i = 1; i < CAL_PLACES; i++) {
 		float next = angle + i * CAL_PLACE;
 		utils_norm_angle_rad_call(&next);
-		if (!pull(d, next + lead, &slid) || !scan(d)) {
+		if (!pull(d, next + lead, &slid, &hold[i]) || !scan(d)) {
 			return HFI_CAL_ABORTED;
 		}
 		bool other;
@@ -584,6 +629,8 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (!load_fit(&sum, cal.cross, &weakest)) {
 		return HFI_CAL_FIT;
 	}
+	// A rotor that the estimator did not follow tells nothing of the slots.
+	cal.slot = polar || sum.count < CAL_PLACES ? 0.f : slots(hold, to);
 	if (north * north < HFI_SAT_POLE_CONFIDENCE * HFI_SAT_POLE_CONFIDENCE * spread) {
 		return HFI_CAL_AMBIGUOUS;
 	}

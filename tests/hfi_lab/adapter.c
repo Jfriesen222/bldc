@@ -426,9 +426,9 @@ static void select_response(int rate, const char *name, float amps, double scale
 	for (int k = 0; k < 12; k++) {
 		vals[k] = buffer_get_float32_auto(response, &i);
 	}
-	printf("Motor %u %d Hz calibration %s %.1f A -> %u, bias %.0f %% cross %.1f %.1f %.1f %.1f %% at %.1f A (%u ms)\n",
+	printf("Motor %u %d Hz calibration %s %.1f A -> %u, bias %.0f %% cross %.1f %.1f %% slots %.1f %% at %.1f A (%u ms)\n",
 			thread, rate, name, (double)vals[2], response[8], (double)vals[7], (double)vals[8], (double)vals[9],
-			(double)vals[10], (double)vals[11], (double)vals[0], ms - start);
+			(double)vals[10], (double)vals[0], ms - start);
 	// The measurement under load reaches the whole current, with the carrier on top.
 	assert(fabsf(vals[2] - amps) < .01f && fabsf(vals[0] - amps) < .01f && plant.max_current < 1.25f * amps);
 	fflush(stdout);

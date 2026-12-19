@@ -114,8 +114,8 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	uint8_t out[12 + 4 * CAL_VALUES] = {COMM_HFI_SAT, 'H', 'F', 'I', 2, op, state, code};
 	// The first two values are the results of the flux measurement, or
 	// the load current of the profile and its least d current in percent.
-	// The bias and the terms of the cross response, in percent, follow
-	// the scan.
+	// The bias, the terms of the cross response and what the slots add to
+	// it, in percent, follow the scan.
 	float vals[CAL_VALUES] = {0};
 	if (flux && lq) {
 		vals[0] = lq[0];
@@ -131,6 +131,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		for (int k = 0; k < HFI_SAT_TERMS; k++) {
 			vals[8 + k] = 100.f * found->cross[k];
 		}
+		vals[10] = 100.f * found->slot;
 	} else if (op != CAL_CALIBRATE && hfi_foc_has_profile(c, FAC_CURRENT)) {
 		out[8] = !flux;
 		out[9] = c->foc_hfi_sat_invert != 0;
@@ -141,6 +142,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		for (int k = 0; k < HFI_SAT_TERMS; k++) {
 			vals[8 + k] = c->foc_hfi_sat_cross[k];
 		}
+		vals[10] = c->foc_hfi_sat_slot;
 	}
 	if (c->m_sensor_port_mode == SENSOR_PORT_MODE_HALL) {
 		out[10] = utils_read_hall(mc_interface_get_motor_thread() == 2, 0);

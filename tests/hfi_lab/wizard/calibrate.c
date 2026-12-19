@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
 	int op = !strcmp(argv[1], "flux") ? CAL_FLUX : CAL_CALIBRATE;
 	load_noise();
 	load_map("data/lrk.bin");
-	puts("motor,env,board,hz,op,code,mode,invert,load,b,current,angle,peak,estimate1,estimate2,bias,cross1,cross2,cross3,cross4,"
+	puts("motor,env,board,hz,op,code,mode,invert,load,b,current,angle,peak,estimate1,estimate2,bias,cross1,cross2,slot,spare,"
 	     "peak_true,ms,starts,map,adc,ret,wire");
 	char line[1280];
 	while (fgets(line, sizeof(line), stdin)) {

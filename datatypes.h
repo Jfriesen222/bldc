@@ -528,6 +528,9 @@ typedef struct {
 	// at that current: the part that grows with the q current and the
 	// part that grows with its square
 	float foc_hfi_sat_cross[2];
+	// Percent that the slots of the stator add to it without load, as the
+	// sine of six times the angle of the rotor
+	float foc_hfi_sat_slot;
 	uint8_t foc_hfi_sat_bias; // d current in percent of the q current
 	uint8_t foc_hfi_sat_floor; // Least d current in percent of the load current
 	uint8_t foc_hfi_sat_invert; // Keep the received byte to reject values other than 0 or 1
