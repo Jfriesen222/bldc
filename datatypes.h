@@ -232,16 +232,6 @@ typedef enum {
 	SENSOR_PORT_MODE_PWM_ABI_INVERTED,
 } sensor_port_mode;
 
-typedef struct {
-	float cycle_int_limit;
-	float cycle_int_limit_running;
-	float cycle_int_limit_max;
-	float comm_time_sum;
-	float comm_time_sum_min_rpm;
-	int32_t comms;
-	float time_at_comm;
-} mc_rpm_dep_struct;
-
 typedef enum {
 	DRV8301_OC_LIMIT = 0,
 	DRV8301_OC_LATCH_SHUTDOWN,
@@ -1291,7 +1281,6 @@ typedef struct {
 	float rpm;
 	int tacho;
 	int cycles_running;
-	int comm_step;
 	float temperature;
 	int drv8301_faults;
 	const char *info_str;
