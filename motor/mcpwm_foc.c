@@ -68,7 +68,7 @@ FOC_CCMRAM static volatile int m_isr_motor;
 // secondary helpers can share the size optimization of the rest of FOC.
 // That goes for the helpers of the interrupt that are in RAM as well:
 // RAM is short, and what they save is the calls into flash.
-#if defined(HFI_SAT_FOC) && defined(__GNUC__) && !defined(__clang__)
+#ifdef HFI_SAT_FOC
 #define FOC_AUX __attribute__((optimize("Os", "no-align-functions")))
 #else
 #define FOC_AUX

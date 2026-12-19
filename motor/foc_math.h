@@ -24,7 +24,7 @@
 #include "utils_math.h"
 #include "ema.h"
 #include "foc_1dof.h"
-#if defined(FOC_FLUX_OBSERVER) && defined(USE_STDPERIPH_DRIVER)
+#ifdef FOC_FLUX_OBSERVER
 #include "hw.h" // Voltage timing depends on the shunt layout.
 #endif
 
@@ -551,14 +551,10 @@ static inline void foc_svm(float alpha, float beta, const motor_all_state_t *mot
 
 /**
  * foc_svm for the code that runs from RAM, which is short of space. All of that code calls
- * this one copy. The host tests have no RAM section and use foc_svm as it is.
+ * this one copy.
  */
-#ifdef USE_STDPERIPH_DRIVER
 void foc_svm_ram(float alpha, float beta, const motor_all_state_t *motor,
 		uint32_t *tAout, uint32_t *tBout, uint32_t *tCout);
-#else
-#define foc_svm_ram foc_svm
-#endif
 
 /**
  * Limit the modulation to what foc_svm applies, without the rounding to timer counts.
@@ -858,11 +854,7 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	}
 	// The RAM for the interrupt code holds the flux observer, which is the one with the most work.
 	// The other observers are a call into flash, so that the slowest of them stays faster than it.
-#ifdef USE_STDPERIPH_DRIVER
 	foc_observer_update_legacy_call(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
-#else
-	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
-#endif
 }
 #endif
 

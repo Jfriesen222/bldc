@@ -1,18 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Placement attributes and float helpers shared by the HFI estimator and
-// the flux observer. Include after conf_general.h in firmware builds.
+// the flux observer. Include after conf_general.h.
 #ifndef HFI_MATH_H_
 #define HFI_MATH_H_
 
 #include <stdbool.h>
-
-// The host tests build these sources without the RAM code and CCM sections.
-#ifndef FOC_ICODERAM
-#define FOC_ICODERAM
-#endif
-#ifndef FOC_CCMRAM
-#define FOC_CCMRAM
-#endif
 
 // Interrupt code runs from RAM. RAM is short on two-motor controllers,
 // so the functions marked HFI_ICODE_SINGLE stay in flash there.
@@ -24,11 +16,7 @@
 #endif
 
 // Setup and mode changes, built for size even in objects built for speed.
-#if defined(__GNUC__) && !defined(__clang__)
 #define HFI_COLD_OS __attribute__((cold, optimize("Os", "no-align-functions")))
-#else
-#define HFI_COLD_OS __attribute__((cold))
-#endif
 
 // Forced inline, so that the interrupt makes no call for these in objects
 // that are built for size.

@@ -37,12 +37,8 @@ enum { CAL_CONFIG = 7, CAL_NOT_IDLE, CAL_TIMING, CAL_LIMIT, CAL_FAULT, CAL_TIMEO
 // The supply may move this far from its value at the start of a test.
 // Parts of the voltage range for the current under load alone, and for
 // that current and the carrier together.
-#ifndef CAL_OPEN_BASE
 #define CAL_OPEN_BASE (CAL_LOW_SIDE ? .40f : .65f)
-#endif
-#ifndef CAL_OPEN_SPAN
 #define CAL_OPEN_SPAN (CAL_LOW_SIDE ? .75f : .95f)
-#endif
 #define CAL_BUS_SAG .89f
 #define CAL_BUS_RISE 1.07f
 
