@@ -36,22 +36,19 @@
 // Friction or reluctance holds a rotor no further than this behind the
 // current. A line of largest response further away is not at the pole.
 #define CAL_BEHIND 1.2f
-// The q current sweeps between the load current of either sign while
-// the response is measured. It moves by this part of a step of the
-// profile in each period, or as fast as the voltage moves it: the
-// command waits while the current is further behind than CAL_LAG steps.
-#define CAL_SLOPE .25f
-#define CAL_LAG 1.5f
-// The current turns after CAL_STAY periods within this part of a step
-// from either end, or when it rose by less than CAL_STILL steps in as
-// many periods, and after CAL_HELD periods at the latest.
+// The q current reverses between either sign of each point of the
+// profile while the response is measured. A period counts where the
+// current moved by less than this part of a step.
 #define CAL_NEAR .4f
-#define CAL_STILL .1f
+// Periods at a point that give the rotor the momentum of a half wave,
+// the half waves after which the rotor comes to rest, and the periods
+// without q current at the start.
 #define CAL_STAY 6
-#define CAL_HELD (8 * CAL_STAY)
-// Periods that are measured at the least, until the top of the profile
-// has its steps, and the most that it may take.
-#define CAL_PERIODS 1600
+#define CAL_WAVES 3
+#define CAL_IDLE (4 * CAL_STAY)
+// Steps that a wave adds to its point when the current gets there.
+#define CAL_GROWN 8.f
+// The most periods that it may take.
 #define CAL_PERIODS_MAX 12000
 // Periods for the current to fall at the end.
 #define CAL_REST 12
@@ -95,13 +92,12 @@ typedef struct {
 	float step, bias;
 	float least; // d current that stays without q current
 	cal_bin_t idle; // The response without q current
-	float slope; // Steps of the profile in a period
 	float volts;
-	float ref, top; // Commanded q current and its turning point, in steps
-	float was; // The q current some periods ago
-	int way, rest, stay, held;
-	int waves, periods; // Half waves, and the periods that they took
-	bool last;
+	float moved, top; // Momentum that the rotor has from this point, and gets each way
+	float had; // Steps that the point had when it began
+	float was; // The q current a period ago
+	int level, way, waves, rest;
+	bool closing, done;
 	cal_bin_t bin[2][HFI_SAT_POINTS];
 } cal_load_t;
 
@@ -228,17 +224,33 @@ static inline hfi_vec_t conj_v(hfi_vec_t a) {
 	return (hfi_vec_t){a.x, -a.y};
 }
 
-// Sweep the q current up and down, with the carrier turning through all
-// directions. Each period is counted at the point of the profile nearest
-// to its current. A first and a last half wave of half the momentum
-// leave the rotor at rest and keep it from drifting in between.
+// Whether a point of the profile has its steps for either sign.
+static bool load_full(const cal_load_t *o, int level) {
+	return o->bin[0][level - 1].w > CAL_MIN_STEPS && o->bin[1][level - 1].w > CAL_MIN_STEPS;
+}
+
+// The steps that a point has for both signs together.
+static float load_steps(const cal_load_t *o, int level) {
+	return o->bin[0][level - 1].w + o->bin[1][level - 1].w;
+}
+
+// Reverse the q current between either sign of each point of the profile,
+// from the top down, with the carrier turning through all directions.
+// Each period is counted at the point nearest to its current. The
+// current reverses as fast as the voltage moves it, too fast for a free
+// rotor to follow, and once it has given the rotor as much momentum as it
+// took away: what CAL_STAY periods at the point give. A current that
+// stops short of the point, or is late, then takes as much longer, and
+// the rotor stays where it is. A slow current fills the points below on
+// its way, and those are left out.
 static hfi_drive_t load_step(hfi_fixture_t *d, void *pattern, int k) {
 	cal_load_t *o = pattern;
 	hfi_sat_t *s = d->state;
-	// The steps since the last period belong to the present current.
 	float q = (s->axis.x * s->current.y - s->axis.y * s->current.x) / o->step;
 	int n = (int)(fabsf(q) + .5f);
-	if (n <= HFI_SAT_POINTS) {
+	// The steps since the last period belong to the present current,
+	// unless it is on its way.
+	if (n <= HFI_SAT_POINTS && fabsf(q - o->was) < CAL_NEAR && !o->rest) {
 		cal_bin_t *b = n ? &o->bin[q < 0.f][n - 1] : &o->idle;
 		b->p.x += s->sum[0].x;
 		b->p.y += s->sum[0].y;
@@ -249,6 +261,7 @@ static hfi_drive_t load_step(hfi_fixture_t *d, void *pattern, int k) {
 		b->w += s->pole_sq;
 		b->at += s->pole_sq * fabsf(q);
 	}
+	o->was = q;
 	s->sum[0] = s->sum[1] = s->sum[2] = (hfi_vec_t){0};
 	s->pole_sq = 0.f;
 	if (o->rest) {
@@ -261,55 +274,45 @@ static hfi_drive_t load_step(hfi_fixture_t *d, void *pattern, int k) {
 		}
 		return (hfi_drive_t){.mode = HFI_OPEN, .volts = o->volts};
 	}
-	if (o->way * o->ref >= o->top) {
-		// A bridge that cannot quite reach the top must not hold the
-		// torque until it does. The rotor would run away.
-		if (!o->held) {
-			o->was = q;
-		}
-		o->stay += o->way * q > o->top - CAL_NEAR;
-		bool still = ++o->held % CAL_STAY == 0;
-		if (still) {
-			still = o->way * (q - o->was) < CAL_STILL;
-			o->was = q;
-		}
-		if (o->stay >= CAL_STAY || still || o->held >= CAL_HELD) {
-			o->way = -o->way;
-			o->stay = o->held = 0;
-		}
-	} else if (fabsf(o->ref - q) < CAL_LAG) {
-		float last = o->ref;
-		o->ref += o->way * o->slope;
-		if (o->way * o->ref > o->top) {
-			o->ref = o->way * o->top;
-		}
-		if (last * o->ref <= 0.f && last != 0.f) {
-			// The next half wave begins.
-			o->top = HFI_SAT_POINTS;
-			bool large = true;
-			if (o->last) {
-				o->ref = 0.f;
-				o->rest = CAL_REST;
-			} else if (large && o->way > 0 && k >= CAL_PERIODS && o->bin[0][HFI_SAT_POINTS - 1].w > CAL_MIN_STEPS &&
-					o->bin[1][HFI_SAT_POINTS - 1].w > CAL_MIN_STEPS) {
-				o->top = .7071f * HFI_SAT_POINTS;
-				o->last = true;
+	// Momentum that the rotor has from this point of the profile, in
+	// steps of the profile times periods.
+	o->moved += q;
+	float gone = o->way * o->moved;
+	if (o->level ? gone >= (o->closing ? 0.f : o->top) : k >= CAL_IDLE) {
+		if (!o->level || o->closing) {
+			// The rotor is at rest. A current that did not get to its
+			// point needs more momentum for that. The next point that
+			// needs steps begins with the sign that this one ended with.
+			int next = o->level ? o->level : HFI_SAT_POINTS;
+			float top = .5f * CAL_STAY * next;
+			if (o->level && !load_full(o, next)) {
+				top = load_steps(o, next) - o->had < CAL_WAVES * CAL_GROWN ? 2.f * o->top : o->top;
 			} else {
-				o->waves++;
-				o->periods = k;
+				while (next && (next == o->level || load_full(o, next))) {
+					top = .5f * CAL_STAY * --next;
+				}
 			}
+			o->done = !next;
+			o->level = next;
+			o->closing = false;
+			o->waves = 0;
+			o->moved = 0.f;
+			o->top = top;
+			o->had = next ? load_steps(o, next) : 0.f;
+		} else {
+			// Every few waves the rotor comes to rest.
+			o->way = -o->way;
+			o->closing = o->way > 0 && ++o->waves >= CAL_WAVES;
 		}
 	}
-	if (k >= CAL_PERIODS_MAX) {
-		o->ref = 0.f;
+	if (o->done || k >= CAL_PERIODS_MAX) {
 		o->rest = CAL_REST;
-		o->waves = 0;
+		return (hfi_drive_t){.mode = HFI_OPEN, .volts = o->volts};
 	}
 	// The d current follows the q current that flows, as it does in use.
 	float along = fabsf(q) < HFI_SAT_POINTS ? fabsf(q) : HFI_SAT_POINTS;
-	float id = o->bias * along * o->step;
-	id = max_f(id, o->least);
-	return (hfi_drive_t){.mode = HFI_OPEN, .id = id, .iq = o->ref * o->step, .volts = o->volts};
+	return (hfi_drive_t){.mode = HFI_OPEN, .id = max_f(o->bias * along * o->step, o->least),
+			.iq = o->way * o->level * o->step, .volts = o->volts};
 }
 
 // From d = G0 r + G2 conj(r), the two sums are P = G0 R + G2 W and
@@ -378,11 +381,8 @@ static bool load_fit(const cal_turn_t *sum, float *cross, float *weakest) {
 static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn_t *sum, float *weakest) {
 	static cal_load_t o;
 	hfi_sat_t *s = d->state;
-	o = (cal_load_t){.bias = bias, .way = 1, .slope = CAL_SLOPE, .volts = d->volts,
-			.top = .7071f * HFI_SAT_POINTS,
-			.step = d->load / (HFI_SAT_POINTS * sqrtf(1.f + bias * bias))};
-	o.least = least * d->load;
-	o.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS);
+	o = (cal_load_t){.bias = bias, .way = 1, .volts = d->volts, .least = least * d->load,
+			.step = d->load * hfi_sat_span(bias, least) * (1.f / HFI_SAT_POINTS)};
 	// The carrier is the unit of the measurement. It has to fit beside
 	// the voltage that drives the current.
 	s->volts = min_f(s->volts, d->carrier);
@@ -396,7 +396,7 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 	}
 	hfi_vec_t from = mul(s->axis, s->axis);
 	from.y = -from.y;
-	bool fit = o.waves > 2 && load_sum(&o, sum, weakest, from);
+	bool fit = o.done && load_sum(&o, sum, weakest, from);
 	if (fit) {
 		// What an estimate on the pole has along the profile, and
 		// without q current.

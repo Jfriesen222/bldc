@@ -488,6 +488,15 @@ void foc_calibration_adc(bool v7, const float *sample) {
 				vq *= most / mag;
 			}
 			base = (hfi_vec_t){cs * vd - sn * vq, sn * vd + cs * vq};
+			// The dead time takes a voltage from each phase, against its
+			// current. Without it a current that reverses stops short
+			// of where it was sent. The signs of the current that was
+			// asked for do not turn with the carrier.
+			float ia = cs * id - sn * iq, ib = sn * id + cs * iq;
+			float sa = SIGN(ia), sb = SIGN(-.5f * ia + SQRT3_BY_2 * ib), sc = SIGN(-.5f * ia - SQRT3_BY_2 * ib);
+			float lost = c->foc_dt_us * 1e-6f * c->foc_f_zv * (2.f / 3.f) * st->v_bus;
+			base.x += lost * (1.f / 3.f) * (2.f * sa - sb - sc);
+			base.y += lost * ONE_BY_SQRT3 * (sb - sc);
 			st->i_abs = sqrtf(norm2);
 			st->duty_now = SIGN(vq) * mag * (1.5f / st->v_bus) * m->p_duty_norm;
 		} else {
