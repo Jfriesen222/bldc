@@ -510,7 +510,10 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	utils_norm_angle_rad_call(&pole);
 	cal_turn_t sum = {0};
 	for (unsigned i = 0; i < sizeof(bias) / sizeof(bias[0]) && best < CAL_STRONG; i++) {
-		if (i > 2 && best >= CAL_ENOUGH) {
+		// A rotor found by its pole vector has only the saliency that the
+		// d current makes. What its slots add to the response turns the
+		// estimate the more the less of it there is.
+		if (i > 2 && !polar && best >= CAL_ENOUGH) {
 			break;
 		}
 		if (i) {
