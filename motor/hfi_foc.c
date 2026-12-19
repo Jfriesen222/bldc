@@ -113,12 +113,17 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	// Ld in the dead time, and the converter measures in steps. The
 	// carrier stands above that and above two of the steps by as much as
 	// the saliency is small, within 1 to 12 % of the calibration current.
-	float dead = max_f(bus * c->foc_dt_us * 1e-6f / cfg->ld, 2.f * step);
+	float blank = c->foc_dt_us * 1e-6f;
+	float dead = max_f(bus * blank / cfg->ld, 2.f * step);
 	cfg->run = clip_f(dead / max_f(1.f - cfg->ld / cfg->lq, .1f),
 			.01f * cfg->current, .12f * cfg->current);
 	// With more than a quarter of the bus the bridge runs out of room for
 	// it beside the voltage that drives the current.
 	cfg->run = min_f(cfg->run, .0625f * bus * cfg->dt / cfg->ld);
+	// A phase current that the bus stops within twice the dead time does
+	// not hold the phase through all of it.
+	cfg->dead = blank / cfg->dt;
+	cfg->hold_inv = blank > 0.f ? cfg->ld / (2.f * bus * blank) : 0.f;
 }
 
 static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {

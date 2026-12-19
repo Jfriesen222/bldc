@@ -62,6 +62,9 @@ typedef struct {
 	float dt, current, ld, lq, flux, resistance;
 	// Scan volts, carrier amps and tracking gain. See hfi_sat_defaults.
 	float startup, run, gain;
+	// Dead time as a part of the period, and one over the phase current
+	// that lasts through all of it.
+	float dead, hold_inv;
 	uint8_t width; // PWM periods in half a scan pulse
 	bool low_side;
 } hfi_settings_t;
@@ -103,6 +106,7 @@ typedef struct {
 	// and of the next two (a, next), in units of the carrier flux.
 	hfi_vec_t last, di, inc, a, b, next;
 	float ripple; // Carrier current along axis
+	float dead; // A sixth of the carrier flux that a phase loses in the dead time
 	float volts, level, amps_inv, kp, ki, gain;
 	float bias; // d current per unit of q current
 	float q_inv, profile[HFI_SAT_POINTS + 1]; // Points per amp, and cal.cross from zero current

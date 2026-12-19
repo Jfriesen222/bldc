@@ -412,6 +412,23 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 	return true;
 }
 
+// The carrier flux that the dead time took since the last V0. A phase
+// holds its voltage through the dead time for as long as its current
+// flows: with positive current it rises late, with negative it falls late.
+// The phases rise while the first half of the carrier flux turns the
+// current and fall during the second, so each edge meets about half of
+// that turn. Where a phase current is near zero the carrier decides its
+// sign, and without this the estimate sticks to that phase.
+static inline hfi_vec_t dead_flux(const hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t i) {
+	float half = .5f * s->ripple, k = c->hold_inv;
+	hfi_vec_t r = {k * (s->last.x + half * s->b.x), .8660254f * k * (s->last.y + half * s->b.y)};
+	hfi_vec_t f = {k * (i.x - half * s->a.x), .8660254f * k * (i.y - half * s->a.y)};
+	float pa = clamp_abs_f(r.x, 1.f) + clamp_abs_f(f.x, 1.f);
+	float pb = clamp_abs_f(r.y - .5f * r.x, 1.f) + clamp_abs_f(f.y - .5f * f.x, 1.f);
+	float pc = clamp_abs_f(-r.y - .5f * r.x, 1.f) + clamp_abs_f(-f.y - .5f * f.x, 1.f);
+	return (hfi_vec_t){s->dead * (2.f * pa - pb - pc), 1.7320508f * s->dead * (pb - pc)};
+}
+
 HFI_ICODE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]) {
 	hfi_vec_t i = clarke(abc);
 	if (UTILS_UNLIKELY(s->status != HFI_TRACKING)) {
@@ -427,6 +444,8 @@ HFI_ICODE bool hfi_sat_v0(hfi_sat_t *s, const hfi_settings_t *c, const float abc
 			pair = (hfi_vec_t){pair.x - s->di.x, pair.y - s->di.y};
 		}
 		accumulate(&inc, s->b);
+		hfi_vec_t lost = dead_flux(s, c, i);
+		inc = (hfi_vec_t){inc.x - lost.x, inc.y - lost.y};
 	}
 	s->current = s->skip ? i : (hfi_vec_t){.5f * (i.x + pair.x), .5f * (i.y + pair.y)};
 	if (UTILS_UNLIKELY(s->open)) {
@@ -475,6 +494,7 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 	s->axis = u;
 	// Half the carrier volts for each unit of carrier flux.
 	float v = .5f * norm * min_f(s->volts, room);
+	s->dead = .5f * c->dead / v;
 	hfi_vec_t w, base = {0};
 	if (UTILS_UNLIKELY(s->open)) {
 		// Turn the carrier a sixth of a turn each period. The steps of
