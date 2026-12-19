@@ -81,15 +81,12 @@ typedef struct {
 	float at; // The same sum times the current, in steps of the profile
 } cal_bin_t;
 
-// What the measurements give for each point of the profile: the turn of
-// the axis between positive and negative q current, as a vector at four
-// times its angle from the pole, the current that was reached and G2 / G0.
+// What the measurements give for each point of the profile: G2 / G0 as
+// seen from the pole, with the response across it taken as odd in the q
+// current, and the current that was reached.
 typedef struct {
 	hfi_vec_t turn[HFI_SAT_POINTS];
-	// G2 of both signs of q current as seen from the pole, which tells a
-	// response along the pole from one across it.
-	hfi_vec_t direct[HFI_SAT_POINTS];
-	float at[HFI_SAT_POINTS], ratio[HFI_SAT_POINTS];
+	float at[HFI_SAT_POINTS];
 	int count;
 } cal_turn_t;
 
@@ -318,10 +315,10 @@ static hfi_drive_t load_step(hfi_fixture_t *d, void *pattern, int k) {
 // From d = G0 r + G2 conj(r), the two sums are P = G0 R + G2 W and
 // Q = G0 W + G2 conj(R). The angle of G2 is twice that of the axis of
 // largest response. The axis turns one way for positive q current and as
-// far the other way for negative, wherever the pole is.
+// far the other way for negative, so seen from the pole the response
+// across it is half the difference of the two.
 
 static bool load_sum(const cal_load_t *o, cal_turn_t *sum, float *weakest, hfi_vec_t from) {
-	(void)from;
 	*weakest = 1.f;
 	for (int k = 0; k < HFI_SAT_POINTS; k++) {
 		hfi_vec_t g[2];
@@ -333,19 +330,14 @@ static bool load_sum(const cal_load_t *o, cal_turn_t *sum, float *weakest, hfi_v
 				return false;
 			}
 			hfi_vec_t qr = mul(b->q, b->r), pr = mul(b->p, conj_v(b->r));
-			g[i] = (hfi_vec_t){(b->p.x * b->w - qr.x) / det, (b->p.y * b->w - qr.y) / det};
+			g[i] = mul((hfi_vec_t){(b->p.x * b->w - qr.x) / det, (b->p.y * b->w - qr.y) / det}, from);
 			g0 += (b->q.x * b->w - pr.x) / det;
 			g2 += sqrtf(g[i].x * g[i].x + g[i].y * g[i].y);
 			at += .5f * b->at / b->w;
 		}
-		hfi_vec_t both = mul(g[0], conj_v(g[1]));
-		sum->turn[k].x += both.x;
-		sum->turn[k].y += both.y;
-		hfi_vec_t pos = mul(g[0], from), neg = mul(g[1], from);
-		sum->direct[k].x += pos.x + neg.x;
-		sum->direct[k].y += pos.y - neg.y;
+		sum->turn[k].x += (g[0].x + g[1].x) / g0;
+		sum->turn[k].y += (g[0].y - g[1].y) / g0;
 		sum->at[k] += at;
-		sum->ratio[k] += g2 / g0;
 		float saliency = 2.f * g2 / (g0 + g2);
 		if (saliency < *weakest) {
 			*weakest = saliency;
@@ -355,35 +347,21 @@ static bool load_sum(const cal_load_t *o, cal_turn_t *sum, float *weakest, hfi_v
 	return true;
 }
 
-// Follow the angle of the axis from point to point, since it can pass a
-// quarter turn. With it and the saliency, what a carrier on the pole draws
-// across itself. Then take that at each point from the line through the
+// What a carrier on the pole draws across itself, of the G0 + G2 that it
+// draws along itself. Take that at each point from the line through the
 // nearest two currents that were reached.
-static bool load_fit(const cal_turn_t *sum, float *cross, float *weakest, float *slot) {
+static bool load_fit(const cal_turn_t *sum, float *cross, float *weakest) {
 	*weakest = 1.f;
-	(void)slot;
-	hfi_vec_t last = {1.f, 0.f};
-	float at[HFI_SAT_POINTS + 1] = {0}, found[HFI_SAT_POINTS + 1] = {0}, angle = 0.f;
+	float at[HFI_SAT_POINTS + 1] = {0}, found[HFI_SAT_POINTS + 1] = {0};
 	for (int k = 0; k < HFI_SAT_POINTS; k++) {
-		// A carrier on the pole draws G0 + G2.
-		float sn, cs, ratio = sum->ratio[k] / sum->count;
-		// The turn has the angle of the axis to a quarter turn. Seen from
-		// the pole, the response is along it or across it.
-		(void)last;
-		(void)angle;
-		utils_fast_sincos_call(.5f * utils_fast_atan2_call(sum->turn[k].y, sum->turn[k].x), &sn, &cs);
-		if (cs * sum->direct[k].x + sn * sum->direct[k].y < 0.f) {
-			sn = -sn;
-			cs = -cs;
-		}
+		float along = 1.f + sum->turn[k].x / sum->count;
 		// What is left of the saliency for an estimate on the pole.
-		float left = 2.f * ratio * cs / (1.f + ratio * cs);
+		float left = 2.f - 2.f / along;
 		if (left < *weakest) {
 			*weakest = left;
 		}
-		found[k + 1] = ratio * sn / (1.f + ratio * cs);
+		found[k + 1] = sum->turn[k].y / sum->count / along;
 		at[k + 1] = sum->at[k] / sum->count;
-		last = sum->turn[k];
 	}
 	for (int k = 1; k <= HFI_SAT_POINTS; k++) {
 		int i = k < HFI_SAT_POINTS && at[k] < k ? k + 1 : k;
@@ -423,7 +401,7 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 		// What an estimate on the pole has along the profile, and
 		// without q current.
 		float cross[HFI_SAT_POINTS], left;
-		if (load_fit(sum, cross, &left, 0)) {
+		if (load_fit(sum, cross, &left)) {
 			*weakest = left;
 		}
 		const cal_bin_t *b = &o.idle;
@@ -591,14 +569,11 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		for (int k = 0; k < HFI_SAT_POINTS; k++) {
 			sum.turn[k].x += one.turn[k].x;
 			sum.turn[k].y += one.turn[k].y;
-			sum.direct[k].x += one.direct[k].x;
-			sum.direct[k].y += one.direct[k].y;
 			sum.at[k] += one.at[k];
-			sum.ratio[k] += one.ratio[k];
 		}
 		sum.count++;
 	}
-	if (!load_fit(&sum, cal.cross, &weakest, 0)) {
+	if (!load_fit(&sum, cal.cross, &weakest)) {
 		return HFI_CAL_FIT;
 	}
 	if (north * north < HFI_SAT_POLE_CONFIDENCE * HFI_SAT_POLE_CONFIDENCE * spread) {
