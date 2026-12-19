@@ -223,10 +223,11 @@ HFI_COLD_OS static bool scan_sweep(hfi_sat_t *s, const hfi_settings_t *c, hfi_ve
 	// The line of a rotor with little saliency is uncertain, and the pole
 	// along it as well. It can even lie across the pole. Saturation gives
 	// the pole as a vector. Where that is the more certain of the two, it
-	// is the angle of the rotor.
+	// is the angle of the rotor. A calibration that began with it stays
+	// with it.
 	s->polar = false;
 	float line2 = dot(s->sum[1], s->sum[1]), mean0 = s->sum[0].x;
-	if (n > 1 && 4.f * line2 < POLE_ONLY * POLE_ONLY * mean0 * mean0) {
+	if (n > 1 && (s->prefer > 0 || 4.f * line2 < POLE_ONLY * POLE_ONLY * mean0 * mean0)) {
 		float k = inv * (.2f / DIRECTIONS);
 		hfi_vec_t mean = {k * s->polev.x, k * s->polev.y};
 		float len2 = dot(mean, mean);

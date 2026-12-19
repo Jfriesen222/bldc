@@ -475,6 +475,8 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (!scan(d)) {
 		return s->status == HFI_NO_RESPONSE ? HFI_CAL_WEAK : HFI_CAL_ABORTED;
 	}
+	// A rotor found by its pole vector stays found that way.
+	d->prefer = s->polar;
 	float angle = s->angle + CAL_TURN, to, off, slid;
 	utils_norm_angle_rad_call(&angle);
 	to = angle;
@@ -536,9 +538,6 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			if (!scan(d)) {
 				return HFI_CAL_ABORTED;
 			}
-			if (s->polar != polar) {
-				return HFI_CAL_AMBIGUOUS;
-			}
 			bool other;
 			float turn = fold(s->angle - line, &other);
 			pole += turn;
@@ -574,9 +573,6 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		}
 		next += slid;
 		if (polar) {
-			if (!s->polar) {
-				break;
-			}
 			next += fold(s->angle - next, &other);
 		}
 		float floor = cal.floor;
