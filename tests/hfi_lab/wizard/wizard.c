@@ -16,7 +16,6 @@
 #define CONF_GENERAL_H_
 #define HW_DEFAULT_ID 0
 #include "confgenerator.c"
-#include "hfi_storage.h"
 
 typedef struct {
 	int edge, fault, clocks, elapsed, free_edges;
@@ -334,8 +333,6 @@ int main(void) {
 		uint8_t wire[HFI_MCCONF_LEN];
 		if (!result) {
 			post_detection(c, sim.supply);
-			hfi_storage_pack(c);
-			assert(hfi_storage_unpack(c, sizeof(*c)));
 			assert(confgenerator_serialize_mcconf(wire, c) == sizeof(wire));
 			if (!confgenerator_deserialize_mcconf(wire, c))
 				result = -21;
@@ -349,8 +346,8 @@ int main(void) {
 		       result ? 0.f : c->l_current_max, result ? 0.f : c->l_abs_current_max,
 		       result ? 0.f : c->foc_motor_flux_linkage, plant.m.pm,
 		       result ? 0. : c->foc_motor_flux_linkage / plant.m.pm, sim.speed, sim.release, sim.duty,
-		       sim.peak, c->foc_observer_gain, c->foc_current_kp, c->foc_current_ki, c->foc_hfi_sat_gain,
-		       c->foc_hfi_sat_scale, c->foc_sl_erpm_hfi, plant.inv.adc_step, s.deadtime * 1.e9,
+		       sim.peak, c->foc_observer_gain, c->foc_current_kp, c->foc_current_ki, HFI_SAT_GAIN,
+		       1.f, c->foc_sl_erpm_hfi, plant.inv.adc_step, s.deadtime * 1.e9,
 		       sim.supply, sim.elapsed / 10000.);
 		if (!result) {
 			for (unsigned i = 0; i < sizeof(wire); i++)

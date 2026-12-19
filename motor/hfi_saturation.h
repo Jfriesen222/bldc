@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// High-frequency injection on the estimated d axis. A scan of sixteen
-// stator directions finds the saliency line and, from the saturation of
-// the iron, which end of it is the pole. A square carrier along d then
-// tracks the line. All angles are electrical radians, currents are phase peaks.
+// High-frequency injection. A scan of sixteen stator directions finds the
+// saliency line and, from the saturation of the iron, which end of it is
+// the pole. A square carrier on the estimated pole then tracks it by the
+// current that the carrier draws across itself. Load turns the axis of
+// largest response away from the pole, so that current is not zero on the
+// pole. The calibration measured what it is. All angles are electrical
+// radians, currents are phase peaks.
 #ifndef HFI_SATURATION_H_
 #define HFI_SATURATION_H_
 
@@ -19,11 +22,7 @@
 #endif
 #endif
 
-static inline bool hfi_sat_tuning_valid(float gain, float scale) {
-	return gain >= .15f && gain <= .60f && scale >= .01f && scale <= 1.20f;
-}
-
-// Tracking gain of a new profile.
+// Tracking gain.
 #define HFI_SAT_GAIN .30f
 
 // Timer counts at 168 MHz that the shunt amplifiers need to settle.
@@ -37,18 +36,21 @@ typedef struct {
 	float x, y;
 } hfi_vec_t;
 
-typedef enum { HFI_AXIS } hfi_response_t;
+// Points of the measured profile, at equal steps of q current up to the
+// largest current of the calibration.
+#define HFI_SAT_POINTS 4
+// Largest d current as a fraction of the q current.
+#define HFI_SAT_BIAS_MAX 1.f
 
-// A stored profile number is the response plus one. Zero is no profile.
-#define HFI_SAT_PROFILE_MAX (HFI_AXIS + 1)
-
-// Result of the free-shaft test. a is the q response to a d pulse per unit
-// of q current, in units of the calibration current. b is the saliency
-// 1 - Ld/Lq that the scan measured. Keep the current with the profile.
+// Result of the free-shaft test. Keep the current with the profile.
 typedef struct {
-	hfi_response_t mode;
 	bool invert; // A d pulse toward the pole draws less current than one away from it
-	float a, b;
+	float bias; // d current per unit of q current that keeps the saliency under load
+	float load; // Largest current under load that was measured
+	// What a carrier on the pole draws across itself, per unit of what it
+	// draws along itself, at each quarter of that current. For positive q
+	// current. It is odd in the q current.
+	float cross[HFI_SAT_POINTS];
 } hfi_cal_t;
 
 typedef struct {
@@ -56,7 +58,7 @@ typedef struct {
 	float dt, current, ld, lq, flux, resistance;
 	// Scan volts, carrier amps and tracking gain. See hfi_sat_defaults.
 	float startup, run, gain;
-	float run_scale; // Manual multiplier already included in run.
+	float scale; // Share of the tracking carrier that the user asks for
 	uint8_t width; // PWM periods in half a scan pulse
 	bool low_side;
 } hfi_settings_t;
@@ -85,6 +87,7 @@ typedef struct {
 	int8_t sign, prev; // Carrier polarity of this V0 and the one before it
 	uint8_t skip; // Estimates until the history holds real currents
 	bool random, raw, armed;
+	bool open; // Calibration measures the response in all directions
 	uint8_t sweeps, sweep;
 	uint16_t pos, miss;
 	uint32_t noise;
@@ -97,9 +100,13 @@ typedef struct {
 	// and of the next two (a, next), in units of the carrier flux.
 	hfi_vec_t last, di, inc, a, b, next;
 	float ripple; // Carrier current along axis
-	float volts, level, amps_inv, kp, ki, gain, coupling;
+	float volts, level, amps_inv, kp, ki, gain;
+	float bias; // d current per unit of q current
+	float q_inv, profile[HFI_SAT_POINTS + 1]; // Points per amp, and cal.cross from zero current
+	float cross; // The profile at the present current
+	hfi_vec_t wave; // Carrier direction of the last period
 	// Scan results. The pole terms are relative to axis.
-	float saliency, snr, cross, response, pole, pole_sq;
+	float saliency, snr, response, pole, pole_sq;
 	hfi_vec_t zero, first, sum[3], part[2];
 } hfi_sat_t;
 
@@ -121,8 +128,8 @@ static inline void hfi_sat_normalize_axes(float *ld, float *lq) {
 	}
 }
 
-// Pulse levels for the motor measurements and profile (zero before one exists).
-void hfi_sat_defaults(hfi_settings_t *c, float bus, hfi_cal_t cal);
+// Pulse levels for the motor measurements.
+void hfi_sat_defaults(hfi_settings_t *c, float bus);
 
 // Start with a scan of the stationary rotor, or from a known angle and speed.
 void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t cal);
@@ -139,7 +146,5 @@ void hfi_sat_v7(hfi_sat_t *s, const hfi_settings_t *c, const float abc[3]);
 // is the unit vector of s->angle.
 bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_t *up, hfi_vec_t *down,
 		float room, float norm, float bx, float by, float cs, float sn);
-// The carrier alone, in volts.
-void hfi_sat_pulse(hfi_sat_t *s, const hfi_settings_t *c, float room, hfi_vec_t *up, hfi_vec_t *down);
 
 #endif

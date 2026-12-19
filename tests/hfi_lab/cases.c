@@ -238,7 +238,7 @@ static void settings(const job_t *j, setup_t *s) {
 		s->reference = hfi_sat_reference(&cfg, s->max_current, span * s->bus);
 	}
 	cfg.current = s->reference;
-	hfi_sat_defaults(&cfg, s->bus, s->cal);
+	hfi_sat_defaults(&cfg, s->bus);
 	s->ld = cfg.ld;
 	s->lq = cfg.lq;
 	s->v_start = cfg.startup;

@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
 		if (f.size() != 3 && f.size() != 4)
 			return 5;
 		VByteArray src(QByteArray::fromHex(f[1]));
-		if (src.size() != 508 || !p.deSerialize(src) || !src.isEmpty())
+		if (src.size() != 509 || !p.deSerialize(src) || !src.isEmpty())
 			return 6;
 		int result = 0;
 		HFI_SAT_STATUS st;
@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
 		VByteArray dst;
 		p.serialize(dst);
 		VByteArray copy(f.size() == 4 ? QByteArray::fromHex(f[3]) : QByteArray(dst));
-		if (dst.size() != 508 || !p.deSerialize(copy) || !copy.isEmpty())
+		if (dst.size() != 509 || !p.deSerialize(copy) || !copy.isEmpty())
 			return 9;
 		for (const auto &k : p.checkDifference(&written)) {
 			if (!k.startsWith("foc_offsets_")) {
@@ -62,11 +62,11 @@ int main(int argc, char **argv) {
 			}
 		}
 		printf("%s %d %s %.6g %.6g %.6g %.6g %.6g %.6g %d %d %d %.7g %.6g %.6g %.8g\n", f[0].constData(),
-		       result, dst.toHex().constData(), p.getParamDouble("foc_hfi_sat_gain"),
-		       p.getParamDouble("foc_hfi_sat_scale"), p.getParamDouble("l_max_duty"),
+		       result, dst.toHex().constData(), .3, 1.,
+		       p.getParamDouble("l_max_duty"),
 		       p.getParamDouble("foc_current_kp"), p.getParamDouble("foc_current_ki"),
 		       p.getParamDouble("foc_dt_us"), p.getParamEnum("foc_observer_type"),
-		       p.getParamEnum("foc_sensor_mode"), p.getParamInt("foc_hfi_sat_mode"),
+		       p.getParamEnum("foc_sensor_mode"), p.getParamInt("foc_hfi_sat_bias"),
 		       p.getParamDouble("foc_motor_r"), p.getParamDouble("l_in_current_min"),
 		       p.getParamDouble("l_in_current_max"), p.getParamDouble("foc_observer_gain"));
 	}

@@ -87,7 +87,7 @@ function check(dir) {
 			if (!r.code && first) assert.equal(s.observer, 7, 'Missing fitted observer');
 			if (!first && !r.code) {
 				assert.ok(
-					s.sensor === 10 && s.method === r.mode && r.mode >= 1 && r.mode <= 6 && r.current > 0,
+					s.sensor === 10 && r.mode === 1 && s.method === Math.round(r.bias) && r.current > 0,
 					'Missing HFI profile for ' + id,
 				);
 			}

@@ -44,7 +44,7 @@ static void brake_trial(run_t *r, int dir) {
 	// Signed speeds in electrical rad/s, relative to the initial command.
 	// The rotor's mechanical travel includes rebound from the load.
 	printf("%s,%d,%d,%d,%d,%.3f,%d,%d,%d,%d,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g\n",
-	       r->j.motor, r->j.board, hz, HFI_SAT_LOW_SIDE, r->c.foc_hfi_sat_mode, r->load, dir,
+	       r->j.motor, r->j.board, hz, HFI_SAT_LOW_SIDE, r->c.foc_hfi_sat_bias, r->load, dir,
 	       r->code, r->fault, r->samples, sqrt(r->sum / fmax(r->samples, 1)), r->worst,
 	       p->max_current / r->c.lo_current_max, r->lock, start, dir * p->x.speed, reverse_speed,
 	       retreat * 180. / (M_PI * p->m.pairs));

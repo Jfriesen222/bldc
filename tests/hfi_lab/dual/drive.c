@@ -75,8 +75,7 @@ static void setup(axis_t *x, int i, fit_t f, int dir) {
 	c->foc_hfi_sat_a = f.a;
 	c->foc_hfi_sat_b = f.b;
 	c->foc_hfi_sat_invert = f.invert;
-	c->foc_hfi_sat_gain = .30f;
-	c->foc_hfi_sat_scale = 1.f;
+	c->foc_hfi_sat_scale = 100;
 	c->foc_sl_erpm_hfi = 3000;
 	c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c->foc_observer_gain = 1e3f / SQ(s.pm);

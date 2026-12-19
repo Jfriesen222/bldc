@@ -2,7 +2,7 @@
 BEGIN {
 	n = split("mcpwm_foc_measure_resistance mcpwm_foc_measure_inductance " \
 			"mcpwm_foc_measure_inductance_current measure_coasting_flux conf_general_measure_flux_linkage_openloop " \
-			"conf_general_calc_apply_foc_cc_kp_ki_gain measure_r_l_imax flux_test_current configure_detection apply_detection conf_general_detect_apply_all_foc", name)
+			"conf_general_calc_apply_foc_cc_kp_ki_gain measure_r_l_imax flux_test_current hfi_reset_profile configure_detection apply_detection conf_general_detect_apply_all_foc", name)
 }
 function die(msg) { print msg > "/dev/stderr"; failed=1; exit 1 }
 /^(int |void |static |__attribute__)/ {

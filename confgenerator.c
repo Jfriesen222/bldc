@@ -6,7 +6,18 @@
 #include "confgenerator.h"
 // HFI begin
 #ifdef HFI_SAT_FOC
-#include "motor/hfi_storage.h"
+#include "motor/hfi_saturation.h"
+
+// The values that a received configuration can have.
+static bool hfi_conf_valid(const mc_configuration *c) {
+	return c->foc_sensor_mode <= FOC_SENSOR_MODE_HFI_SAT &&
+			c->foc_observer_type <= FOC_OBSERVER_SATURATED_FLUX &&
+			c->foc_sat_comp_mode <= SAT_COMP_LAMBDA_AND_FACTOR &&
+			c->foc_hfi_sat_invert <= 1 && c->foc_hfi_sat_bias <= 100.f * HFI_SAT_BIAS_MAX &&
+			c->foc_hfi_sat_load >= 0.f &&
+			c->foc_hfi_sat_scale >= 50 && c->foc_hfi_sat_scale <= 200 &&
+			c->foc_flux_lq >= 35;
+}
 #endif
 // HFI end
 
@@ -223,13 +234,15 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer[ind++] = conf->bms.fwd_can_mode;
 	// HFI begin
 #ifdef HFI_SAT_FOC
-	buffer[ind++] = conf->foc_hfi_sat_mode;
 	buffer[ind++] = conf->foc_hfi_sat_invert;
-	buffer_append_float32_auto(buffer, conf->foc_hfi_sat_a, &ind);
-	buffer_append_float16(buffer, conf->foc_hfi_sat_b, 10000, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[0], 100, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[1], 100, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[2], 100, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[3], 100, &ind);
+	buffer[ind++] = conf->foc_hfi_sat_bias;
 	buffer_append_float16(buffer, conf->foc_hfi_sat_current, 10, &ind);
-	buffer_append_float16(buffer, conf->foc_hfi_sat_gain, 1000, &ind);
-	buffer_append_float16(buffer, conf->foc_hfi_sat_scale, 1000, &ind);
+	buffer_append_float16(buffer, conf->foc_hfi_sat_load, 10, &ind);
+	buffer[ind++] = conf->foc_hfi_sat_scale;
 	buffer[ind++] = conf->foc_flux_lq;
 #endif
 	// HFI end
@@ -586,13 +599,15 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->bms.fwd_can_mode = buffer[ind++];
 	// HFI begin
 #ifdef HFI_SAT_FOC
-	conf->foc_hfi_sat_mode = buffer[ind++];
 	conf->foc_hfi_sat_invert = buffer[ind++];
-	conf->foc_hfi_sat_a = buffer_get_float32_auto(buffer, &ind);
-	conf->foc_hfi_sat_b = buffer_get_float16(buffer, 10000, &ind);
+	conf->foc_hfi_sat_cross[0] = buffer_get_float16(buffer, 100, &ind);
+	conf->foc_hfi_sat_cross[1] = buffer_get_float16(buffer, 100, &ind);
+	conf->foc_hfi_sat_cross[2] = buffer_get_float16(buffer, 100, &ind);
+	conf->foc_hfi_sat_cross[3] = buffer_get_float16(buffer, 100, &ind);
+	conf->foc_hfi_sat_bias = buffer[ind++];
 	conf->foc_hfi_sat_current = buffer_get_float16(buffer, 10, &ind);
-	conf->foc_hfi_sat_gain = buffer_get_float16(buffer, 1000, &ind);
-	conf->foc_hfi_sat_scale = buffer_get_float16(buffer, 1000, &ind);
+	conf->foc_hfi_sat_load = buffer_get_float16(buffer, 10, &ind);
+	conf->foc_hfi_sat_scale = buffer[ind++];
 	conf->foc_flux_lq = buffer[ind++];
 	if (ind != HFI_MCCONF_LEN || !hfi_conf_valid(conf)) {
 		return false;
@@ -956,15 +971,16 @@ void confgenerator_set_defaults_mcconf(mc_configuration *conf) {
 // HFI begin
 #ifdef HFI_SAT_FOC
 void confgenerator_set_hfi_defaults(mc_configuration *conf) {
-	conf->foc_hfi_sat_mode = MCCONF_FOC_HFI_SAT_MODE;
 	conf->foc_hfi_sat_invert = MCCONF_FOC_HFI_SAT_INVERT;
-	conf->foc_hfi_sat_a = MCCONF_FOC_HFI_SAT_A;
-	conf->foc_hfi_sat_b = MCCONF_FOC_HFI_SAT_B;
+	conf->foc_hfi_sat_cross[0] = MCCONF_FOC_HFI_SAT_CROSS_1;
+	conf->foc_hfi_sat_cross[1] = MCCONF_FOC_HFI_SAT_CROSS_2;
+	conf->foc_hfi_sat_cross[2] = MCCONF_FOC_HFI_SAT_CROSS_3;
+	conf->foc_hfi_sat_cross[3] = MCCONF_FOC_HFI_SAT_CROSS_4;
+	conf->foc_hfi_sat_bias = MCCONF_FOC_HFI_SAT_BIAS;
 	conf->foc_hfi_sat_current = MCCONF_FOC_HFI_SAT_CURRENT;
-	conf->foc_hfi_sat_gain = MCCONF_FOC_HFI_SAT_GAIN;
+	conf->foc_hfi_sat_load = MCCONF_FOC_HFI_SAT_LOAD;
 	conf->foc_hfi_sat_scale = MCCONF_FOC_HFI_SAT_SCALE;
 	conf->foc_flux_lq = MCCONF_FOC_FLUX_LQ;
-	hfi_storage_clear(conf);
 }
 #endif
 // HFI end

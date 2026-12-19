@@ -521,6 +521,19 @@ typedef struct {
 	uint16_t foc_hfi_start_samples;
 	float foc_hfi_obs_ovr_sec;
 	foc_hfi_samples foc_hfi_samples;
+#ifdef HFI_SAT_FOC
+	float foc_hfi_sat_current; // Calibration current. Zero without a calibration.
+	float foc_hfi_sat_load; // Largest current of the calibration under load
+	// Degrees from the pole to the axis of largest response at 25, 50,
+	// 75 and 100 % of that current
+	float foc_hfi_sat_cross[4];
+	uint8_t foc_hfi_sat_bias; // d current in percent of the q current
+	uint8_t foc_hfi_sat_scale; // Tracking carrier in percent of the automatic level, 50 to 200
+	uint8_t foc_hfi_sat_invert; // Keep the received byte to reject values other than 0 or 1
+#endif
+#if defined(HFI_SAT_FOC) || defined(FOC_FLUX_OBSERVER)
+	uint8_t foc_flux_lq; // Unsaturated Lq as a percentage of detected Lq (35 to 255)
+#endif
 	uint8_t foc_offsets_cal_mode;
 	float foc_offsets_current[3];
 	float foc_offsets_voltage[3];
@@ -610,24 +623,6 @@ typedef struct {
 
 	// Protect from flash corruption.
 	uint16_t crc;
-#ifdef HFI_SAT_FOC
-	// Appended after the complete 8.00 EEPROM record, including its CRC.
-	// See hfi_storage.h.
-	float foc_hfi_sat_a;
-	float foc_hfi_sat_b;
-	float foc_hfi_sat_current;
-	float foc_hfi_sat_gain;
-	float foc_hfi_sat_scale;
-	uint8_t foc_hfi_sat_mode;
-	uint8_t foc_hfi_sat_invert; // Keep the received byte to reject values other than 0 or 1
-	uint8_t hfi_selected;
-	uint8_t hfi_format;
-	uint8_t foc_flux_lq; // Unsaturated Lq as a percentage of detected Lq (35 to 255)
-	uint8_t flux_selected;
-	uint16_t hfi_crc;
-#elif defined(FOC_FLUX_OBSERVER)
-	uint8_t foc_flux_lq;
-#endif
 } mc_configuration;
 
 // Applications to use

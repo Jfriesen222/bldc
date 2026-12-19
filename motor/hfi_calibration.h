@@ -7,18 +7,21 @@
 
 #include "hfi_saturation.h"
 
-// ALIGN holds d current at a fixed stator angle. FORCE is the idle drive
-// of the flux measurement. PROBE runs the estimator with no current.
+// FORCE is the idle drive of the flux measurement. PROBE runs the
+// estimator and, once it follows the rotor, holds id and iq along its
+// angle. OPEN holds the angle that the estimator has and follows id and
+// iq within a few periods, up to the calibration current.
 typedef enum {
-	HFI_ALIGN,
 	HFI_FORCE,
 	HFI_PROBE,
+	HFI_OPEN,
 	HFI_END
 } hfi_drive_mode_t;
 
 typedef struct {
 	hfi_drive_mode_t mode;
 	float angle, id, iq;
+	float volts; // Most that HFI_OPEN uses for these currents
 } hfi_drive_t;
 
 typedef struct hfi_fixture hfi_fixture_t;
@@ -30,6 +33,8 @@ struct hfi_fixture {
 	hfi_sat_t *state;
 	const hfi_settings_t *cfg;
 	float bus;
+	float load; // Largest current for the measurement under load
+	float volts; // Voltage that drives that current, without the carrier
 	void *context;
 	// Execute one complete sequence. The caller owns the pattern until
 	// return. Stop advancing the step on HFI_END or on abort, and

@@ -448,29 +448,36 @@
 #ifndef MCCONF_FOC_HFI_SAMPLES
 #define MCCONF_FOC_HFI_SAMPLES			HFI_SAMPLES_16 // Samples per motor revolution for HFI
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_MODE
-#define MCCONF_FOC_HFI_SAT_MODE			0 // Method of the HFI saturation profile, 0 is no profile
-#endif
 #ifndef MCCONF_FOC_HFI_SAT_INVERT
 #define MCCONF_FOC_HFI_SAT_INVERT		0 // Turn the magnetic pole decision by 180 degrees
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_A
-#define MCCONF_FOC_HFI_SAT_A			0.0 // First coefficient of the profile
+#ifndef MCCONF_FOC_HFI_SAT_CROSS_1
+#define MCCONF_FOC_HFI_SAT_CROSS_1		0 // Percent of the carrier current that crosses the carrier at 25 % of the load current
 #endif
-#ifndef MCCONF_FOC_HFI_SAT_B
-#define MCCONF_FOC_HFI_SAT_B			0.0 // Second coefficient of the profile
+#ifndef MCCONF_FOC_HFI_SAT_CROSS_2
+#define MCCONF_FOC_HFI_SAT_CROSS_2		0 // At 50 %
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_CROSS_3
+#define MCCONF_FOC_HFI_SAT_CROSS_3		0 // At 75 %
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_CROSS_4
+#define MCCONF_FOC_HFI_SAT_CROSS_4		0 // At 100 %
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_LOAD
+#define MCCONF_FOC_HFI_SAT_LOAD			0.0 // Largest current of the calibration under load
+#endif
+#ifndef MCCONF_FOC_HFI_SAT_BIAS
+#define MCCONF_FOC_HFI_SAT_BIAS			0 // d current in percent of the q current
 #endif
 #ifndef MCCONF_FOC_HFI_SAT_CURRENT
-#define MCCONF_FOC_HFI_SAT_CURRENT		0.0 // Current that the coefficients are relative to
-#endif
-#ifndef MCCONF_FOC_HFI_SAT_GAIN
-#define MCCONF_FOC_HFI_SAT_GAIN			HFI_SAT_GAIN // Tracking gain
+#define MCCONF_FOC_HFI_SAT_CURRENT		0.0 // Calibration current, zero without a calibration
 #endif
 #ifndef MCCONF_FOC_HFI_SAT_SCALE
-#define MCCONF_FOC_HFI_SAT_SCALE		1.0 // Scale of the running pulses
+#define MCCONF_FOC_HFI_SAT_SCALE		100 // Tracking carrier in percent of the automatic level
 #endif
 #ifndef MCCONF_FOC_FLUX_LQ
-#define MCCONF_FOC_FLUX_LQ				HFI_FLUX_LQ_DEFAULT // Unsaturated Lq in percent of the detected Lq
+// The stock measurement gives about 90 percent of the unsaturated Lq
+#define MCCONF_FOC_FLUX_LQ				111 // Unsaturated Lq in percent of the detected Lq
 #endif
 #ifndef MCCONF_FOC_OFFSETS_CAL_MODE
 #define MCCONF_FOC_OFFSETS_CAL_MODE		1 // Offset calibration mode

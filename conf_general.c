@@ -43,9 +43,6 @@
 
 #include <string.h>
 #include <math.h>
-#ifdef HFI_SAT_FOC
-#include "hfi_storage.h"
-#endif
 
 //#define TEST_BAD_MC_CRC
 //#define TEST_BAD_APP_CRC
@@ -462,12 +459,12 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 	uint16_t var;
 	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
 
-	unsigned int i = 0;
-	for (;i < (sizeof(mc_configuration) / 2);i++) {
+	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
 		if (EE_ReadVariable(base + i, &var) == 0) {
 			conf_addr[2 * i] = (var >> 8) & 0xFF;
 			conf_addr[2 * i + 1] = var & 0xFF;
 		} else {
+			is_ok = false;
 			break;
 		}
 	}
@@ -476,11 +473,7 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
 #ifdef TEST_BAD_MC_CRC
 	conf->crc++;
 #endif
-#ifdef HFI_SAT_FOC
-	if (!hfi_storage_unpack(conf, i * 2)) {
-#else
-	if (i != sizeof(mc_configuration) / 2 || conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
-#endif
+	if(conf->crc != mc_interface_calc_crc(conf, is_motor_2)) {
 		is_ok = false;
 //		mc_interface_fault_stop(FAULT_CODE_FLASH_CORRUPTION_MC_CFG, is_motor_2, false);
 		fault_data f = {0};
@@ -501,11 +494,7 @@ __attribute__((section(".text2"))) static bool write_mc_configuration(mc_configu
 	uint8_t *conf_addr = (uint8_t*)conf;
 	unsigned int base = is_motor_2 ? EEPROM_BASE_MCCONF_2 : EEPROM_BASE_MCCONF;
 
-#ifdef HFI_SAT_FOC
-	hfi_storage_pack(conf);
-#else
 	conf->crc = mc_interface_calc_crc(conf, is_motor_2);
-#endif
 
 	for (unsigned int i = 0;i < (sizeof(mc_configuration) / 2);i++) {
 		uint16_t var = (conf_addr[2 * i] << 8) & 0xFF00;
@@ -517,11 +506,8 @@ __attribute__((section(".text2"))) static bool write_mc_configuration(mc_configu
 		}
 	}
 
-#ifdef HFI_SAT_FOC
-	hfi_storage_restore(conf);
-#ifdef HW_HAS_DUAL_MOTORS
+#if defined(HW_HAS_DUAL_MOTORS) && defined(HFI_SAT_FOC)
 	stored_f_zv[is_motor_2] = is_ok ? conf->foc_f_zv : 0.f;
-#endif
 #endif
 	return is_ok;
 }
@@ -1842,6 +1828,22 @@ static float flux_test_current(float max_current, float resistance) {
 	float drop = 0.07f * mc_interface_get_input_voltage_filtered();
 	return fminf(0.4f * max_current, drop / resistance);
 }
+
+#ifdef HFI_SAT_FOC
+// A new R, L and flux measurement may describe a different motor.
+// Preserve other sensor and observer choices while dropping both fits.
+static void hfi_reset_profile(mc_configuration *c) {
+	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+		c->foc_sensor_mode = FOC_SENSOR_MODE_SENSORLESS;
+	}
+	if (c->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX) {
+		c->foc_observer_type = MCCONF_FOC_OBSERVER_TYPE;
+		c->foc_sat_comp_mode = MCCONF_FOC_SAT_COMP_MODE;
+		c->foc_sat_comp = MCCONF_FOC_SAT_COMP;
+	}
+	confgenerator_set_hfi_defaults(c);
+}
+#endif
 
 static void configure_detection(mc_configuration *mcconf) {
 #ifdef HFI_SAT_FOC

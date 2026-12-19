@@ -14,7 +14,16 @@
 #define CONF_GENERAL_H_
 #define HW_DEFAULT_ID 0
 #include "../../../confgenerator.c"
-#include "hfi_storage.h"
+#include "crc.h"
+
+static unsigned mc_interface_calc_crc(mc_configuration *conf, bool is_motor_2) {
+	(void)is_motor_2;
+	unsigned old = conf->crc;
+	conf->crc = 0;
+	unsigned crc = crc16((uint8_t*)conf, sizeof(*conf));
+	conf->crc = old;
+	return crc;
+}
 
 #define HW_HAS_DUAL_MOTORS
 #include "hfi_foc.h"
@@ -144,7 +153,6 @@ static mc_configuration motor(float rate, bool hfi) {
 	c.foc_motor_l = 30e-6f;
 	c.foc_motor_r = .02f;
 	c.l_current_max = 60.f;
-	c.foc_hfi_sat_mode = 1;
 	c.foc_hfi_sat_current = 31.f;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c.foc_flux_lq = 107;
@@ -267,14 +275,15 @@ int main(void) {
 	// A blank or damaged second record gets defaults at the shared rate.
 	old_records(23000.f, true, 30000.f, true);
 	rom_set[1][5] = false;
+	memset(conf, 0, sizeof(conf));
 	boot();
 	check_clock(23000.f);
 	assert(corrupt == 1);
 	c = motor(30000.f, true);
 	assert(write_conf(1, &c) && writes[1] == 1);
+	memset(conf, 0, sizeof(conf));
 	boot();
 	check_clock(30000.f);
-	assert(corrupt == 2); // the read before the rate was saved there
 
 	// Storage that fails part way is reported and still boots on one clock.
 	for (int side = 1; side <= 2; side++) {

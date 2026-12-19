@@ -68,14 +68,10 @@ shared-rate: | $(BUILD)
 	CC="$(CC)" AWK="$(AWK)" sh dual/rate.sh "$(ROOT)" "$(BUILD)/shared-rate"
 
 settings: | $(BUILD)
-	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/stock_conf
-	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER settings.c $(ROOT)/util/buffer.c $(ROOT)/util/crc.c -o $(BUILD)/hfi_conf
-	rm -f $(BUILD)/test.eeprom
-	$(BUILD)/stock_conf $(BUILD)/test.eeprom
-	$(BUILD)/hfi_conf $(BUILD)/test.eeprom
-	$(BUILD)/stock_conf $(BUILD)/test.eeprom
-	$(BUILD)/hfi_conf $(BUILD)/test.eeprom
-	$(BUILD)/stock_conf $(BUILD)/test.eeprom
+	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) settings.c $(ROOT)/util/buffer.c -o $(BUILD)/stock_conf
+	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER settings.c $(ROOT)/util/buffer.c -o $(BUILD)/hfi_conf
+	$(BUILD)/stock_conf
+	$(BUILD)/hfi_conf
 
 .PHONY: geared
 geared: $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o

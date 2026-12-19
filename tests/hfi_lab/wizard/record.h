@@ -13,7 +13,6 @@
 #define CONF_GENERAL_H_
 #define HW_DEFAULT_ID 0
 #include "confgenerator.c"
-#include "hfi_storage.h"
 
 static int nibble(char c) {
 	if (c >= '0' && c <= '9')
@@ -36,9 +35,6 @@ static bool read_record(mc_configuration *c, const char *record) {
 	}
 	*c = (mc_configuration){0};
 	if (!confgenerator_deserialize_mcconf(wire, c))
-		return false;
-	hfi_storage_pack(c);
-	if (!hfi_storage_unpack(c, sizeof(*c)))
 		return false;
 	uint8_t out[HFI_MCCONF_LEN];
 	if (confgenerator_serialize_mcconf(out, c) != sizeof(out))

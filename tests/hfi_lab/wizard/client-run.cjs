@@ -51,7 +51,7 @@ function result(line, id) {
 // The next desktop edit starts from the GET packet it received.
 function transaction(rows, client, rx, xml) {
 	const request = rows.map(({ board, previous, reply }) => {
-		if (!validConfig(previous) || !/^[a-f0-9]{88}$/.test(reply))
+		if (!validConfig(previous) || !/^[a-f0-9]{120}$/.test(reply))
 			throw Error('Invalid packets for board ' + board);
 		return [board, previous, reply].join(' ');
 	});

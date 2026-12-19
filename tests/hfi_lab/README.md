@@ -46,7 +46,7 @@ For a fixed zero-vector frequency, use `make -C tests/hfi_lab ZV=30000 margin` f
 | `distortion` | Compare pole scans with commissioning on non-magnetic controls and a weak PM motor under shunt nonlinearity. |
 | `report` | Summarize the completed matrix, followup, drift, battery and laptop campaigns in `native.csv`. |
 | `reversals` | Run 2,592 direct current reversals and 3,600 restarts after coasting through the switched FOC model. |
-| `normal`, `adapter`, `settings` | Exercise the FOC handover, MK3 fixture and stock–experimental–stock EEPROM round trip separately. |
+| `normal`, `adapter`, `settings` | Exercise the FOC handover, MK3 fixture and the wire format of the settings separately. |
 | `geared` | Replay the weak-pole inrunner measurements and test false poles, conflicting signs and acquisition timeout. |
 | `field`, `fit`, `noise` | Run just the field replay, AC coefficient fit or noise analysis. |
 

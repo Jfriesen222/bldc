@@ -5,6 +5,7 @@
 #include "hfi_foc.h"
 #include "ema.h"
 #include "hfi_math.h"
+#include <string.h>
 
 static inline bool flux_active(const motor_all_state_t *m) {
 	return m->m_conf->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX;
@@ -48,8 +49,7 @@ HFI_COLD_OS bool hfi_foc_supported(const volatile mc_configuration *c, float rat
 HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count) {
 	// The coefficients are normalized to the original measurement. The
 	// current requested by a ride profile can change without a new fit.
-	return c->foc_hfi_sat_mode >= 1 && c->foc_hfi_sat_mode <= HFI_SAT_PROFILE_MAX &&
-			fabsf(c->foc_hfi_sat_a) < 100.f && c->foc_hfi_sat_b >= 0.f && c->foc_hfi_sat_b < 1.f &&
+	return c->foc_hfi_sat_bias <= 100.f * HFI_SAT_BIAS_MAX &&
 			c->foc_hfi_sat_current >= .1f && c->foc_hfi_sat_current <= 3276.7f &&
 			c->foc_hfi_sat_current >= 32.f * amps_per_count &&
 			c->foc_hfi_sat_current <= c->l_abs_current_max;
@@ -82,16 +82,23 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 		// Hand over while the bridge still has voltage for the carrier,
 		// leaving room for the resistive drop.
 		float bus = m->m_motor_state.v_bus;
-		float room = .5f * bus - c->foc_motor_r * drive_limit(c);
-		float cap = clip_f(.4f * room, .08f * bus, .12f * bus) * m->p_flux_linkage_inv;
+		float drop = c->foc_motor_r * drive_limit(c);
+		float cap = clip_f(.4f * (.5f * bus - drop), .08f * bus, .12f * bus);
+		// The observer has the angle once the back-EMF is half the largest
+		// resistive drop. Under load it is the more exact of the two.
+		cap = min_f(cap, .5f * drop) * m->p_flux_linkage_inv;
 		h->crossover = min_f(h->crossover, max_f(30.f, cap));
 	}
 	h->r_inv_pm = (h->flux_obs ? .30f : 1.f) * c->foc_motor_r * m->p_flux_linkage_inv;
 }
 
 static hfi_cal_t profile(const mc_configuration *c) {
-	return (hfi_cal_t){.mode = c->foc_hfi_sat_mode - 1, .invert = c->foc_hfi_sat_invert,
-			.a = c->foc_hfi_sat_a, .b = c->foc_hfi_sat_b};
+	hfi_cal_t cal = {.invert = c->foc_hfi_sat_invert, .bias = .01f * c->foc_hfi_sat_bias,
+			.load = c->foc_hfi_sat_load};
+	for (int k = 0; k < HFI_SAT_POINTS; k++) {
+		cal.cross[k] = .01f * c->foc_hfi_sat_cross[k];
+	}
+	return cal;
 }
 
 // The measurements that the pulse levels and the tracker were set up for.
@@ -99,10 +106,22 @@ HFI_COLD_OS static void settings(hfi_settings_t *cfg, const motor_all_state_t *m
 	const mc_configuration *c = m->m_conf;
 	*cfg = (hfi_settings_t){.dt = m->p_dt, .current = c->foc_hfi_sat_current, .ld = m->p_ld, .lq = m->p_lq,
 			.flux = c->foc_motor_flux_linkage, .resistance = c->foc_motor_r, .low_side = HFI_SAT_LOW_SIDE};
-	hfi_sat_defaults(cfg, m->m_motor_state.v_bus, profile(c));
-	cfg->run_scale = c->foc_hfi_sat_scale;
-	cfg->run *= cfg->run_scale;
-	cfg->gain = c->foc_hfi_sat_gain;
+	float bus = m->m_motor_state.v_bus;
+	hfi_sat_defaults(cfg, bus);
+	// Tracking takes less carrier than the calibration. A phase current
+	// that changes sign moves the current by what the bus drives through
+	// Ld in the dead time. The carrier stands above that by as much as
+	// the saliency is small, within 1 to 12 % of the calibration current.
+	float dead = bus * c->foc_dt_us * 1e-6f / cfg->ld;
+	cfg->scale = .01f * c->foc_hfi_sat_scale;
+	cfg->run = cfg->scale * clip_f(dead / max_f(1.f - cfg->ld / cfg->lq, .1f),
+			.01f * cfg->current, .12f * cfg->current);
+}
+
+static bool same_profile(const hfi_cal_t *cal, const mc_configuration *c) {
+	hfi_cal_t now = profile(c);
+	return cal->invert == now.invert && cal->bias == now.bias && cal->load == now.load &&
+			!memcmp(cal->cross, now.cross, sizeof(now.cross));
 }
 
 // Compare with the running carrier. The configuration may have been
@@ -118,9 +137,7 @@ HFI_COLD_OS bool hfi_foc_reconfigure(hfi_foc_t *h, const motor_all_state_t *m) {
 	if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
 			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 && cfg->dt == m->p_dt &&
 			cfg->ld == ld && cfg->lq == lq && cfg->current == c->foc_hfi_sat_current &&
-			cfg->gain == c->foc_hfi_sat_gain && cfg->run_scale == c->foc_hfi_sat_scale &&
-			cal->mode + 1 == c->foc_hfi_sat_mode && cal->invert == c->foc_hfi_sat_invert &&
-			cal->a == c->foc_hfi_sat_a && cal->b == c->foc_hfi_sat_b) {
+			cfg->scale == .01f * c->foc_hfi_sat_scale && same_profile(cal, c)) {
 		return true;
 	}
 	h->scanned = false;
@@ -134,8 +151,7 @@ HFI_COLD_OS static bool start(hfi_foc_t *h, motor_all_state_t *m, bool moving) {
 	hfi_settings_t *cfg = &h->cfg;
 	hfi_cal_t cal = profile(c);
 	settings(cfg, m);
-	if (!hfi_foc_supported(c, c->foc_f_zv) || !hfi_sat_valid(cfg, cal) ||
-			!hfi_sat_tuning_valid(cfg->gain, c->foc_hfi_sat_scale)) {
+	if (!hfi_foc_supported(c, c->foc_f_zv) || !hfi_sat_valid(cfg, cal)) {
 		h->sat.status = HFI_BAD_CONFIG;
 		return false;
 	}
@@ -407,6 +423,9 @@ HFI_ICODE void hfi_foc_limits(hfi_foc_t *h, motor_all_state_t *m, float *id, flo
 		*iq = 0.f;
 		*id = 0.f;
 		volts = h->cfg.startup;
+	} else {
+		// Some motors keep their saliency under load only with d current.
+		*id = s->bias * fabsf(*iq);
 	}
 	// Ride profiles can lower the SVM limit while we are injecting. Use
 	// the same voltage budget for the current controller and both pulses.

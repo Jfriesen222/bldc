@@ -55,7 +55,7 @@ static float adc[3], supply;
 static bool simulated, motor_locked, kill, timed_out, drv[2], reply_locked;
 static mc_fault_code fault;
 static double seen_theta;
-static unsigned char response[44];
+static unsigned char response[60];
 enum { NORMAL, STUCK, NO_SIGNAL, CANCEL, UNPLUG, LATE, OVERCURRENT, UNBALANCED, FAULTED, KILLED, NO_ISR, ORDER,
 	MODEL, TRIPPED, SAG, PEER, APP_TIMEOUT, ESTOP, QUEUED_ESTOP, BRAKE_STOP, BRAKE_CURRENT,
 	CUTOFF, CUTOFF_V7, CUTOFF_BEFORE_ARM };
@@ -286,7 +286,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 			}
 			if (inject || (braking && event == BRAKE_STOP)) {
 				if (event == CANCEL || event == BRAKE_STOP) {
-					const uint8_t stop[] = {'H', 'F', 'I', 1, CAL_STOP};
+					const uint8_t stop[] = {'H', 'F', 'I', 2, CAL_STOP};
 					assert(!foc_calibration_request(stop, 5, comm_usb_send_packet, true));
 				}
 				if (event == LATE) tim->CNT = 240;
@@ -322,7 +322,7 @@ static void chThdSleepMilliseconds(unsigned delay) {
 }
 
 static void job(int op, int test, int result, int expected_starts) {
-	unsigned char request[] = {'H', 'F', 'I', 1, op};
+	unsigned char request[] = {'H', 'F', 'I', 2, op};
 	kill = timed_out = drv[0] = drv[1] = reply_locked = false;
 	fault = FAULT_CODE_NONE;
 	starts = stops = drv_reads[0] = drv_reads[1] = 0;
@@ -380,8 +380,7 @@ static void setup_board(setup_t s) {
 		c->l_max_vin = 55.f;
 		c->l_temp_fet_start = 85.f;
 		c->l_abs_current_max = 100.f;
-		c->foc_hfi_sat_gain = .30f;
-		c->foc_hfi_sat_scale = 1.f;
+		c->foc_hfi_sat_scale = 100;
 	}
 	board = &boards[thread - 1];
 }
@@ -398,7 +397,7 @@ static inverter_t bench_inverter(int substeps, int slices) {
 #ifdef HW_HAS_PHASE_SHUNTS
 // Exercise the actual USB selection and its board limits. Supply only
 // nameplate and electrical parameters. The expected result stays here.
-static void select_response(int rate, const char *name, int expected, float amps, double scale) {
+static void select_response(int rate, const char *name, float amps, double scale) {
 	job_t j = {.method = "new", .env = "adc10", .profile = "hold", .freq = 1, .volts = 1, .gain = .3, .seed = 68};
 	snprintf(j.motor, sizeof(j.motor), "%s", name);
 	setup_t s;
@@ -424,14 +423,20 @@ static void select_response(int rate, const char *name, int expected, float amps
 	unsigned start = ms;
 	job(CAL_CALIBRATE, MODEL, HFI_CAL_OK, -1);
 	int32_t i = 12;
-	float a = buffer_get_float32_auto(response, &i);
-	float b = buffer_get_float32_auto(response, &i);
-	float ref = buffer_get_float32_auto(response, &i);
-	printf("Motor %u %d Hz calibration %s %.1f A -> %u, a %.5f b %.5f (%u ms)\n", thread, rate, name,
-			(double)ref, response[8], a, b, ms - start);
-	assert(fabsf(ref - amps) < .01f && plant.max_current < amps);
+	float vals[12];
+	for (int k = 0; k < 12; k++) {
+		vals[k] = buffer_get_float32_auto(response, &i);
+	}
+	printf("Motor %u %d Hz calibration %s %.1f A -> %u, bias %.0f %% cross %.1f %.1f %.1f %.1f %% at %.1f A (%u ms)\n",
+			thread, rate, name, (double)vals[2], response[8], (double)vals[7], (double)vals[8], (double)vals[9],
+			(double)vals[10], (double)vals[11], (double)vals[0], ms - start);
+	// The measurement under load reaches the whole current, with the carrier on top.
+	assert(fabsf(vals[2] - amps) < .01f && fabsf(vals[0] - amps) < .01f && plant.max_current < 1.25f * amps);
 	fflush(stdout);
-	assert(response[8] == expected + 1 && isfinite(a) && isfinite(b));
+	assert(response[8] == 1 && vals[7] >= 0.f && vals[7] <= 100.f);
+	for (int k = 8; k < 12; k++) {
+		assert(fabsf(vals[k]) < 90.f);
+	}
 	assert(starts && ms - start < 15000 && !plant.outside && !plant.inv.early);
 }
 #endif
@@ -476,7 +481,7 @@ static void refused(void) {
 		bool port = k == sizeof(ops);
 		for (int busy = 0; busy < 2 && (!port || !busy); busy++) {
 			unsigned char op = port ? CAL_CALIBRATE : ops[k];
-			unsigned char r[] = {'H', 'F', 'I', 1, op};
+			unsigned char r[] = {'H', 'F', 'I', 2, op};
 			memset(response, 0, sizeof(response));
 			assert(!foc_calibration_request(r, 5, port ? other_port : comm_usb_send_packet, busy));
 			assert(operation == CAL_STATUS && !cancelled);
@@ -484,7 +489,7 @@ static void refused(void) {
 			assert(response[6] == CAL_FAILED && response[7] == HFI_CAL_UNSUPPORTED);
 		}
 	}
-	const unsigned char flux[] = {'H', 'F', 'I', 1, CAL_FLUX};
+	const unsigned char flux[] = {'H', 'F', 'I', 2, CAL_FLUX};
 	assert(!foc_calibration_request(flux, 5, other_port, false));
 	assert(operation == CAL_STATUS && response[7] == HFI_CAL_UNSUPPORTED);
 	assert(!starts);
@@ -699,7 +704,7 @@ static void calibrate_plant(int rate, int expected_starts) {
 	printf("Motor %u %d Hz calibration of the 6374 plant -> %u in %u starts, angle error %.1f degrees, "
 			"peak %.1f A (%u ms)\n", thread, rate, response[8], starts, error * 180 / M_PI,
 			plant.max_current, ms - begin);
-	assert(response[8] == HFI_AXIS + 1 && fabs(error) < .15 && !plant.outside && !plant.inv.early);
+	assert(response[8] == 1 && fabs(error) < .15 && !plant.outside && !plant.inv.early);
 }
 
 static void inject(int op, int test, int result, int expected_starts) {
@@ -822,7 +827,7 @@ int main(void) {
 			for (int level = 0; level <= 5; level++) {
 				flux_test(rates[k], level);
 			}
-			calibrate_plant(rates[k], 3);
+			calibrate_plant(rates[k], -1);
 		}
 		setup_6374(30000);
 		faults(CAL_CALIBRATE);
@@ -860,7 +865,7 @@ int main(void) {
 	}
 	assert(operation == CAL_STATUS && !starts);
 	refused();
-	calibrate_plant(30000, 3);
+	calibrate_plant(30000, -1);
 	setup_6374(30000);
 	faults(CAL_CALIBRATE);
 	job(CAL_CALIBRATE, NO_SIGNAL, HFI_CAL_WEAK, 1);
@@ -876,24 +881,24 @@ int main(void) {
 	// A held rotor does not follow the alignment.
 	setup_skate();
 	plant.driven = true;
-	job(CAL_CALIBRATE, STUCK, HFI_CAL_MOTION, 3);
-	c->foc_hfi_sat_scale = .01f;
-	inject(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	job(CAL_CALIBRATE, STUCK, HFI_CAL_MOTION, 7);
+	inject(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, -1);
 	float run = drive.cfg->run;
-	c->foc_hfi_sat_scale = 1.f;
 	// An encoder can be present for independent angle measurements.
 	// Only the selected control mode determines whether it is in use.
 	c->m_sensor_port_mode = SENSOR_PORT_MODE_ABI;
-	inject(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	inject(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, -1);
 	assert(c->m_sensor_port_mode == SENSOR_PORT_MODE_ABI);
 	assert(drive.cfg->run == run && run > 0.f);
 	int32_t i = 12;
-	float a = buffer_get_float32_auto(response, &i);
-	assert(response[8] == 1 && a > .03f && a < .15f);
-	printf("Phase-shunt adapter passed. Axis coefficient %.4f.\n", (double)a);
+	float load = buffer_get_float32_auto(response, &i);
+	i = 12 + 4 * 11;
+	float cross = buffer_get_float32_auto(response, &i);
+	assert(response[8] == 1 && load == hfi_foc_current_limit(c) && cross > 1.f && cross < 60.f);
+	printf("Phase-shunt adapter passed. %.1f %% of the carrier current crosses the carrier at %.0f A.\n", (double)cross, (double)load);
 	c->foc_hfi_sat_current = 31.f;
-	c->foc_hfi_sat_mode = 1;
-	c->foc_hfi_sat_a = a;
+	c->foc_hfi_sat_load = load;
+	c->foc_hfi_sat_cross[3] = cross;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	assert(hfi_foc_config_ok(c, FAC_CURRENT));
 	// A supported rate that differs from the running sample period is stale.
@@ -905,7 +910,7 @@ int main(void) {
 	}
 	c->foc_f_zv = 30000;
 	c->m_sensor_port_mode = SENSOR_PORT_MODE_AS5047_SPI;
-	inject(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, 3);
+	inject(CAL_CALIBRATE, NORMAL, HFI_CAL_OK, -1);
 	assert(c->m_sensor_port_mode == SENSOR_PORT_MODE_AS5047_SPI);
 	c->m_sensor_port_mode = SENSOR_PORT_MODE_HALL;
 	// The fit keeps its scale after reducing regen or applying a ride
@@ -927,7 +932,7 @@ int main(void) {
 	assert(hfi_foc_has_profile(c, FAC_CURRENT) && !hfi_foc_config_ok(c, FAC_CURRENT));
 	c->l_current_max_scale = c->l_current_min_scale = 1.f;
 	c->l_current_min = -80.f;
-	assert(c->foc_hfi_sat_current == 31.f && c->foc_hfi_sat_a == a);
+	assert(c->foc_hfi_sat_current == 31.f && c->foc_hfi_sat_cross[3] == cross);
 	const float invalid[] = {0.f, -1.f, 31.f * FAC_CURRENT, INFINITY, NAN};
 	for (unsigned k = 0; k < sizeof(invalid) / sizeof(invalid[0]); k++) {
 		c->foc_hfi_sat_current = invalid[k];
@@ -947,8 +952,8 @@ int main(void) {
 			setup_6374(rate);
 			c = &board->conf;
 			c->foc_hfi_sat_current = 31.f;
-			c->foc_hfi_sat_mode = 1;
-			c->foc_hfi_sat_a = a;
+			c->foc_hfi_sat_load = load;
+			c->foc_hfi_sat_cross[3] = cross;
 			c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 			assert(hfi_foc_config_ok(c, FAC_CURRENT));
 			inject(CAL_CALIBRATE, LATE, CAL_TIMING, 1);
@@ -960,7 +965,7 @@ int main(void) {
 		}
 		const float current[] = {5.f, 12.f, 31.f, 60.f, 75.6f, 120.f};
 		for (unsigned k = 0; k < sizeof(current) / sizeof(current[0]); k++) {
-			select_response(rate, "interior", HFI_AXIS, current[k], current[k] / 31.);
+			select_response(rate, "interior", current[k], current[k] / 31.);
 		}
 	}
 	return 0;

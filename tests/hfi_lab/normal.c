@@ -40,12 +40,23 @@ static void read_calibration(void) {
 					&p->current, &p->ld, &p->lq, &p->r, &p->dead, &p->ratio, &p->drop,
 					&p->reference, &p->mode, &p->invert, &p->a, &p->b);
 			if (n != 14 || strcmp(name, noise[i]) || rate != 30000 + 10000 * j ||
-					p->current != 100.f || p->mode != HFI_AXIS + 1 || p->invert) {
+					p->current != 100.f || p->mode != 1 || p->invert) {
 				fprintf(stderr, "Bad 6374 calibration for %s, rate %d\n", noise[i], j);
 				exit(2);
 			}
 		}
 	}
+}
+
+// A cross saturation a is the q response to a d pulse per unit of q
+// current at the reference current, which is what the table holds. It
+// spans the current limit, as after a calibration under load.
+static void set_cross(mc_configuration *c, float a) {
+	float top = a * c->l_current_max / c->foc_hfi_sat_current;
+	for (int k = 0; k < 4; k++) {
+		c->foc_hfi_sat_cross[k] = 25.f * top * (k + 1);
+	}
+	c->foc_hfi_sat_load = c->l_current_max;
 }
 
 static void setup(float angle, int rate, int observer) {
@@ -55,11 +66,9 @@ static void setup(float angle, int rate, int observer) {
 	d.adc_step = .0805860758f;
 	mc_configuration *c = &d.conf;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
-	c->foc_hfi_sat_mode = HFI_AXIS + 1;
 	c->foc_hfi_sat_current = 31.f;
-	c->foc_hfi_sat_a = .055321831f;
-	c->foc_hfi_sat_gain = .30f;
-	c->foc_hfi_sat_scale = 1.f;
+	set_cross(c, .055321831f);
+	c->foc_hfi_sat_scale = 100;
 	c->foc_current_kp = .03f;
 	c->foc_current_ki = 50.f;
 	c->foc_sl_erpm_hfi = 3000;
@@ -265,7 +274,7 @@ static void pulses(int rate, bool free_rotor) {
 	for (unsigned j = 0; j < sizeof(coupling) / sizeof(*coupling); j++) {
 		for (int k = 0; k < 24; k++) {
 			setup(.119f + (k / 2) * (float)(M_PI / 6.), rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
-			d.conf.foc_hfi_sat_a = coupling[j];
+			set_cross(&d.conf, coupling[j]);
 			plant.driven = !free_rotor;
 			int dir = (k & 1) ? 1 : -1;
 			int start = 0, changes = 0, count = 0;
@@ -317,11 +326,7 @@ static void motor_6374(double theta, int rate, int model, bool stress, int seed)
 	if (loaded_gain) {
 		const calibration_t *p = &measured[stress ? 2 : seed % 2][rate == 40000];
 		c->foc_hfi_sat_current = p->reference;
-		c->foc_hfi_sat_mode = p->mode;
 		c->foc_hfi_sat_invert = p->invert;
-		c->foc_hfi_sat_a = p->a;
-		c->foc_hfi_sat_b = p->b;
-		c->foc_hfi_sat_gain = loaded_gain;
 		c->foc_motor_l = .5f * (p->ld + p->lq);
 		c->foc_motor_ld_lq_diff = p->lq - p->ld;
 		c->foc_motor_r = p->r;
@@ -522,7 +527,6 @@ static bool restarts(int rate, bool full) {
 // A falling speed crossing provides a pole and keeps the torque request.
 static void reenter(int rate, int direction) {
 	setup(.8f, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
-	d.conf.foc_hfi_sat_b = .025f;
 	d.motor.m_speed_est_fast = direction * 340.f;
 	d.motor.m_phase_now_observer = .8f;
 	assert(hfi_foc_sample(&m_sat, &d.motor, NULL));
@@ -552,7 +556,6 @@ static void shorted(int rate, int direction) {
 	c->foc_current_kp = c->foc_motor_l * 1000.f;
 	c->foc_current_ki = c->foc_motor_r * 1000.f;
 	c->foc_hfi_sat_current = 40.f;
-	c->foc_hfi_sat_a = 0.f;
 	c->l_current_max = c->lo_current_max = 80.f;
 	c->l_current_min = c->lo_current_min = -80.f;
 	foc_precalc_values(&d.motor);
@@ -679,13 +682,10 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	d.adc_step = plant.inv.adc_step;
 	mc_configuration *c = &d.conf;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
-	c->foc_hfi_sat_mode = cal.mode + 1;
 	c->foc_hfi_sat_current = s.reference;
-	c->foc_hfi_sat_a = cal.a;
-	c->foc_hfi_sat_b = cal.b;
+	set_cross(c, cal.a);
 	c->foc_hfi_sat_invert = cal.invert;
-	c->foc_hfi_sat_gain = commissioned ? cal.gain : .30f;
-	c->foc_hfi_sat_scale = 1.f;
+	c->foc_hfi_sat_scale = 100;
 	c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c->foc_observer_gain = 1e3f / SQ(s.pm);
 	c->foc_observer_gain_slow = MCCONF_FOC_OBSERVER_GAIN_SLOW;
@@ -801,7 +801,7 @@ static int handovers(bool rolling, bool commissioned) {
 			fprintf(stderr, "Invalid handover input %s", line);
 			return 2;
 		}
-		j.cal = (hfi_cal_t){.mode = cal.mode, .invert = cal.invert, .a = cal.a, .b = cal.b};
+		j.cal = (hfi_cal_t){.invert = cal.invert};
 		if (commissioned) {
 			int dir, profile;
 			float load;
@@ -861,15 +861,12 @@ int main(int argc, char **argv) {
 	}
 	if (argc == 2 && !strcmp(argv[1], "loaded")) {
 		read_calibration();
-		const float gain[] = {.15f, .30f, .60f};
 		bool ok = true;
-		for (int i = 0; i < 3; i++) {
-			loaded_gain = gain[i];
-			printf("100 A, gain %.2f\n", loaded_gain);
-			for (int rate = 30000; rate <= 40000; rate += 10000) {
-				ok &= reversals(rate, false, true);
-				ok &= reversals(rate, true, true);
-			}
+		loaded_gain = HFI_SAT_GAIN;
+		printf("100 A\n");
+		for (int rate = 30000; rate <= 40000; rate += 10000) {
+			ok &= reversals(rate, false, true);
+			ok &= reversals(rate, true, true);
 		}
 		return ok ? 0 : 1;
 	}
@@ -906,7 +903,7 @@ int main(int argc, char **argv) {
 	assert(!tick(false, 5.f));
 	assert(!m_sat.injecting && m_sat.sat.status == HFI_BAD_CONFIG);
 	setup(1.f, 30000, FOC_OBSERVER_MXV);
-	d.conf.foc_hfi_sat_mode = 0;
+	d.conf.foc_hfi_sat_current = 0.f;
 	assert(!tick(false, 5.f));
 	setup(.4f, 30000, FOC_OBSERVER_MXV);
 	for (int i = 0; i < 40; i++) assert(tick(i & 1, 5.f));
