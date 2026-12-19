@@ -10,10 +10,16 @@
 #define CAL_TURN 1.05f
 // The current that pulls it rises and falls in CAL_RAMP seconds, and
 // stays until the estimator has seen the rotor within CAL_QUIET for
-// CAL_WAIT seconds, CAL_HOLD seconds at the most.
+// CAL_WAIT seconds, CAL_HOLD seconds at the most. Without the current a
+// detent can take the rotor elsewhere. The estimator of a motor with
+// CAL_STRONG saliency follows it there until it is as quiet again,
+// CAL_SETTLE seconds at the most. With less saliency the estimator
+// follows the current more than the rotor, and would see a rotor that is
+// stuck come and go.
 #define CAL_ALIGN_CURRENT .30f
 #define CAL_RAMP .12f
 #define CAL_HOLD 1.f
+#define CAL_SETTLE .5f
 #define CAL_QUIET .05f
 #define CAL_WAIT .1f
 // A free rotor swings about the current. The current turns against
@@ -110,8 +116,21 @@ static bool scan(hfi_fixture_t *d) {
 // A pull of the rotor to an angle.
 typedef struct {
 	float to, slow, mark;
+	float held; // Where the estimator had the rotor under the current
+	float slid; // How far the rotor went on without it
 	int periods, still, fall;
 } cal_pull_t;
+
+// Whether the rotor has stayed within CAL_QUIET for CAL_WAIT seconds.
+static bool quiet(cal_pull_t *o, float dt) {
+	float moved = o->slow - o->mark;
+	utils_norm_angle_rad_call(&moved);
+	if (fabsf(moved) > CAL_QUIET) {
+		o->mark = o->slow;
+		o->still = 0;
+	}
+	return ++o->still * dt > CAL_WAIT;
+}
 
 // Scan, then hold a current at the angle while the estimator follows the
 // rotor. The current stays where it is whatever the estimator finds: its
@@ -135,17 +154,22 @@ static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 	if (o->fall) {
 		level = 1.f - (o->periods - o->fall) * d->cfg->dt * (1.f / CAL_RAMP);
 		if (level <= 0.f) {
-			return (hfi_drive_t){.mode = HFI_END};
+			if (s->saliency < CAL_STRONG) {
+				return (hfi_drive_t){.mode = HFI_END};
+			}
+			if (quiet(o, d->cfg->dt) || level < -CAL_SETTLE * (1.f / CAL_RAMP)) {
+				o->slid = o->slow - o->held;
+				utils_norm_angle_rad_call(&o->slid);
+				return (hfi_drive_t){.mode = HFI_END};
+			}
+			level = 0.f;
 		}
 	} else if (level >= 1.f) {
 		level = 1.f;
-		float moved = o->slow - o->mark;
-		utils_norm_angle_rad_call(&moved);
-		if (fabsf(moved) > CAL_QUIET) {
-			o->mark = o->slow;
-			o->still = 0;
-		} else if (++o->still * d->cfg->dt > CAL_WAIT || t > CAL_RAMP + CAL_HOLD) {
+		if (quiet(o, d->cfg->dt) || t > CAL_RAMP + CAL_HOLD) {
 			o->fall = o->periods;
+			o->held = o->slow;
+			o->still = 0;
 		}
 	}
 	ahead *= CAL_LEAD;
@@ -154,14 +178,17 @@ static hfi_drive_t pull_step(hfi_fixture_t *d, void *pattern, int k) {
 	return (hfi_drive_t){.mode = HFI_PROBE, .id = level * cosf(at), .iq = level * sinf(at)};
 }
 
-static bool pull(hfi_fixture_t *d, float to) {
+// slid is how far the rotor went on once the current was gone.
+static bool pull(hfi_fixture_t *d, float to, float *slid) {
 	hfi_sat_t *s = d->state;
 	cal_pull_t o = {.to = to};
 	hfi_sat_init(s, d->cfg, (hfi_cal_t){0});
 	s->raw = true;
 	s->share = 1.f;
 	s->sweeps = CAL_SWEEPS;
-	return d->execute(d, pull_step, &o);
+	bool done = d->execute(d, pull_step, &o);
+	*slid = o.slid;
+	return done;
 }
 
 static inline hfi_vec_t mul(hfi_vec_t a, hfi_vec_t b) {
@@ -338,6 +365,30 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, cal_turn_t *sum, floa
 	return fit ? HFI_CAL_OK : HFI_CAL_FIT;
 }
 
+// How far a line is from an angle, and whether by its other end.
+static float fold(float off, bool *flip) {
+	utils_norm_angle_rad_call(&off);
+	*flip = fabsf(off) > .5f * (float)M_PI;
+	if (*flip) {
+		off += off > 0.f ? -(float)M_PI : (float)M_PI;
+	}
+	return off;
+}
+
+// How far the scan is from where the rotor should be. The rotor stayed
+// where it was pulled to, or it went on as the estimator saw, whichever
+// the scan is nearer to. The estimator can see a slide that was none.
+static float place(float off, float *slid, bool *flip) {
+	bool other;
+	float stayed = fold(off, &other), went = fold(off - *slid, flip);
+	if (fabsf(stayed) > fabsf(went)) {
+		return went;
+	}
+	*slid = 0.f;
+	*flip = other;
+	return stayed;
+}
+
 // Scan, pull the rotor to a known angle and scan again. The second scan
 // has a known pole. It gives the sign of the saturation and the saliency.
 // Then measure how load turns the axis of largest response, and whether d
@@ -347,23 +398,18 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	if (!scan(d)) {
 		return s->status == HFI_NO_RESPONSE ? HFI_CAL_WEAK : HFI_CAL_ABORTED;
 	}
-	float angle = s->angle + CAL_TURN, to, off;
+	float angle = s->angle + CAL_TURN, to, off, slid;
 	utils_norm_angle_rad_call(&angle);
 	to = angle;
 	bool flip;
 	for (int i = 0;; i++) {
-		if (!pull(d, to)) {
+		if (!pull(d, to, &slid)) {
 			return HFI_CAL_ABORTED;
 		}
 		if (!scan(d)) {
 			return s->status == HFI_NO_RESPONSE ? HFI_CAL_WEAK : HFI_CAL_ABORTED;
 		}
-		off = s->angle - angle;
-		utils_norm_angle_rad_call(&off);
-		flip = fabsf(off) > .5f * (float)M_PI;
-		if (flip) {
-			off += off > 0.f ? -(float)M_PI : (float)M_PI;
-		}
+		off = place(s->angle - angle, &slid, &flip);
 		if (fabsf(off) < CAL_ALIGNED) {
 			break;
 		}
@@ -388,10 +434,11 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 		s->angle += s->angle > 0.f ? -(float)M_PI : (float)M_PI;
 	}
 	hfi_cal_t cal = {.invert = (s->pole < 0.f) != flip, .load = d->load};
-	// The rotor is where it was pulled to. The line of largest response
-	// can lie some way off the pole, and a current across that line
-	// would turn the rotor. Later scans tell how far the rotor moved.
-	float pole = angle, first = s->angle, line = first, best = 0.f, weakest;
+	// The rotor is where it was pulled to and went on to. The line of
+	// largest response can lie some way off the pole, and a current across
+	// that line would turn the rotor. Later scans tell how far the rotor
+	// moved.
+	float pole = angle + slid, first = s->angle - slid, line = s->angle, best = 0.f, weakest;
 	utils_norm_angle_rad_call(&pole);
 	cal_turn_t sum = {0};
 	static const float bias[] = {0.f, .3f, .6f};
@@ -400,11 +447,8 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 			if (!scan(d)) {
 				return HFI_CAL_ABORTED;
 			}
-			float turn = s->angle - line;
-			utils_norm_angle_rad_call(&turn);
-			if (fabsf(turn) > .5f * (float)M_PI) {
-				turn += turn > 0.f ? -(float)M_PI : (float)M_PI;
-			}
+			bool other;
+			float turn = fold(s->angle - line, &other);
 			pole += turn;
 			line += turn;
 			utils_norm_angle_rad_call(&pole);
@@ -425,17 +469,14 @@ hfi_cal_result_t hfi_calibrate(hfi_fixture_t *d, hfi_cal_t *result) {
 	for (int i = 1; i < CAL_PLACES; i++) {
 		float next = angle + i * CAL_PLACE;
 		utils_norm_angle_rad_call(&next);
-		if (!pull(d, next + lead) || !scan(d)) {
+		if (!pull(d, next + lead, &slid) || !scan(d)) {
 			return HFI_CAL_ABORTED;
 		}
-		float turn = s->angle - first - i * CAL_PLACE;
-		utils_norm_angle_rad_call(&turn);
-		if (fabsf(turn) > .5f * (float)M_PI) {
-			turn += turn > 0.f ? -(float)M_PI : (float)M_PI;
-		}
-		if (fabsf(turn) > CAL_PLACE_NEAR) {
+		bool other;
+		if (fabsf(place(s->angle - first - i * CAL_PLACE, &slid, &other)) > CAL_PLACE_NEAR) {
 			break;
 		}
+		next += slid;
 		pole = s->angle = next;
 		cal_turn_t one = {0};
 		hfi_cal_result_t code = load(d, cal.bias, &one, &weakest);

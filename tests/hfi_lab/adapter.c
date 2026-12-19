@@ -537,7 +537,7 @@ static void test_scan_watchdog(void) {
 		assert(prepare_drive(&drive) == HFI_CAL_OK);
 		mc_interface_lock();
 		hfi_fixture_t fixture = {.context = &drive};
-		int n = (int)ceilf(1.374f / drive.cfg->dt) + 1024;
+		int n = (int)ceilf(1.874f / drive.cfg->dt) + 1024;
 		assert(execute(&fixture, long_step, &n));
 		assert(starts == 1 && stops == 1 && bridge_idle(&board->motor));
 		assert(drive.ticks >= drive.brake_until && drive.ticks < drive.finish);

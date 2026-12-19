@@ -561,9 +561,9 @@ static __attribute__((cold)) bool execute(hfi_fixture_t *fixture, hfi_step_t ste
 		return false;
 	}
 	d->settle = d->command.mode == HFI_PROBE && d->est->status == HFI_ACQUIRING ? 32 : 0;
-	// Allow a 1.374 s reposition, up to 1024 V0 samples (102.4 ms
+	// Allow a 1.874 s reposition, up to 1024 V0 samples (102.4 ms
 	// at 20 kHz) and the 110 ms brake, including timer rounding.
-	d->finish = (step ? 1650 : 3600) * d->samples_ms;
+	d->finish = (step ? 2150 : 3600) * d->samples_ms;
 	d->error = guard();
 	if (d->error) {
 		return false;
