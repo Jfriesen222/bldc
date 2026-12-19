@@ -277,7 +277,7 @@ static bool parse(run_t *r, int i) {
 }
 
 static void report(run_t *r, int hz) {
-	printf("%s,%d,%d,%d,%d,%.3f,%d,%d,%d,%.5g,%d,%.6g,%.6g,%.6g,%.6g,%.6g,"
+	printf("%s,%d,%d,%d,%g,%.3f,%d,%d,%d,%.5g,%d,%.6g,%.6g,%.6g,%.6g,%.6g,"
 	       "%.5g,%.6g,%.5g,%.5g,%.5g,%.5g,%d,%.6g,%.6g,%d,%d,%d,%d,%d,%.6g,%.6g,%.5g,%.5g,%.6g,%.6g,%.6g,%u,%u\n",
 	       r->j.motor, r->j.board, hz, HFI_SAT_LOW_SIDE, r->c.foc_hfi_sat_bias, r->load, r->dir,
 	       r->profile, r->samples, r->goal, r->code, sqrt(r->sum / fmax(r->samples, 1)), r->worst, r->hfi,

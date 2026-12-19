@@ -13,6 +13,7 @@
 #include "mechanics.h"
 #include "appconf_default.h"
 #include "foc_calibration.h"
+#include "comm/packet.h"
 #define CONF_GENERAL_H_
 #define HW_DEFAULT_ID 0
 #include "confgenerator.c"
@@ -330,10 +331,10 @@ int main(void) {
 		commands_apply_mcconf_hw_limits(c);
 		configure_spin(c);
 		int result = conf_general_detect_apply_all_foc(loss, true, true);
-		uint8_t wire[HFI_MCCONF_LEN];
+		uint8_t wire[PACKET_MAX_PL_LEN];
 		if (!result) {
 			post_detection(c, sim.supply);
-			assert(confgenerator_serialize_mcconf(wire, c) == sizeof(wire));
+			assert(confgenerator_serialize_mcconf(wire, c) + 3 <= (int)sizeof(wire));
 			if (!confgenerator_deserialize_mcconf(wire, c))
 				result = -21;
 		}

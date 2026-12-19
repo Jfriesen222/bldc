@@ -4,7 +4,7 @@ This suite measures what a sensorless motor gets after a fresh desktop setup. St
 
 ## Run it
 
-Use a C99 compiler, GNU Make, awk, Node.js 22 or newer and a built **desktop** VESC Tool with the matching HFI overlay. Run the commands below from `tests/hfi_lab`. Supply the checkout and the directory containing the desktop qmake Makefile and compiled objects. Use consistent paths without whitespace for the make builds.
+Use a C99 compiler, GNU Make, awk, Node.js 22 or newer and a built **desktop** VESC Tool with the matching motor configuration XML. Run the commands below from `tests/hfi_lab`. Supply the checkout and the directory containing the desktop qmake Makefile and compiled objects. Use consistent paths without whitespace for the make builds.
 
 ```sh
 export VESC_TOOL=/path/to/vesc_tool
@@ -48,7 +48,7 @@ Each model gets three assemblies. The plan uses the motor loss input, the Generi
 
 1. Start from firmware defaults. Replay the resistance, inductance and flux tests, including free-shaft motion. The harness extracts the firmware functions at build time and rejects unrecognized function boundaries.
 2. Attempt flux calibration. Run HFI calibration on eligible sensorless setups, including recoverable flux refusals. The firmware adapter produces a 60-byte result for each attempt.
-3. Use the real desktop XML, overlay, packet parser and apply functions. Replay the 509-byte configuration through the firmware serializer and desktop readback check. The next desktop edit uses the returned packet. The drive starts from the latest accepted write. A one-count rounding change on a read is logged. Neither the tracking gain nor the injection scale is tuned by the runner.
+3. Use the real desktop XML, packet parser and apply functions. Replay the motor configuration through the firmware serializer and desktop readback check. The next desktop edit uses the returned packet. The drive starts from the latest accepted write. A one-count rounding change on a read is logged. Neither the tracking gain nor the injection scale is tuned by the runner.
 4. Use the resulting motor current limit as 100%. Run HFI trials only for accepted HFI profiles and observer trials only with a fitted observer. Road trials use the final sensor mode, including a plain sensorless fallback after a failed HFI test.
 
 | Exercise | Trials per eligible setup | What it measures |

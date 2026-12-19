@@ -10,6 +10,7 @@
 #include "hfi_foc.h"
 #include "mcconf_default.h"
 #include "appconf_default.h"
+#include "comm/packet.h"
 #define CONF_GENERAL_H_
 #define HW_DEFAULT_ID 0
 #include "confgenerator.c"
@@ -22,11 +23,19 @@ static int nibble(char c) {
 	return -1;
 }
 
+// Serialized length of the motor configuration, the same for all values
+static int wire_len(void) {
+	uint8_t wire[PACKET_MAX_PL_LEN];
+	mc_configuration c = {0};
+	return confgenerator_serialize_mcconf(wire, &c);
+}
+
 static bool read_record(mc_configuration *c, const char *record) {
-	uint8_t wire[HFI_MCCONF_LEN];
-	if (strcspn(record, "\r\n") != sizeof(wire) * 2)
+	uint8_t wire[PACKET_MAX_PL_LEN];
+	const int len = wire_len();
+	if (strcspn(record, "\r\n") != 2 * (size_t)len)
 		return false;
-	for (unsigned i = 0; i < sizeof(wire); i++) {
+	for (int i = 0; i < len; i++) {
 		int a = nibble(record[2 * i]);
 		int b = nibble(record[2 * i + 1]);
 		if (a < 0 || b < 0)
@@ -36,17 +45,17 @@ static bool read_record(mc_configuration *c, const char *record) {
 	*c = (mc_configuration){0};
 	if (!confgenerator_deserialize_mcconf(wire, c))
 		return false;
-	uint8_t out[HFI_MCCONF_LEN];
-	if (confgenerator_serialize_mcconf(out, c) != sizeof(out))
+	uint8_t out[PACKET_MAX_PL_LEN];
+	if (confgenerator_serialize_mcconf(out, c) != len)
 		return false;
 	// Firmware returns truncated F16 values. Verify a second write of
 	// the canonical packet is stable. The client checks the first against
 	// the requested parameters using Utility's actual comparison.
-	if (memcmp(wire, out, sizeof(out))) {
+	if (memcmp(wire, out, len)) {
 		mc_configuration reread = {0};
 		if (!confgenerator_deserialize_mcconf(out, &reread) ||
-		    confgenerator_serialize_mcconf(wire, &reread) != sizeof(wire) ||
-		    memcmp(wire, out, sizeof(out)))
+		    confgenerator_serialize_mcconf(wire, &reread) != len ||
+		    memcmp(wire, out, len))
 			return false;
 	}
 	c->lo_current_max = c->l_current_max * c->l_current_max_scale;
