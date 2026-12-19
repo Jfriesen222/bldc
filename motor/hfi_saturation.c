@@ -112,11 +112,7 @@ HFI_COLD_OS void hfi_sat_init(hfi_sat_t *s, const hfi_settings_t *c, hfi_cal_t c
 	// The current limit applies to both currents, so the largest q
 	// current is smaller with a bias. The points span what is left.
 	s->bias = cal.bias;
-	s->q_inv = cal.load > 0.f ? HFI_SAT_POINTS * sqrtf(1.f + s->bias * s->bias) / cal.load : 0.f;
-	if (cal.load > 0.f) {
-		s->q_inv = HFI_SAT_POINTS / (cal.load * hfi_sat_span(cal.bias, cal.floor));
-	}
-	memcpy(s->profile + 1, cal.cross, sizeof(cal.cross));
+	s->q_inv = cal.load > 0.f ? 1.f / (cal.load * hfi_sat_span(cal.bias, cal.floor)) : 0.f;
 	float wn = LOOP * c->gain;
 	s->kp = 2.f * wn * c->dt / weight;
 	s->ki = wn * wn * c->dt / weight;
@@ -521,10 +517,9 @@ HFI_ICODE bool hfi_sat_pulse_mod(hfi_sat_t *s, const hfi_settings_t *c, hfi_vec_
 		// and expects the current across itself that the calibration found.
 		float q = (u.x * s->current.y - u.y * s->current.x) * s->q_inv;
 		// A current somewhat above the calibrated one continues the
-		// last part of the profile.
-		float mag = min_f(fabsf(q), (float)(HFI_SAT_POINTS + 1));
-		int k = mag < (float)(HFI_SAT_POINTS - 1) ? (int)mag : HFI_SAT_POINTS - 1;
-		float cross = s->profile[k] + (mag - (float)k) * (s->profile[k + 1] - s->profile[k]);
+		// profile.
+		float mag = min_f(fabsf(q), 1.25f);
+		float cross = mag * (s->cal.cross[0] + mag * s->cal.cross[1]);
 		s->cross = q < 0.f ? -cross : cross;
 		w = u;
 	}

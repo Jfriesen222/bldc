@@ -53,9 +53,8 @@ static void read_calibration(void) {
 // spans the current limit, as after a calibration under load.
 static void set_cross(mc_configuration *c, float a) {
 	float top = a * c->l_current_max / c->foc_hfi_sat_current;
-	for (int k = 0; k < 4; k++) {
-		c->foc_hfi_sat_cross[k] = 25.f * top * (k + 1);
-	}
+	c->foc_hfi_sat_cross[0] = 100.f * top;
+	c->foc_hfi_sat_cross[1] = 0.f;
 	c->foc_hfi_sat_load = c->l_current_max;
 }
 

@@ -524,9 +524,10 @@ typedef struct {
 #ifdef HFI_SAT_FOC
 	float foc_hfi_sat_current; // Calibration current. Zero without a calibration.
 	float foc_hfi_sat_load; // Largest current of the calibration under load
-	// Degrees from the pole to the axis of largest response at 25, 50,
-	// 75 and 100 % of that current
-	float foc_hfi_sat_cross[4];
+	// Percent of the carrier current that crosses a carrier on the pole
+	// at that current: the part that grows with the q current and the
+	// part that grows with its square
+	float foc_hfi_sat_cross[2];
 	uint8_t foc_hfi_sat_bias; // d current in percent of the q current
 	uint8_t foc_hfi_sat_floor; // Least d current in percent of the load current
 	uint8_t foc_hfi_sat_invert; // Keep the received byte to reject values other than 0 or 1

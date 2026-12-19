@@ -95,7 +95,7 @@ HFI_COLD_OS static void update_crossover(hfi_foc_t *h, const motor_all_state_t *
 static hfi_cal_t profile(const mc_configuration *c) {
 	hfi_cal_t cal = {.invert = c->foc_hfi_sat_invert, .bias = .01f * c->foc_hfi_sat_bias,
 			.floor = .01f * c->foc_hfi_sat_floor, .load = c->foc_hfi_sat_load};
-	for (int k = 0; k < HFI_SAT_POINTS; k++) {
+	for (int k = 0; k < HFI_SAT_TERMS; k++) {
 		cal.cross[k] = .01f * c->foc_hfi_sat_cross[k];
 	}
 	return cal;

@@ -113,8 +113,9 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 	bool flux = op == CAL_FLUX && state == CAL_SUCCESS;
 	uint8_t out[12 + 4 * CAL_VALUES] = {COMM_HFI_SAT, 'H', 'F', 'I', 2, op, state, code};
 	// The first two values are the results of the flux measurement, or
-	// the first is the load current of the profile. The last five are the
-	// bias in percent and the angles in degrees.
+	// the load current of the profile and its least d current in percent.
+	// The bias and the terms of the cross response, in percent, follow
+	// the scan.
 	float vals[CAL_VALUES] = {0};
 	if (flux && lq) {
 		vals[0] = lq[0];
@@ -127,7 +128,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		vals[1] = 100.f * found->floor;
 		vals[2] = drive.cfg->current;
 		vals[7] = 100.f * found->bias;
-		for (int k = 0; k < HFI_SAT_POINTS; k++) {
+		for (int k = 0; k < HFI_SAT_TERMS; k++) {
 			vals[8 + k] = 100.f * found->cross[k];
 		}
 	} else if (op != CAL_CALIBRATE && hfi_foc_has_profile(c, FAC_CURRENT)) {
@@ -137,7 +138,7 @@ static __attribute__((cold)) void reply_status(hfi_reply_t reply, unsigned op, u
 		vals[1] = c->foc_hfi_sat_floor;
 		vals[2] = c->foc_hfi_sat_current;
 		vals[7] = c->foc_hfi_sat_bias;
-		for (int k = 0; k < HFI_SAT_POINTS; k++) {
+		for (int k = 0; k < HFI_SAT_TERMS; k++) {
 			vals[8 + k] = c->foc_hfi_sat_cross[k];
 		}
 	}

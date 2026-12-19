@@ -236,8 +236,6 @@ int32_t confgenerator_serialize_mcconf(uint8_t *buffer, const mc_configuration *
 	buffer[ind++] = conf->foc_hfi_sat_invert;
 	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[0], 100, &ind);
 	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[1], 100, &ind);
-	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[2], 100, &ind);
-	buffer_append_float16(buffer, conf->foc_hfi_sat_cross[3], 100, &ind);
 	buffer[ind++] = conf->foc_hfi_sat_bias;
 	buffer_append_float16(buffer, conf->foc_hfi_sat_current, 10, &ind);
 	buffer_append_float16(buffer, conf->foc_hfi_sat_load, 10, &ind);
@@ -601,8 +599,6 @@ bool confgenerator_deserialize_mcconf(const uint8_t *buffer, mc_configuration *c
 	conf->foc_hfi_sat_invert = buffer[ind++];
 	conf->foc_hfi_sat_cross[0] = buffer_get_float16(buffer, 100, &ind);
 	conf->foc_hfi_sat_cross[1] = buffer_get_float16(buffer, 100, &ind);
-	conf->foc_hfi_sat_cross[2] = buffer_get_float16(buffer, 100, &ind);
-	conf->foc_hfi_sat_cross[3] = buffer_get_float16(buffer, 100, &ind);
 	conf->foc_hfi_sat_bias = buffer[ind++];
 	conf->foc_hfi_sat_current = buffer_get_float16(buffer, 10, &ind);
 	conf->foc_hfi_sat_load = buffer_get_float16(buffer, 10, &ind);
@@ -973,8 +969,6 @@ void confgenerator_set_hfi_defaults(mc_configuration *conf) {
 	conf->foc_hfi_sat_invert = MCCONF_FOC_HFI_SAT_INVERT;
 	conf->foc_hfi_sat_cross[0] = MCCONF_FOC_HFI_SAT_CROSS_1;
 	conf->foc_hfi_sat_cross[1] = MCCONF_FOC_HFI_SAT_CROSS_2;
-	conf->foc_hfi_sat_cross[2] = MCCONF_FOC_HFI_SAT_CROSS_3;
-	conf->foc_hfi_sat_cross[3] = MCCONF_FOC_HFI_SAT_CROSS_4;
 	conf->foc_hfi_sat_bias = MCCONF_FOC_HFI_SAT_BIAS;
 	conf->foc_hfi_sat_current = MCCONF_FOC_HFI_SAT_CURRENT;
 	conf->foc_hfi_sat_load = MCCONF_FOC_HFI_SAT_LOAD;

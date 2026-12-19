@@ -891,13 +891,14 @@ int main(void) {
 	assert(drive.cfg->run == run && run > 0.f);
 	int32_t i = 12;
 	float load = buffer_get_float32_auto(response, &i);
-	i = 12 + 4 * 11;
-	float cross = buffer_get_float32_auto(response, &i);
+	i = 12 + 4 * 8;
+	float line = buffer_get_float32_auto(response, &i), cross = line + buffer_get_float32_auto(response, &i);
 	assert(response[8] == 1 && load == hfi_foc_current_limit(c) && cross > 1.f && cross < 60.f);
 	printf("Phase-shunt adapter passed. %.1f %% of the carrier current crosses the carrier at %.0f A.\n", (double)cross, (double)load);
 	c->foc_hfi_sat_current = 31.f;
 	c->foc_hfi_sat_load = load;
-	c->foc_hfi_sat_cross[3] = cross;
+	c->foc_hfi_sat_cross[0] = line;
+	c->foc_hfi_sat_cross[1] = cross - line;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	assert(hfi_foc_config_ok(c, FAC_CURRENT));
 	// A supported rate that differs from the running sample period is stale.
@@ -931,7 +932,7 @@ int main(void) {
 	assert(hfi_foc_has_profile(c, FAC_CURRENT) && !hfi_foc_config_ok(c, FAC_CURRENT));
 	c->l_current_max_scale = c->l_current_min_scale = 1.f;
 	c->l_current_min = -80.f;
-	assert(c->foc_hfi_sat_current == 31.f && c->foc_hfi_sat_cross[3] == cross);
+	assert(c->foc_hfi_sat_current == 31.f && c->foc_hfi_sat_cross[0] == line);
 	const float invalid[] = {0.f, -1.f, 31.f * FAC_CURRENT, INFINITY, NAN};
 	for (unsigned k = 0; k < sizeof(invalid) / sizeof(invalid[0]); k++) {
 		c->foc_hfi_sat_current = invalid[k];
@@ -952,7 +953,8 @@ int main(void) {
 			c = &board->conf;
 			c->foc_hfi_sat_current = 31.f;
 			c->foc_hfi_sat_load = load;
-			c->foc_hfi_sat_cross[3] = cross;
+			c->foc_hfi_sat_cross[0] = line;
+			c->foc_hfi_sat_cross[1] = cross - line;
 			c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 			assert(hfi_foc_config_ok(c, FAC_CURRENT));
 			inject(CAL_CALIBRATE, LATE, CAL_TIMING, 1);

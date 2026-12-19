@@ -452,16 +452,10 @@
 #define MCCONF_FOC_HFI_SAT_INVERT		0 // Turn the magnetic pole decision by 180 degrees
 #endif
 #ifndef MCCONF_FOC_HFI_SAT_CROSS_1
-#define MCCONF_FOC_HFI_SAT_CROSS_1		0 // Percent of the carrier current that crosses the carrier at 25 % of the load current
+#define MCCONF_FOC_HFI_SAT_CROSS_1		0 // Percent of the carrier current that crosses the carrier at the load current, the part that grows with the q current
 #endif
 #ifndef MCCONF_FOC_HFI_SAT_CROSS_2
-#define MCCONF_FOC_HFI_SAT_CROSS_2		0 // At 50 %
-#endif
-#ifndef MCCONF_FOC_HFI_SAT_CROSS_3
-#define MCCONF_FOC_HFI_SAT_CROSS_3		0 // At 75 %
-#endif
-#ifndef MCCONF_FOC_HFI_SAT_CROSS_4
-#define MCCONF_FOC_HFI_SAT_CROSS_4		0 // At 100 %
+#define MCCONF_FOC_HFI_SAT_CROSS_2		0 // The part that grows with the square of the q current
 #endif
 #ifndef MCCONF_FOC_HFI_SAT_LOAD
 #define MCCONF_FOC_HFI_SAT_LOAD			0.0 // Largest current of the calibration under load

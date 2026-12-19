@@ -29,13 +29,13 @@ int main(void) {
 	c.foc_flux_lq = 121;
 	c.foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
 	c.foc_hfi_sat_invert = true;
-	memcpy(c.foc_hfi_sat_cross, (float[]){5.f, 11.25f, 18.5f, -26.75f}, sizeof(c.foc_hfi_sat_cross));
+	memcpy(c.foc_hfi_sat_cross, (float[]){5.f, -26.75f}, sizeof(c.foc_hfi_sat_cross));
 	c.foc_hfi_sat_bias = 60;
 	c.foc_hfi_sat_current = 31.f;
 	c.foc_hfi_sat_load = 48.5f;
 	c.foc_hfi_sat_floor = 30;
 	assert(confgenerator_serialize_mcconf(wire, &c) == HFI_MCCONF_LEN);
-	assert(wire[STOCK_LEN] == 1 && wire[STOCK_LEN + 7] == 0xf5 && wire[STOCK_LEN + 8] == 0x8d && wire[STOCK_LEN + 9] == 60 && wire[149] == 10);
+	assert(wire[STOCK_LEN] == 1 && wire[STOCK_LEN + 3] == 0xf5 && wire[STOCK_LEN + 4] == 0x8d && wire[STOCK_LEN + 5] == 60 && wire[149] == 10);
 	assert(HFI_MCCONF_LEN + 3 <= sizeof(wire) && wire[HFI_MCCONF_LEN - 1] == 121);
 	mc_configuration copy = {0};
 	assert(confgenerator_deserialize_mcconf(wire, &copy));
@@ -55,9 +55,9 @@ int main(void) {
 	wire[STOCK_LEN] = 2;
 	assert(!confgenerator_deserialize_mcconf(wire, &copy));
 	wire[STOCK_LEN] = 1;
-	wire[STOCK_LEN + 9] = 101;
+	wire[STOCK_LEN + 5] = 101;
 	assert(!confgenerator_deserialize_mcconf(wire, &copy));
-	wire[STOCK_LEN + 9] = 60;
+	wire[STOCK_LEN + 5] = 60;
 	// The least d current is a share of the load current.
 	wire[HFI_MCCONF_LEN - 2] = 101;
 	assert(!confgenerator_deserialize_mcconf(wire, &copy));
@@ -66,7 +66,7 @@ int main(void) {
 	// The defaults hold no calibration.
 	confgenerator_set_hfi_defaults(&c);
 	assert(!c.foc_hfi_sat_bias && !c.foc_hfi_sat_invert && !c.foc_hfi_sat_current && !c.foc_hfi_sat_load &&
-			!c.foc_hfi_sat_cross[0] && !c.foc_hfi_sat_cross[3] && c.foc_flux_lq == MCCONF_FOC_FLUX_LQ);
+			!c.foc_hfi_sat_cross[0] && !c.foc_hfi_sat_cross[1] && c.foc_flux_lq == MCCONF_FOC_FLUX_LQ);
 	printf("HFI   %d wire bytes, signature %u. Range checks passed.\n", HFI_MCCONF_LEN, (unsigned)MCCONF_SIGNATURE);
 #else
 	assert(MCCONF_SIGNATURE == 319406124 && confgenerator_serialize_mcconf(wire, &c) == STOCK_LEN);

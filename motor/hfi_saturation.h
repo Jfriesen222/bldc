@@ -39,9 +39,10 @@ typedef struct {
 	float x, y;
 } hfi_vec_t;
 
-// Points of the measured profile, at equal steps of q current up to the
-// largest current of the calibration.
+// Currents that the calibration measures the profile at, at equal steps
+// of q current up to its largest, and the terms that it fits to them.
 #define HFI_SAT_POINTS 4
+#define HFI_SAT_TERMS 2
 // Largest d current as a fraction of the q current.
 #define HFI_SAT_BIAS_MAX 1.f
 
@@ -51,9 +52,9 @@ typedef struct {
 	float bias; // d current per unit of q current that keeps the saliency under load
 	float load; // Largest current under load that was measured
 	// What a carrier on the pole draws across itself, per unit of what it
-	// draws along itself, at each quarter of that current. For positive q
-	// current. It is odd in the q current.
-	float cross[HFI_SAT_POINTS];
+	// draws along itself, is x (cross[0] + cross[1] x) with the q current
+	// at x parts of that current. It is odd in the q current.
+	float cross[HFI_SAT_TERMS];
 	float floor; // Least d current, as a part of load
 } hfi_cal_t;
 
@@ -109,7 +110,7 @@ typedef struct {
 	float dead; // A sixth of the carrier flux that a phase loses in the dead time
 	float volts, level, amps_inv, kp, ki, gain;
 	float bias; // d current per unit of q current
-	float q_inv, profile[HFI_SAT_POINTS + 1]; // Points per amp, and cal.cross from zero current
+	float q_inv; // One over the largest q current of the profile
 	float cross; // The profile at the present current
 	hfi_vec_t wave; // Carrier direction of the last period
 	// Scan results. The pole terms are relative to axis.

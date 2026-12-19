@@ -351,11 +351,11 @@ static bool load_sum(const cal_load_t *o, cal_turn_t *sum, float *weakest, hfi_v
 }
 
 // What a carrier on the pole draws across itself, of the G0 + G2 that it
-// draws along itself. Take that at each point from the line through the
-// nearest two currents that were reached.
+// draws along itself, is x (cross[0] + cross[1] x) with the q current at x
+// parts of the largest. Fit both terms to the currents that were reached.
 static bool load_fit(const cal_turn_t *sum, float *cross, float *weakest) {
 	*weakest = 1.f;
-	float at[HFI_SAT_POINTS + 1] = {0}, found[HFI_SAT_POINTS + 1] = {0};
+	float s11 = 0.f, s12 = 0.f, s22 = 0.f, t1 = 0.f, t2 = 0.f;
 	for (int k = 0; k < HFI_SAT_POINTS; k++) {
 		float along = 1.f + sum->turn[k].x / sum->count;
 		// What is left of the saliency for an estimate on the pole.
@@ -363,16 +363,21 @@ static bool load_fit(const cal_turn_t *sum, float *cross, float *weakest) {
 		if (left < *weakest) {
 			*weakest = left;
 		}
-		found[k + 1] = sum->turn[k].y / sum->count / along;
-		at[k + 1] = sum->at[k] / sum->count;
+		float found = sum->turn[k].y / sum->count / along;
+		float x = sum->at[k] / sum->count * (1.f / HFI_SAT_POINTS), xx = x * x;
+		s11 += xx;
+		s12 += xx * x;
+		s22 += xx * xx;
+		t1 += x * found;
+		t2 += xx * found;
 	}
-	for (int k = 1; k <= HFI_SAT_POINTS; k++) {
-		int i = k < HFI_SAT_POINTS && at[k] < k ? k + 1 : k;
-		if (!(at[i] > at[i - 1] + .25f)) {
-			return false;
-		}
-		cross[k - 1] = found[i - 1] + (found[i] - found[i - 1]) * (k - at[i - 1]) / (at[i] - at[i - 1]);
+	// Currents that are all alike do not tell the terms apart.
+	float det = s11 * s22 - s12 * s12;
+	if (!(det > .01f * s11 * s22)) {
+		return false;
 	}
+	cross[0] = (t1 * s22 - t2 * s12) / det;
+	cross[1] = (t2 * s11 - t1 * s12) / det;
 	return true;
 }
 
@@ -400,7 +405,7 @@ static hfi_cal_result_t load(hfi_fixture_t *d, float bias, float least, cal_turn
 	if (fit) {
 		// What an estimate on the pole has along the profile, and
 		// without q current.
-		float cross[HFI_SAT_POINTS], left;
+		float cross[HFI_SAT_TERMS], left;
 		if (load_fit(sum, cross, &left)) {
 			*weakest = left;
 		}
