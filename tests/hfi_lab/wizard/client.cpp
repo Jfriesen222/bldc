@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Replay the stock desktop XML + HFI overlay and the production apply / verify path offline.
+// Replay the desktop XML and the production apply / verify path offline.
 #include <QCoreApplication>
 #include <QFile>
 #include "configparams.h"
-#include "hfilab.h"
+#include "satdetect.h"
 #include "vbytearray.h"
 
 int main(int argc, char **argv) {
@@ -11,8 +11,11 @@ int main(int argc, char **argv) {
 	if (argc != 2)
 		return 2;
 	ConfigParams p;
-	if (!p.loadParamsXml(argv[1]) || !HfiLab::applyOverlay(&p, true))
+	if (!p.loadParamsXml(argv[1]))
 		return 3;
+	VByteArray defaults;
+	p.serialize(defaults);
+	const int len = defaults.size();
 	QFile input;
 	if (!input.open(stdin, QIODevice::ReadOnly))
 		return 4;
@@ -23,27 +26,27 @@ int main(int argc, char **argv) {
 		if (f.size() != 3 && f.size() != 4)
 			return 5;
 		VByteArray src(QByteArray::fromHex(f[1]));
-		if (src.size() != 509 || !p.deSerialize(src) || !src.isEmpty())
+		if (src.size() != len || !p.deSerialize(src) || !src.isEmpty())
 			return 6;
 		int result = 0;
 		HFI_SAT_STATUS st;
 		QString message;
 		if (f[2] != "-") {
 			QByteArray packet = QByteArray::fromHex(f[2]);
-			if (!HfiLab::parseReply(packet, &st, &message)) {
+			if (!SatDetect::parseReply(packet, &st, &message)) {
 				qWarning() << f[0] << message << packet.toHex();
 				return 7;
 			}
-			if (st.state != HfiLab::StateSuccess)
+			if (st.state != SatDetect::StateSuccess)
 				result = st.result;
-			else if (st.op == HfiLab::OpFlux) {
-				if (!HfiLab::FluxResult(st).apply(&p))
+			else if (st.op == SatDetect::OpFlux) {
+				if (!SatDetect::FluxResult(st).apply(&p))
 					result = -1;
-			} else if (st.op == HfiLab::OpCalibrate) {
+			} else if (st.op == SatDetect::OpCalibrate) {
 				int mode = p.getParamEnum("foc_sensor_mode");
-				if (mode != 0 && mode != HfiLab::sensorMode)
+				if (mode != 0 && mode != SatDetect::sensorMode)
 					result = -2;
-				else if (!HfiLab::applyProfile(&p, st) || !HfiLab::referenceFits(&p))
+				else if (!SatDetect::applyProfile(&p, st) || !SatDetect::referenceFits(&p))
 					result = -3;
 			} else
 				return 8;
@@ -53,7 +56,7 @@ int main(int argc, char **argv) {
 		VByteArray dst;
 		p.serialize(dst);
 		VByteArray copy(f.size() == 4 ? QByteArray::fromHex(f[3]) : QByteArray(dst));
-		if (dst.size() != 509 || !p.deSerialize(copy) || !copy.isEmpty())
+		if (dst.size() != len || !p.deSerialize(copy) || !copy.isEmpty())
 			return 9;
 		for (const auto &k : p.checkDifference(&written)) {
 			if (!k.startsWith("foc_offsets_")) {
