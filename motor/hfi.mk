@@ -1,5 +1,5 @@
 # Opt-in HFI Saturation and saturated flux observer, including both
-# on-board calibrations. Use the matching HFI Lab 2 settings in VESC Tool.
+# on-board calibrations. VESC Tool finds them by their status reply to COMM_HFI_SAT.
 CSRC += motor/hfi_saturation.c motor/hfi_foc.c motor/foc_flux.c
 CSRC += motor/hfi_calibration.c motor/foc_calibration.c motor/foc_flux_calibration.c
 USE_OPT += -DFOC_FLUX_OBSERVER -DHFI_SAT_FOC
