@@ -6093,13 +6093,19 @@ static float control_mode_other(motor_all_state_t *motor_now, const mc_configura
 	// around the threshold.
 	if (control_mode == CONTROL_MODE_CURRENT_BRAKE) {
 		float brake_current = state_now->i_abs_filter;
+		// The short has no current control, and the filter is behind a
+		// current that rises this fast.
+		brake_current = fmaxf(brake_current, state_now->i_abs);
 		if ((SIGN(speed_fast_now) != SIGN(motor_now->m_br_speed_before) ||
 				SIGN(vq_now) != SIGN(motor_now->m_br_vq_before) ||
 				fabsf(motor_now->m_duty_filtered) < 0.001 || motor_now->m_br_no_duty_samples < 10) &&
 				brake_current < fabsf(iq_set_tmp)) {
 			control_duty = true;
 			duty_set = 0.0;
-			motor_now->m_br_no_duty_samples = 0;
+			// Count the cycles of the short itself. Ten more after the
+			// current is there would let it rise far above the set current.
+			int n = motor_now->m_br_no_duty_samples;
+			motor_now->m_br_no_duty_samples = n < 9 ? n + 1 : n == 9 ? 9 : 0;
 		} else if (motor_now->m_br_no_duty_samples < 10) {
 			control_duty = true;
 			duty_set = 0.0;
