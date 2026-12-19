@@ -121,7 +121,7 @@ static bool tick(bool v7, float target) {
 		}
 	} else {
 		longest_zero(m, preload, false, abc[0], abc[1], abc[2]);
-		if (!hfi_foc_sample(&m_sat, m, abc)) {
+		if (!hfi_foc_sample(&m_sat, m, hfi_sat_clarke(abc[0], abc[1], abc[2]))) {
 			return false;
 		}
 		if (!m_sat.injecting) {
@@ -527,7 +527,7 @@ static void reenter(int rate, int direction) {
 	setup(.8f, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
 	d.motor.m_speed_est_fast = direction * 340.f;
 	d.motor.m_phase_now_observer = .8f;
-	assert(hfi_foc_sample(&m_sat, &d.motor, NULL));
+	assert(hfi_foc_sample(&m_sat, &d.motor, (hfi_vec_t){0}));
 	assert(m_sat.observer && !m_sat.injecting);
 	d.motor.m_speed_est_fast = direction * 150.f;
 	assert(tick(true, direction * 5.f));
