@@ -418,7 +418,7 @@ static inline __attribute__((always_inline)) bool track(hfi_sat_t *s, const hfi_
 // How far each phase current is below where a half period began, or above
 // where it ends, at its own edge. A phase current falls for as long as
 // another phase is high and it is not.
-static inline void edge_turn(hfi_vec_t v, float scale, float *d) {
+static inline __attribute__((always_inline)) void edge_turn(hfi_vec_t v, float scale, float *d) {
 	float h = .8660254f * v.y, ab = 1.5f * v.x - h, bc = 2.f * h, ca = -1.5f * v.x - h;
 	d[0] = scale * (max_f(-ab, 0.f) + max_f(ca, 0.f));
 	d[1] = scale * (max_f(ab, 0.f) + max_f(-bc, 0.f));
