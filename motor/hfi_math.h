@@ -6,9 +6,12 @@
 
 #include <stdbool.h>
 
-// The host tests build these sources without the RAM code section.
+// The host tests build these sources without the RAM code and CCM sections.
 #ifndef FOC_ICODERAM
 #define FOC_ICODERAM
+#endif
+#ifndef FOC_CCMRAM
+#define FOC_CCMRAM
 #endif
 
 // Interrupt code runs from RAM. RAM is short on two-motor controllers,
