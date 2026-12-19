@@ -51,12 +51,6 @@
 #endif
 #endif
 
-// VESC Tool offers the HFI calibration to firmware with this prefix. Keep
-// board-specific version numbers and no-limits labels in the reply.
-#ifdef HFI_SAT_FOC
-#define HFI_FW_NAME "HFI Lab 2"
-#endif
-
 // Possible HW properties.
 
 /*

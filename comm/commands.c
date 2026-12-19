@@ -292,15 +292,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 #endif
 		send_buffer[ind++] = nrf_flags;
 
-		const char *name = FW_NAME;
-#ifdef HFI_FW_NAME
-		// The version packet has 28 fixed bytes and two terminated strings.
-		_Static_assert(28 + sizeof(HW_NAME) + sizeof(HFI_FW_NAME " / " FW_NAME) <=
-				sizeof(send_buffer), "Firmware version reply too long");
-		name = sizeof(FW_NAME) > 1 ? HFI_FW_NAME " / " FW_NAME : HFI_FW_NAME;
-#endif
-		strcpy((char*)(send_buffer + ind), name);
-		ind += strlen(name) + 1;
+		strcpy((char*)(send_buffer + ind), FW_NAME);
+		ind += strlen(FW_NAME) + 1;
 
 		buffer_append_uint32(send_buffer, main_calc_hw_crc(), &ind);
 		send_buffer[ind++] = LBM_BC_FORMAT_VERSION;
