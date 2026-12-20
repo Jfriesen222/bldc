@@ -73,12 +73,23 @@ static float shunt_step;
 #define FAC_CURRENT2_M2 FAC_CURRENT1
 #define FAC_CURRENT3_M2 FAC_CURRENT1
 #define GET_INPUT_VOLTAGE() bus
+// Two-shunt boards wire phase b to timer and voltage channel 3, and phase c
+// to channel 2. Their firmware swaps the two back.
+#ifdef HW_HAS_3_SHUNTS
+#define CHANNEL_2 1
+#define CHANNEL_3 2
+#define TIMER_PHASES(t) ((pwm_t){(t)->CCR1, (t)->CCR2, (t)->CCR3})
+#else
+#define CHANNEL_2 2
+#define CHANNEL_3 1
+#define TIMER_PHASES(t) ((pwm_t){(t)->CCR1, (t)->CCR3, (t)->CCR2})
+#endif
 #define ADC_V_L1_VOLTS phase[0][0]
-#define ADC_V_L2_VOLTS phase[0][1]
-#define ADC_V_L3_VOLTS phase[0][2]
+#define ADC_V_L2_VOLTS phase[0][CHANNEL_2]
+#define ADC_V_L3_VOLTS phase[0][CHANNEL_3]
 #define ADC_V_L4_VOLTS phase[1][0]
-#define ADC_V_L5_VOLTS phase[1][1]
-#define ADC_V_L6_VOLTS phase[1][2]
+#define ADC_V_L5_VOLTS phase[1][CHANNEL_2]
+#define ADC_V_L6_VOLTS phase[1][CHANNEL_3]
 #define ADC_VOLTS_PH_FACTOR 1
 #define VIN_R1 0
 #define VIN_R2 1

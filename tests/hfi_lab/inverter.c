@@ -347,4 +347,9 @@ void sample_adc(plant_t *p, bool v7, double currents[3]) {
 		// Poison unreadable conversions, including in calibration and detection.
 		currents[j] = v7 && inv->low_side ? NAN : x;
 	}
+#ifndef HW_HAS_3_SHUNTS
+	// No third shunt, the firmware derives it. The draws above are kept, so
+	// a run sees the same noise on a and b as with three shunts.
+	currents[2] = -(currents[0] + currents[1]);
+#endif
 }

@@ -1,9 +1,13 @@
-# Capture the dual state, three-shunt register writes, COM/ADC handlers,
+# Capture the dual state, register writes, COM/ADC handlers,
 # control loop and start/stop paths. production.inc supplies control_current.
 function origin() { print "#line " FNR " \"" FILENAME "\"" }
 
 (phase ? /^FOC_CCMRAM static hfi_foc_t m_sat;/ : /^FOC_CCMRAM static hfi_foc_t m_sat\[2\];/) { state++; copy = 1; origin() }
-/^#define TIMER_UPDATE_DUTY_M1\(/ && !pwm { pwm++; copy = 1; origin() }
+# Both register write variants. Two-shunt boards write phase b to channel 3.
+/^#define TIMER_UPDATE_DUTY_M1\(/ && !pwm { pwm++; pcopy = 1; print "#ifdef HW_HAS_3_SHUNTS"; origin() }
+pcopy && /^#else/ { print; pcopy = 2; next }
+pcopy && /^#endif/ { print; pcopy = 0; next }
+pcopy { print; next }
 copy && (/^#else/ || (phase && /^#endif/)) { copy = 0 }
 copy { print; next }
 

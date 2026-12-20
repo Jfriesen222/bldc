@@ -1,6 +1,6 @@
 # Low-speed HFI lab
 
-The host simulation and the firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. The firmware builds LC-HFI and the saturated flux observer for every controller with three shunts. None of the host targets open a serial port or flash hardware.
+The host simulation and the firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. The firmware builds LC-HFI and the saturated flux observer for every controller. None of the host targets open a serial port or flash hardware.
 
 **The central idea** is to measure how magnetic saturation moves the apparent rotor axis. Apply opposite flux excursions. Their difference measures the local inductance tensor. Their sum reveals the curvature that distinguishes the magnetic poles and predicts the change in apparent angle with load. On some outrunners the current that remains after a pulse gives a better reference than the peak current. The free-shaft calibration chooses the observation and keeps a mode, a polarity bit and up to two numbers. It needs no encoder or locked-rotor load sweep.
 
@@ -23,6 +23,8 @@ The host simulation and the firmware share a C estimator and commissioning routi
 `make -C tests/hfi_lab -j3 commissioned` runs both shunt layouts at 30 kHz. It estimates motor parameters, runs both firmware calibrations and replays the settings in fresh starts with four stalled loads and three dynamometer reversals per accepted profile. Results count refusals separately. Passing drives complete without a stop, stay within 15° RMS and 60° peak angle error, and remain below or at 120% of the configured current. Lost tracks cross 90° electrical.
 
 Choose `LEVELS=wizard` for the current derived from measured resistance and the preset copper loss. `half` halves that setting, `margin` uses the fixed loss budget with 25% headroom, and `plus25` adds 25% to the measured limit. Use a fresh `BUILD` directory when changing the motor set or seeds. The voltage and ADC model is simulated. The low-side pass here uses a single motor. Run `make dual` to exercise the shared Duet interrupt.
+
+`SHUNTS=2` builds the host tools for a controller with two shunts. The third current is derived as in the firmware, and phase b is wired to channel 3 as on those boards.
 
 ## Run locally
 
@@ -56,7 +58,7 @@ For optional sizing, put the Arm embedded toolchain on PATH and run `sh tests/hf
 
 ## Firmware builds
 
-`make fw_<board>` includes LC-HFI, both on-board calibrations and the saturated flux observer when the board has three shunts (`HW_HAS_3_SHUNTS`). Hardware timing was measured on the 60 MK3 and Duet XS60 only.
+`make fw_<board>` includes LC-HFI, both on-board calibrations and the saturated flux observer. With two shunts the third current is derived. Hardware timing was measured on the 60 MK3 and Duet XS60 only, and no two-shunt board has run it.
 
 In VESC Tool, **FOC → Sensorless** contains the new flux observer and its detection. **FOC → HFI** contains the injection settings and the LC-HFI detection. VESC Tool offers the detections when the controller answers their status request, and runs them over USB. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.
 

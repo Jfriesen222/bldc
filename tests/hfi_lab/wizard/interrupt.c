@@ -161,7 +161,7 @@ static void tick(run_t *r, int channels, int k, float t, float hz) {
 		TIM_TypeDef *timer = timers + i;
 		assert(!(timer->CR1 & TIM_CR1_UDIS));
 		assert(timer->CCR1 <= timer->ARR && timer->CCR2 <= timer->ARR && timer->CCR3 <= timer->ARR);
-		active[i] = (pwm_t){timer->CCR1, timer->CCR2, timer->CCR3};
+		active[i] = TIMER_PHASES(timer);
 		timer->CR1 = now == i ? TIM_CR1_DIR : 0;
 		was[i] = M_SAT(&drive[i].motor)->observer;
 	}
@@ -228,7 +228,7 @@ static void tick(run_t *r, int channels, int k, float t, float hz) {
 			p->wave.score = a->sample_road || (a->lock && t - (after ? a->rev : a->lock) > .015);
 			if (m->m_pwm_mode == FOC_PWM_FULL_BRAKE)
 				active[i] = (pwm_t){0};
-			pwm_t next = {timers[i].CCR1, timers[i].CCR2, timers[i].CCR3};
+			pwm_t next = TIMER_PHASES(&timers[i]);
 			switch_to_sample(p, active[i], timers[i].ARR, i != now, 1. / hz, &next);
 			if (p->wave.score && !a->sample_road) {
 				double demand = 1.5 * p->m.pairs * p->m.pm * m->m_iq_set;

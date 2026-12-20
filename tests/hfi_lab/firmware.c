@@ -17,8 +17,14 @@ _Static_assert(sizeof(1.0) == sizeof(float), "Firmware requires single-precision
 #define TIMER_UPDATE_DUTY_M2(a, b, c) TIMER_UPDATE_DUTY_M1(a, b, c)
 static float phase_voltage[3];
 #define ADC_V_L1_VOLTS (phase_voltage[0] * .5f)
+#ifdef HW_HAS_3_SHUNTS
 #define ADC_V_L2_VOLTS (phase_voltage[1] * .5f)
 #define ADC_V_L3_VOLTS (phase_voltage[2] * .5f)
+#else
+// Two-shunt boards sense phase b on channel 3.
+#define ADC_V_L2_VOLTS (phase_voltage[2] * .5f)
+#define ADC_V_L3_VOLTS (phase_voltage[1] * .5f)
+#endif
 #ifdef HFI_SAT_FOC
 #define foc_correct_hall(...) (abort(), 0.f)
 #endif

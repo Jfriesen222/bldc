@@ -113,7 +113,7 @@ static void sample(int i, plant_t *p, bool v7) {
 static pwm_t preload(int i) {
 	TIM_TypeDef *t = timers + i;
 	assert(!(t->CR1 & TIM_CR1_UDIS) && t->CCR1 <= t->ARR && t->CCR2 <= t->ARR && t->CCR3 <= t->ARR);
-	return (pwm_t){t->CCR1, t->CCR2, t->CCR3};
+	return TIMER_PHASES(t);
 }
 
 // Align the reported electrical phase with the ADC sample that produced it.

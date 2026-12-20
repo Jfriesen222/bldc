@@ -2,8 +2,10 @@
 ROOT := ../..
 BUILD ?= $(ROOT)/build/hfi_lab/native$(if $(ZV),-$(ZV))
 AWK ?= awk
+# SHUNTS=2 models a controller with two shunts.
+SHUNTS ?= 3
 CPPFLAGS := -I$(BUILD) -I../virtual_motor -I$(ROOT) -I$(ROOT)/motor -I$(ROOT)/util \
-	-DNO_STM32 -DHW_HAS_3_SHUNTS
+	-DNO_STM32 $(if $(filter 2,$(SHUNTS)),,-DHW_HAS_3_SHUNTS)
 ifeq ($(LOW),1)
 CPPFLAGS += -DHFI_LAB_LOW_SIDE
 else
