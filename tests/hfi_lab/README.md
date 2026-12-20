@@ -1,6 +1,6 @@
 # Low-speed HFI lab
 
-The host simulation and the opt-in MK3 and Duet XS60 firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. Normal firmware builds leave the experimental observers disabled. None of the host targets open a serial port or flash hardware.
+The host simulation and the firmware share a C estimator and commissioning routine. The base is `bytecode-all` at `5bc735439d`. The firmware builds LC-HFI and the saturated flux observer for every controller with three shunts. None of the host targets open a serial port or flash hardware.
 
 **The central idea** is to measure how magnetic saturation moves the apparent rotor axis. Apply opposite flux excursions. Their difference measures the local inductance tensor. Their sum reveals the curvature that distinguishes the magnetic poles and predicts the change in apparent angle with load. On some outrunners the current that remains after a pulse gives a better reference than the peak current. The free-shaft calibration chooses the observation and keeps a mode, a polarity bit and up to two numbers. It needs no encoder or locked-rotor load sweep.
 
@@ -54,18 +54,9 @@ For example, `make -C tests/hfi_lab matrix` writes `matrix-lab.csv` and `matrix-
 
 For optional sizing, put the Arm embedded toolchain on PATH and run `sh tests/hfi_lab/footprint.sh` with the firmware build dependencies available. It creates separate link maps and never flashes a board. The data directory supplies precomputed field inputs. Generating the original meshes, repeating the exploratory sweeps and instrumenting QEMU are offline research steps outside the native test targets.
 
-## Opt-in HFI builds
+## Firmware builds
 
-The HFI firmware includes both on-board calibrations. Use a separate build directory to avoid mixing objects that have different motor configuration layouts.
-
-```sh
-for target in 60_mk3 duet_xs60; do
-    dir="$PWD/build/hfi_$target"
-    make "fw_$target" BUILD_DIR="$dir" DEPPATH="$dir/$target/.dep" app_custom_mkfile=motor/hfi.mk
-done
-```
-
-The same build links for `stormcore_100d` and `stormcore_100d_v2`. Hardware timing was measured on the 60 MK3 and Duet XS60 only.
+`make fw_<board>` includes LC-HFI, both on-board calibrations and the saturated flux observer when the board has three shunts (`HW_HAS_3_SHUNTS`). Hardware timing was measured on the 60 MK3 and Duet XS60 only.
 
 In VESC Tool, **FOC → Sensorless** contains the new flux observer and its detection. **FOC → HFI** contains the injection settings and the LC-HFI detection. VESC Tool offers the detections when the controller answers their status request, and runs them over USB. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.
 
