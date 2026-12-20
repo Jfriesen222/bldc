@@ -15,11 +15,6 @@ copy { print; next }
 
 /^void mcpwm_foc_tim_sample_int_handler\(void\) {/ { irq++; block = 1; origin() }
 block && /^#pragma GCC pop_options/ { block = 0; stop++ }
-!wizard && block && /sat_now->stagger =/ {
-	stagger++; print
-	print "if (replay_stagger >= 0) sat_now->stagger = replay_stagger;"
-	next
-}
 # production.inc has these for control_current too. The first copy is used.
 block && /^static .*float foc_limit_in_current\(/ {
 	print "#ifndef HFI_TARGETS_0\n#define HFI_TARGETS_0"
@@ -66,7 +61,7 @@ END {
 		print "Unexpected brake extraction markers" > "/dev/stderr"
 		exit 1
 	}
-	if (targets != 2 || state != 1 || pwm != 1 || motor != 1 || irq != 1 || stop != 1 || count != (wizard ? 5 : 6) || (!wizard && stagger != 1)) {
+	if (targets != 2 || state != 1 || pwm != 1 || motor != 1 || irq != 1 || stop != 1 || count != (wizard ? 5 : 6)) {
 		print "Unexpected dual FOC extraction markers" > "/dev/stderr"
 		exit 1
 	}

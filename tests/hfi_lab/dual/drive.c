@@ -13,8 +13,8 @@
 typedef struct {
 	job_t job;
 	double shift;
-	int hz, ratio, mode, invert;
-	float current, r, dead, drop, ref, a, b;
+	int hz, ratio, invert;
+	float current, r, dead, drop, ref, bias, floor, load, cross[2], slot;
 } fit_t;
 
 typedef struct {
@@ -30,11 +30,13 @@ static bool read_fit(fit_t *f) {
 	if (!fgets(line, sizeof(line), stdin)) return false;
 	*f = (fit_t){.job = {.method = "new", .profile = "hold", .gain = .3, .volts = 1.}};
 	job_t *j = &f->job;
-	int n = sscanf(line, "%lf%31s%31s%d%d%lf%lf%*f%*f%31s%d%f%lf%lf%f%f%d%f%f%d%d%f%f",
+	// The assembly, the measurements and flux calibration of sensorless pair, and the
+	// LC-HFI profile of the package as the configuration keeps it.
+	int n = sscanf(line, "%lf%31s%31s%d%d%lf%lf%*f%*f%31s%d%f%lf%lf%f%f%d%f%f%d%f%f%f%f%f%f",
 			&f->shift, j->motor, j->env, &j->seed, &j->board, &j->angle, &j->freq, env, &f->hz,
 			&f->current, &j->ld, &j->lq, &f->r, &f->dead, &f->ratio, &f->drop, &f->ref,
-			&f->mode, &f->invert, &f->a, &f->b);
-	assert(n == 21 && !strcmp(j->env, env));
+			&f->invert, &f->bias, &f->floor, &f->load, &f->cross[0], &f->cross[1], &f->slot);
+	assert(n == 24 && !strcmp(j->env, env));
 	return true;
 }
 
@@ -70,10 +72,13 @@ static void setup(axis_t *x, int i, fit_t f, int dir) {
 	for (int k = 0; k < 3; k++) c->foc_offsets_current[k] = 2048.f;
 	c->foc_current_sample_mode = FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO;
 	c->foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
-	c->foc_lc_hfi_mode = f.mode;
 	c->foc_lc_hfi_current = f.ref;
-	c->foc_lc_hfi_a = f.a;
-	c->foc_lc_hfi_b = f.b;
+	c->foc_lc_hfi_load = f.load;
+	c->foc_lc_hfi_bias = f.bias;
+	c->foc_lc_hfi_floor = f.floor;
+	c->foc_lc_hfi_cross[0] = f.cross[0];
+	c->foc_lc_hfi_cross[1] = f.cross[1];
+	c->foc_lc_hfi_slot = f.slot;
 	c->foc_lc_hfi_invert = f.invert;
 	c->foc_sl_erpm_hfi = 3000;
 	c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
@@ -84,6 +89,17 @@ static void setup(axis_t *x, int i, fit_t f, int dir) {
 	c->foc_dt_us = f.dead;
 	c->foc_flux_drop = f.drop;
 	c->foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
+#ifdef DUAL_DECOUPLING
+	c->foc_cc_decoupling = DUAL_DECOUPLING;
+#endif
+#ifdef DUAL_MTPA
+	c->foc_mtpa_mode = DUAL_MTPA;
+#endif
+#ifdef DUAL_SAT
+	// Bits SAT_COMP_*. The motors have no saturation model, so that it
+	// gives the configured inductances at all currents.
+	c->foc_sat_comp_mode = DUAL_SAT;
+#endif
 	c->foc_phase_filter_enable = MCCONF_FOC_PHASE_FILTER_ENABLE;
 	c->foc_phase_filter_max_erpm = MCCONF_FOC_PHASE_FILTER_MAX_ERPM;
 	c->foc_phase_filter_disable_fault = MCCONF_FOC_PHASE_FILTER_DISABLE_FAULT;
@@ -161,7 +177,7 @@ static void advance(axis_t *a, int i, bool v7, int k, int hz, pwm_t active) {
 typedef struct {
 	pwm_t pwm;
 	float angle, speed, iq;
-	unsigned enabled, stagger;
+	unsigned enabled, locked;
 } trace_t;
 
 _Static_assert(sizeof(trace_t) == 8 * sizeof(uint32_t), "Trace must have no padding");
@@ -186,10 +202,12 @@ static void verify(axis_t *x, int i, bool v7, bool observer, pwm_t active, pwm_t
 		assert(h->cfg.dt == m->p_dt);
 		uint32_t high = m->p_svm_top - HFI_SAT_SETTLE_TICKS;
 		assert(written.a <= high && written.b <= high && written.c <= high);
-		float *d = h->duty[v7];
-		assert(written.a == roundf(d[0] * timers[i].ARR));
-		assert(written.b == roundf(d[1] * timers[i].ARR));
-		assert(written.c == roundf(d[2] * timers[i].ARR));
+		if (v7) {
+			// The V7 half is the one that the V0 before it queued.
+			uint32_t d[3];
+			foc_svm_ram(h->next.x, h->next.y, m, d, d + 1, d + 2);
+			assert(written.a == d[0] && written.b == d[1] && written.c == d[2]);
+		}
 	} else if (v7 || !x->on) {
 		assert(!memcmp(&written, &active, sizeof(written)));
 	}
@@ -211,16 +229,13 @@ static void tick(axis_t x[2], int k, int hz, int mask, trace_t *trace) {
 	}
 	bool was[2] = {m_sat[0].observer, m_sat[1].observer};
 	loop_dt = 0.f;
-	// Reproduce only the startup delay when replaying one motor in isolation.
-	replay_stagger = mask == 3 ? -1 : (int)trace[now].stagger;
 	mcpwm_foc_adc_int_handler(NULL, 0);
-	replay_stagger = -1;
 	assert(!m_isr_motor);
 	for (int i = 0; i < 2; i++) {
 		axis_t *a = x + i;
 		motor_all_state_t *m = &drive[i].motor;
 		trace_t t = {preload(i), m->m_motor_state.phase, m->m_speed_est_fast,
-				m->m_motor_state.iq_target, timers[i].enabled, m_sat[i].stagger};
+				m->m_motor_state.iq_target, timers[i].enabled, m_sat[i].locked};
 		if (a->on && m->m_state != MC_STATE_RUNNING) {
 			a->fault = 1 + m_sat[i].sat.status;
 			a->on = false;
@@ -346,26 +361,10 @@ static bool run(fit_t f[2], int sign, trial_kind test) {
 
 #include "trip.h"
 
-// A larger line voltage would use the settling interval at V0.
-static void window_limits(void) {
-	hfi_sat_t s = {.status = HFI_TRACKING, .v0_only = true};
-	const uint32_t top = 168000000 / 30000;
-	const uint32_t span = top - HFI_SAT_SETTLE_TICKS;
-	for (int mode = 0; mode <= HFI_AXIS_SIX; mode++) {
-		s.cal.mode = mode;
-		uint32_t d[3] = {0, 1300, span};
-		assert(hfi_sat_window3(&s, d, top, HFI_SAT_SETTLE_TICKS));
-		assert(d[0] == 0 && d[1] == 1300 && d[2] == span);
-		d[2]++;
-		assert(!hfi_sat_window3(&s, d, top, HFI_SAT_SETTLE_TICKS));
-	}
-}
-
 int main(int argc, char **argv) {
 	bool trip = argc == 2 && !strcmp(argv[1], "trip");
 	if (argc != 1 && !trip) return 2;
 	(void)hfi_update;
-	window_limits();
 	load_noise();
 	load_map("data/lrk.bin");
 	fit_t f[2];

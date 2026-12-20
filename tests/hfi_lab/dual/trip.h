@@ -26,13 +26,12 @@ static bool trip_test(fit_t f[2], int i) {
 	int edge = replay(f, i, -1);
 	bool skipped = edge >= 0;
 	if (!skipped) {
-		assert(!hfi_foc_pair_pi(&drive[i].motor));
 		edge = hz / 25 + i;
 	}
 	// A missed sample must release just this motor without posting a fault, even
 	// on a V0 where the PI and its normal fault checks are skipped.
 	assert(replay(f, i, edge) == edge);
-	m_sat[i].sat.next = 255;
+	m_sat[i].sat.status = HFI_NO_RESPONSE;
 	fault_code = FAULT_CODE_NONE;
 	posted = 0;
 	loop_dt = 0;

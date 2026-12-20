@@ -203,7 +203,6 @@ static void foc_raw_adc(bool v7, const float *sample) {
 #ifdef HFI_WIZARD_TEST
 #include "wizard-isr.inc"
 #else
-static int replay_stagger = -1;
 #include "dual.inc"
 #endif
 #undef hfi_foc_seven

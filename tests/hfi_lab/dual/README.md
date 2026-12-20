@@ -8,7 +8,7 @@ make -s -j1 -C tests/hfi_lab dual DUAL_PLAN=dual/extended.txt
 make -s -j1 -C tests/hfi_lab dual DUAL_MOTOR=/absolute/path/to/candidate/motor
 ```
 
-Each adjacent pair of [plan lines](plan.txt) specifies M1 and M2 with the same DC voltage and trigger rate. They use the input format of [sensorless pair](../sensorless.c). The make target detects each motor and fits its flux observer and HFI profile on separate free shafts. Each drive run uses new initial angles and noise. The fit uses the native low-side detector and commissioning adapter at the full V0 rate. The combined drive then executes the production dual ISR. Changing `DUAL_MOTOR` rebuilds the ISR and estimators while reusing the same fitted inputs, stored by plan basename under `build/hfi_lab/native/low`. Use a distinct `BUILD` for concurrent runs. Optional `DUAL_FLAGS=-DDUAL_BW=3000` changes the drive PI bandwidth in rad/s. Alternatively `DUAL_FLAGS=-DDUAL_KP=.52` sets the requested proportional gain to 0.52 times the detected Ld times the full V0 frequency.
+Each adjacent pair of [plan lines](plan.txt) specifies M1 and M2 with the same DC voltage and trigger rate. They use the input format of [sensorless pair](../sensorless.c). The make target detects each motor and fits its flux observer with `sensorless pair`, then runs the package's LC-HFI calibration (`PKG`, see the [Makefile](../Makefile)) on the [adapter](../adapter.c) on a second free shaft. The profile is rounded as the configuration stores it. Each drive run uses new initial angles and noise. Both fits use the native low-side model at the full V0 rate. The combined drive then executes the production dual ISR. Changing `DUAL_MOTOR` rebuilds the ISR and estimators while reusing the same fitted inputs, stored by plan basename under `build/hfi_lab/native/low`. Use a distinct `BUILD` for concurrent runs. Optional `DUAL_FLAGS=-DDUAL_BW=3000` changes the drive PI bandwidth in rad/s. Alternatively `DUAL_FLAGS=-DDUAL_KP=.52` sets the requested proportional gain to 0.52 times the detected Ld times the full V0 frequency. `-DDUAL_MTPA=1` sets the MTPA mode, `-DDUAL_DECOUPLING=0` to `3` the current controller decoupling and `-DDUAL_SAT=` the `SAT_COMP_*` bits. The motors have no saturation model parameters, so with `DUAL_SAT` the model gives the configured inductances at all currents.
 
 ## Execution
 
@@ -19,7 +19,7 @@ Each adjacent pair of [plan lines](plan.txt) specifies M1 and M2 with the same D
 | 23 kHz | 7304 | 11.5 kHz | 11.5 kHz | 11.5 kHz | 11.5 kHz |
 | 30 kHz | 5600 | 15 kHz | 15 kHz | 7.5 kHz | 15 kHz |
 
-The dual run uses the firmware startup schedule. In the single-motor replays the extractor supplies the same startup delay each motor received in the dual run. This is the one deliberate interaction. The gating, PWM compares, angle, speed and torque command must still match at every interrupt.
+The dual run uses the firmware startup schedule. The single-motor replays need nothing from the dual run. The gating, PWM compares, angle, speed and torque command must match at every interrupt.
 
 Dual HFI samples every V0. At 24–30 kHz the current PI holds its output on the return sample. The estimator and current protection still see both samples. Axis probes use opposite excursions in pairs. The test checks each timer compare against the voltage history for that half of the period.
 
