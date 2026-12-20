@@ -67,6 +67,6 @@ done
 
 The same build links for `stormcore_100d` and `stormcore_100d_v2`. Hardware timing was measured on the 60 MK3 and Duet XS60 only.
 
-In VESC Tool, **FOC → Sensorless** contains the new flux observer and its detection. **FOC → HFI** contains the injection settings and the HFI Saturation detection. VESC Tool offers the detections when the controller answers their status request, and runs them over USB. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.
+In VESC Tool, **FOC → Sensorless** contains the new flux observer and its detection. **FOC → HFI** contains the injection settings and the LC-HFI detection. VESC Tool offers the detections when the controller answers their status request, and runs them over USB. Sensor mode stays under **FOC → General**. See [commissioning and test conditions](SENSORLESS.md) for the supported settings, current scaling and remaining limits.
 
 The earlier [6374 and geared-inrunner bench checks](RESULTS.md#geared-inrunner-on-the-mk3) apply to the hardware revision and firmware described there. The current observer results are simulated.

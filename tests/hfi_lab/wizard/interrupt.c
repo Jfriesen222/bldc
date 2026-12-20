@@ -67,7 +67,7 @@ static void configure_run(run_t *r) {
 	m->m_conf = c;
 	m->m_motor_state.v_bus = bus;
 	m->m_motor_state.max_duty = c->l_max_duty;
-	assert(c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT ||
+	assert(c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI ||
 	       c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS);
 	assert(c->motor_type == MOTOR_TYPE_FOC && c->lo_current_max > 0.f);
 	assert(c->foc_offsets_current[0] == 2048.f && c->foc_f_zv == spec.f_zv);
@@ -279,11 +279,11 @@ static bool parse(run_t *r, int i) {
 static void report(run_t *r, int hz) {
 	printf("%s,%d,%d,%d,%g,%.3f,%d,%d,%d,%.5g,%d,%.6g,%.6g,%.6g,%.6g,%.6g,"
 	       "%.5g,%.6g,%.5g,%.5g,%.5g,%.5g,%d,%.6g,%.6g,%d,%d,%d,%d,%d,%.6g,%.6g,%.5g,%.5g,%.6g,%.6g,%.6g,%u,%u\n",
-	       r->j.motor, r->j.board, hz, HFI_SAT_LOW_SIDE, r->c.foc_hfi_sat_bias, r->load, r->dir,
+	       r->j.motor, r->j.board, hz, HFI_SAT_LOW_SIDE, r->c.foc_lc_hfi_bias, r->load, r->dir,
 	       r->profile, r->samples, r->goal, r->code, sqrt(r->sum / fmax(r->samples, 1)), r->worst, r->hfi,
 	       r->flux, r->p.max_current / r->c.lo_current_max, r->lock, r->peak_speed, r->rev, r->done,
 	       r->observer_ms, r->c.foc_sl_erpm_hfi * M_PI / 30., r->switches, r->c.lo_current_max,
-	       r->c.foc_hfi_sat_current, r->channel + 1, r->pi, r->holds, r->fault, r->status,
+	       r->c.foc_lc_hfi_current, r->channel + 1, r->pi, r->holds, r->fault, r->status,
 	       r->torque[0] / fmax(r->target[0], 1.), r->torque[1] / fmax(r->target[1], 1.),
 	       r->wrong[0] / fmax(r->target[0], 1.), r->wrong[1] / fmax(r->target[1], 1.),
 	       r->sample_peak / r->c.lo_current_max, r->min_torque, r->p.inv.sample_delay * 1.e6,

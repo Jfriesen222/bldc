@@ -69,12 +69,12 @@ static void setup(axis_t *x, int i, fit_t f, int dir) {
 	c->lo_in_current_max = c->lo_current_max = f.current;
 	for (int k = 0; k < 3; k++) c->foc_offsets_current[k] = 2048.f;
 	c->foc_current_sample_mode = FOC_CURRENT_SAMPLE_MODE_LONGEST_ZERO;
-	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
-	c->foc_hfi_sat_mode = f.mode;
-	c->foc_hfi_sat_current = f.ref;
-	c->foc_hfi_sat_a = f.a;
-	c->foc_hfi_sat_b = f.b;
-	c->foc_hfi_sat_invert = f.invert;
+	c->foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
+	c->foc_lc_hfi_mode = f.mode;
+	c->foc_lc_hfi_current = f.ref;
+	c->foc_lc_hfi_a = f.a;
+	c->foc_lc_hfi_b = f.b;
+	c->foc_lc_hfi_invert = f.invert;
 	c->foc_sl_erpm_hfi = 3000;
 	c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c->foc_observer_gain = 1e3f / SQ(s.pm);

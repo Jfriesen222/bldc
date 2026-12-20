@@ -895,11 +895,11 @@ int main(void) {
 	float line = buffer_get_float32_auto(response, &i), cross = line + buffer_get_float32_auto(response, &i);
 	assert(response[8] == 1 && load == hfi_foc_current_limit(c) && cross > 1.f && cross < 60.f);
 	printf("Phase-shunt adapter passed. %.1f %% of the carrier current crosses the carrier at %.0f A.\n", (double)cross, (double)load);
-	c->foc_hfi_sat_current = 31.f;
-	c->foc_hfi_sat_load = load;
-	c->foc_hfi_sat_cross[0] = line;
-	c->foc_hfi_sat_cross[1] = cross - line;
-	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+	c->foc_lc_hfi_current = 31.f;
+	c->foc_lc_hfi_load = load;
+	c->foc_lc_hfi_cross[0] = line;
+	c->foc_lc_hfi_cross[1] = cross - line;
+	c->foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
 	assert(hfi_foc_config_ok(c, FAC_CURRENT));
 	// A supported rate that differs from the running sample period is stale.
 	const float rates[] = {19000.f, 20000.f, 30001.f, 36000.f, 40000.f, 41000.f};
@@ -932,13 +932,13 @@ int main(void) {
 	assert(hfi_foc_has_profile(c, FAC_CURRENT) && !hfi_foc_config_ok(c, FAC_CURRENT));
 	c->l_current_max_scale = c->l_current_min_scale = 1.f;
 	c->l_current_min = -80.f;
-	assert(c->foc_hfi_sat_current == 31.f && c->foc_hfi_sat_cross[0] == line);
+	assert(c->foc_lc_hfi_current == 31.f && c->foc_lc_hfi_cross[0] == line);
 	const float invalid[] = {0.f, -1.f, 31.f * FAC_CURRENT, INFINITY, NAN};
 	for (unsigned k = 0; k < sizeof(invalid) / sizeof(invalid[0]); k++) {
-		c->foc_hfi_sat_current = invalid[k];
+		c->foc_lc_hfi_current = invalid[k];
 		assert(!hfi_foc_config_ok(c, FAC_CURRENT) && !hfi_foc_has_profile(c, FAC_CURRENT));
 	}
-	c->foc_hfi_sat_current = 31.f;
+	c->foc_lc_hfi_current = 31.f;
 	c->l_abs_current_max = 30.f;
 	assert(!hfi_foc_config_ok(c, FAC_CURRENT));
 	c->l_abs_current_max = 100.f;
@@ -951,11 +951,11 @@ int main(void) {
 		if (rate == 40000) {
 			setup_6374(rate);
 			c = &board->conf;
-			c->foc_hfi_sat_current = 31.f;
-			c->foc_hfi_sat_load = load;
-			c->foc_hfi_sat_cross[0] = line;
-			c->foc_hfi_sat_cross[1] = cross - line;
-			c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+			c->foc_lc_hfi_current = 31.f;
+			c->foc_lc_hfi_load = load;
+			c->foc_lc_hfi_cross[0] = line;
+			c->foc_lc_hfi_cross[1] = cross - line;
+			c->foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
 			assert(hfi_foc_config_ok(c, FAC_CURRENT));
 			inject(CAL_CALIBRATE, LATE, CAL_TIMING, 1);
 			inject(CAL_CALIBRATE, ORDER, CAL_TIMING, 1);

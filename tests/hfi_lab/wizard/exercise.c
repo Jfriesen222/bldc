@@ -31,7 +31,7 @@ static void saved_setup(setup_t *s, plant_t *p, const mc_configuration *c) {
 	s->lq = c->foc_motor_l + .5f * c->foc_motor_ld_lq_diff;
 	s->pm = c->foc_motor_flux_linkage;
 	s->max_current = c->lo_current_max;
-	s->reference = c->foc_hfi_sat_current;
+	s->reference = c->foc_lc_hfi_current;
 	s->bus = p->inv.bus;
 	p->inv.dead = s->deadtime;
 	assert(s->f_zv == c->foc_f_zv);

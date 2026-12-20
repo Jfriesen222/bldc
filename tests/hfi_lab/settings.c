@@ -35,7 +35,7 @@ static int dc_supported;
 // The motor configuration of the VESC Tool XML, signature included. A packet
 // holds 512 bytes, three of which a forwarded command uses.
 #define WIRE_LEN 461
-#define SIGNATURE 3078977509u
+#define SIGNATURE 3818573427u
 _Static_assert(WIRE_LEN + 3 <= 512, "The motor configuration must fit a forwarded packet");
 
 static uint8_t wire[512];
@@ -80,47 +80,47 @@ static int check_defaults(void) {
 #undef F16
 	assert(!failed);
 	// The old byte encodings of these held the same numbers.
-	assert(r.foc_flux_lq == 111.f && r.foc_hfi_sat_bias == 0.f && r.foc_hfi_sat_floor == 0.f && !r.foc_hfi_sat_invert);
+	assert(r.foc_flux_lq == 111.f && r.foc_lc_hfi_bias == 0.f && r.foc_lc_hfi_floor == 0.f && !r.foc_lc_hfi_invert);
 	return fields;
 }
 
 static void check_hfi_round_trip(void) {
 	mc_configuration c = defaults();
 	// No calibration, and the stock estimate of the unsaturated Lq
-	assert(!c.foc_hfi_sat_invert && !c.foc_hfi_sat_current && !c.foc_hfi_sat_load && !c.foc_hfi_sat_cross[0] &&
-			!c.foc_hfi_sat_cross[1] && !c.foc_hfi_sat_slot && !c.foc_hfi_sat_bias && !c.foc_hfi_sat_floor &&
+	assert(!c.foc_lc_hfi_invert && !c.foc_lc_hfi_current && !c.foc_lc_hfi_load && !c.foc_lc_hfi_cross[0] &&
+			!c.foc_lc_hfi_cross[1] && !c.foc_lc_hfi_slot && !c.foc_lc_hfi_bias && !c.foc_lc_hfi_floor &&
 			c.foc_flux_lq == 111.f);
-	c.foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+	c.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
 	c.foc_sat_comp = .337f;
 	c.foc_flux_lq = 121.5f;
-	c.foc_hfi_sat_invert = true;
-	c.foc_hfi_sat_current = 31.5f;
-	c.foc_hfi_sat_load = 48.5f;
-	c.foc_hfi_sat_cross[0] = 5.f;
-	c.foc_hfi_sat_cross[1] = -26.75f;
-	c.foc_hfi_sat_slot = -3.25f;
-	c.foc_hfi_sat_bias = 60.5f;
-	c.foc_hfi_sat_floor = 30.25f;
+	c.foc_lc_hfi_invert = true;
+	c.foc_lc_hfi_current = 31.5f;
+	c.foc_lc_hfi_load = 48.5f;
+	c.foc_lc_hfi_cross[0] = 5.f;
+	c.foc_lc_hfi_cross[1] = -26.75f;
+	c.foc_lc_hfi_slot = -3.25f;
+	c.foc_lc_hfi_bias = 60.5f;
+	c.foc_lc_hfi_floor = 30.25f;
 	mc_configuration r = round_trip(&c);
-	assert(r.foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT && r.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX &&
+	assert(r.foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI && r.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX &&
 			r.foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR && fabsf(r.foc_sat_comp - .337f) < 1e-5f);
-	assert(r.foc_flux_lq == c.foc_flux_lq && r.foc_hfi_sat_invert && r.foc_hfi_sat_current == c.foc_hfi_sat_current &&
-			r.foc_hfi_sat_load == c.foc_hfi_sat_load && r.foc_hfi_sat_cross[0] == c.foc_hfi_sat_cross[0] &&
-			r.foc_hfi_sat_cross[1] == c.foc_hfi_sat_cross[1] && r.foc_hfi_sat_slot == c.foc_hfi_sat_slot &&
-			r.foc_hfi_sat_bias == c.foc_hfi_sat_bias && r.foc_hfi_sat_floor == c.foc_hfi_sat_floor);
+	assert(r.foc_flux_lq == c.foc_flux_lq && r.foc_lc_hfi_invert && r.foc_lc_hfi_current == c.foc_lc_hfi_current &&
+			r.foc_lc_hfi_load == c.foc_lc_hfi_load && r.foc_lc_hfi_cross[0] == c.foc_lc_hfi_cross[0] &&
+			r.foc_lc_hfi_cross[1] == c.foc_lc_hfi_cross[1] && r.foc_lc_hfi_slot == c.foc_lc_hfi_slot &&
+			r.foc_lc_hfi_bias == c.foc_lc_hfi_bias && r.foc_lc_hfi_floor == c.foc_lc_hfi_floor);
 
 	// The percentages keep two decimals and the currents one
-	c.foc_hfi_sat_bias = 12.349f;
-	c.foc_hfi_sat_current = 7.06f;
+	c.foc_lc_hfi_bias = 12.349f;
+	c.foc_lc_hfi_current = 7.06f;
 	r = round_trip(&c);
-	assert(fabsf(r.foc_hfi_sat_bias - 12.34f) < 1e-4f && fabsf(r.foc_hfi_sat_current - 7.f) < 1e-4f);
+	assert(fabsf(r.foc_lc_hfi_bias - 12.34f) < 1e-4f && fabsf(r.foc_lc_hfi_current - 7.f) < 1e-4f);
 
 	// The invert byte reads as a bool
 	uint8_t on[sizeof(wire)];
 	confgenerator_serialize_mcconf(on, &c);
-	c.foc_hfi_sat_invert = false;
+	c.foc_lc_hfi_invert = false;
 	confgenerator_serialize_mcconf(wire, &c);
 	int at = -1;
 	for (int i = 0; i < WIRE_LEN; i++) {
@@ -131,7 +131,7 @@ static void check_hfi_round_trip(void) {
 	}
 	assert(at > 0);
 	wire[at] = 2;
-	assert(confgenerator_deserialize_mcconf(wire, &r) && r.foc_hfi_sat_invert);
+	assert(confgenerator_deserialize_mcconf(wire, &r) && r.foc_lc_hfi_invert);
 
 	// A configuration with another signature is refused
 	wire[0] ^= 1;
@@ -187,13 +187,13 @@ static void check_sanitize(void) {
 	}
 
 	mc_configuration c = d;
-	c.foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+	c.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c.foc_sat_comp_mode = SAT_COMP_FACTOR;
 	c.foc_sat_comp = .1f;
 	sanitized(&c, 1);
 #ifdef HFI_SAT_FOC
-	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
+	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI);
 #else
 	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS);
 #endif
@@ -208,7 +208,7 @@ static void check_sanitize(void) {
 
 	// Numbers past the last mode
 	c = d;
-	c.foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT + 1;
+	c.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI + 1;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX + 1;
 	c.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR + 1;
 	sanitized(&c, 1);
@@ -226,22 +226,22 @@ static void check_sanitize(void) {
 		{offsetof(mc_configuration, foc_flux_lq), 255.f, 255.f},
 		{offsetof(mc_configuration, foc_flux_lq), 255.5f, 255.f},
 		{offsetof(mc_configuration, foc_flux_lq), NAN, 35.f},
-		{offsetof(mc_configuration, foc_hfi_sat_bias), -.01f, 0.f},
-		{offsetof(mc_configuration, foc_hfi_sat_bias), 100.f * HFI_SAT_BIAS_MAX, 100.f * HFI_SAT_BIAS_MAX},
-		{offsetof(mc_configuration, foc_hfi_sat_bias), 100.f * HFI_SAT_BIAS_MAX + .01f, 100.f * HFI_SAT_BIAS_MAX},
-		{offsetof(mc_configuration, foc_hfi_sat_bias), NAN, 0.f},
-		{offsetof(mc_configuration, foc_hfi_sat_floor), -1.f, 0.f},
-		{offsetof(mc_configuration, foc_hfi_sat_floor), 95.f, 95.f},
-		{offsetof(mc_configuration, foc_hfi_sat_floor), 95.01f, 95.f},
-		{offsetof(mc_configuration, foc_hfi_sat_floor), 100.f, 95.f},
-		{offsetof(mc_configuration, foc_hfi_sat_floor), NAN, 0.f},
-		{offsetof(mc_configuration, foc_hfi_sat_load), -.1f, 0.f},
-		{offsetof(mc_configuration, foc_hfi_sat_load), 3276.7f, 3276.7f},
-		{offsetof(mc_configuration, foc_hfi_sat_load), NAN, 0.f},
+		{offsetof(mc_configuration, foc_lc_hfi_bias), -.01f, 0.f},
+		{offsetof(mc_configuration, foc_lc_hfi_bias), 100.f * HFI_SAT_BIAS_MAX, 100.f * HFI_SAT_BIAS_MAX},
+		{offsetof(mc_configuration, foc_lc_hfi_bias), 100.f * HFI_SAT_BIAS_MAX + .01f, 100.f * HFI_SAT_BIAS_MAX},
+		{offsetof(mc_configuration, foc_lc_hfi_bias), NAN, 0.f},
+		{offsetof(mc_configuration, foc_lc_hfi_floor), -1.f, 0.f},
+		{offsetof(mc_configuration, foc_lc_hfi_floor), 95.f, 95.f},
+		{offsetof(mc_configuration, foc_lc_hfi_floor), 95.01f, 95.f},
+		{offsetof(mc_configuration, foc_lc_hfi_floor), 100.f, 95.f},
+		{offsetof(mc_configuration, foc_lc_hfi_floor), NAN, 0.f},
+		{offsetof(mc_configuration, foc_lc_hfi_load), -.1f, 0.f},
+		{offsetof(mc_configuration, foc_lc_hfi_load), 3276.7f, 3276.7f},
+		{offsetof(mc_configuration, foc_lc_hfi_load), NAN, 0.f},
 		// The fit and the calibration current are checked where HFI starts
-		{offsetof(mc_configuration, foc_hfi_sat_current), -1.f, -1.f},
-		{offsetof(mc_configuration, foc_hfi_sat_cross), -327.f, -327.f},
-		{offsetof(mc_configuration, foc_hfi_sat_slot), 327.f, 327.f},
+		{offsetof(mc_configuration, foc_lc_hfi_current), -1.f, -1.f},
+		{offsetof(mc_configuration, foc_lc_hfi_cross), -327.f, -327.f},
+		{offsetof(mc_configuration, foc_lc_hfi_slot), 327.f, 327.f},
 	};
 	for (unsigned i = 0; i < sizeof(range) / sizeof(range[0]); i++) {
 		c = d;
@@ -255,21 +255,21 @@ static void check_sanitize(void) {
 	// From the wire, as a written configuration is set
 	c = d;
 	c.foc_flux_lq = 1.f;
-	c.foc_hfi_sat_bias = 327.f;
-	c.foc_hfi_sat_floor = 250.f;
-	c.foc_hfi_sat_load = -5.f;
+	c.foc_lc_hfi_bias = 327.f;
+	c.foc_lc_hfi_floor = 250.f;
+	c.foc_lc_hfi_load = -5.f;
 	c = round_trip(&c);
 	sanitized(&c, 1);
-	assert(c.foc_flux_lq == 35.f && c.foc_hfi_sat_bias == 100.f * HFI_SAT_BIAS_MAX && c.foc_hfi_sat_floor == 95.f &&
-			c.foc_hfi_sat_load == 0.f);
+	assert(c.foc_flux_lq == 35.f && c.foc_lc_hfi_bias == 100.f * HFI_SAT_BIAS_MAX && c.foc_lc_hfi_floor == 95.f &&
+			c.foc_lc_hfi_load == 0.f);
 }
 
 #ifdef HFI_SAT_FOC
-// HFI Saturation is checked as it is written, on FOC only. A calibrated motor
+// LC-HFI is checked as it is written, on FOC only. A calibrated motor
 // changed to DC keeps the sensor mode and the profile unused.
 static void check_hfi_write(void) {
 	mc_configuration c = defaults();
-	c.foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+	c.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
 	c.foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0;
 	c.foc_f_zv = 30000.f;
 	c.foc_motor_l = 30e-6f;
@@ -279,21 +279,21 @@ static void check_hfi_write(void) {
 	c.foc_current_kp = .03f;
 	c.foc_current_ki = 20.f;
 	c.l_abs_current_max = 100.f;
-	c.foc_hfi_sat_current = 31.f;
-	c.foc_hfi_sat_load = 60.f;
+	c.foc_lc_hfi_current = 31.f;
+	c.foc_lc_hfi_load = 60.f;
 	assert(c.motor_type == MOTOR_TYPE_FOC && hfi_foc_config_ok(&c, AMPS_PER_COUNT));
 
 	c.motor_type = MOTOR_TYPE_DC;
 	mc_configuration r = round_trip(&c);
 	sanitized(&r, 1);
-	assert(r.motor_type == MOTOR_TYPE_DC && r.foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
-			r.foc_hfi_sat_current == c.foc_hfi_sat_current && r.foc_hfi_sat_load == c.foc_hfi_sat_load);
+	assert(r.motor_type == MOTOR_TYPE_DC && r.foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
+			r.foc_lc_hfi_current == c.foc_lc_hfi_current && r.foc_lc_hfi_load == c.foc_lc_hfi_load);
 	assert(hfi_foc_config_ok(&r, AMPS_PER_COUNT));
 	// HFI starts on FOC only
 	assert(!hfi_foc_supported(&r, r.foc_f_zv));
 
 	// Without a profile as well. FOC refuses that.
-	r.foc_hfi_sat_current = 0.f;
+	r.foc_lc_hfi_current = 0.f;
 	assert(hfi_foc_config_ok(&r, AMPS_PER_COUNT));
 	r.motor_type = MOTOR_TYPE_FOC;
 	assert(!hfi_foc_config_ok(&r, AMPS_PER_COUNT));
@@ -306,10 +306,10 @@ static void check_hfi_floor(void) {
 			.resistance = .02f};
 	hfi_sat_defaults(&cfg, 48.f);
 	mc_configuration c = defaults();
-	c.foc_hfi_sat_floor = 100.f;
+	c.foc_lc_hfi_floor = 100.f;
 	sanitized(&c, 1);
-	hfi_cal_t cal = {.bias = HFI_SAT_BIAS_MAX, .load = 60.f, .floor = .01f * c.foc_hfi_sat_floor};
-	assert(c.foc_hfi_sat_floor == 95.f && hfi_sat_valid(&cfg, cal));
+	hfi_cal_t cal = {.bias = HFI_SAT_BIAS_MAX, .load = 60.f, .floor = .01f * c.foc_lc_hfi_floor};
+	assert(c.foc_lc_hfi_floor == 95.f && hfi_sat_valid(&cfg, cal));
 	const float none[] = {1.f, 1.5f, NAN};
 	for (unsigned k = 0; k < sizeof(none) / sizeof(none[0]); k++) {
 		cal.floor = none[k];

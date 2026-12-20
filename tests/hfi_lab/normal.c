@@ -52,10 +52,10 @@ static void read_calibration(void) {
 // current at the reference current, which is what the table holds. It
 // spans the current limit, as after a calibration under load.
 static void set_cross(mc_configuration *c, float a) {
-	float top = a * c->l_current_max / c->foc_hfi_sat_current;
-	c->foc_hfi_sat_cross[0] = 100.f * top;
-	c->foc_hfi_sat_cross[1] = 0.f;
-	c->foc_hfi_sat_load = c->l_current_max;
+	float top = a * c->l_current_max / c->foc_lc_hfi_current;
+	c->foc_lc_hfi_cross[0] = 100.f * top;
+	c->foc_lc_hfi_cross[1] = 0.f;
+	c->foc_lc_hfi_load = c->l_current_max;
 }
 
 static void setup(float angle, int rate, int observer) {
@@ -64,8 +64,8 @@ static void setup(float angle, int rate, int observer) {
 			.start_count = 32}, 0.f);
 	d.adc_step = .0805860758f;
 	mc_configuration *c = &d.conf;
-	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
-	c->foc_hfi_sat_current = 31.f;
+	c->foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
+	c->foc_lc_hfi_current = 31.f;
 	set_cross(c, .055321831f);
 	c->foc_current_kp = .03f;
 	c->foc_current_ki = 50.f;
@@ -170,9 +170,9 @@ static void check_reconfigure(void) {
 	assert(hfi_foc_reconfigure(&m_sat, &d.motor));
 	assert(m_sat.scanned && m_sat.injecting);
 	hfi_foc_t probe = m_sat;
-	c->foc_hfi_sat_invert = !c->foc_hfi_sat_invert;
+	c->foc_lc_hfi_invert = !c->foc_lc_hfi_invert;
 	assert(!hfi_foc_reconfigure(&probe, &d.motor) && !probe.scanned);
-	c->foc_hfi_sat_invert = !c->foc_hfi_sat_invert;
+	c->foc_lc_hfi_invert = !c->foc_lc_hfi_invert;
 	c->foc_motor_l *= 2.f;
 	foc_precalc_values(&d.motor);
 	assert(!hfi_foc_reconfigure(&probe, &d.motor));
@@ -323,8 +323,8 @@ static void motor_6374(double theta, int rate, int model, bool stress, int seed)
 	mc_configuration *c = &d.conf;
 	if (loaded_gain) {
 		const calibration_t *p = &measured[stress ? 2 : seed % 2][rate == 40000];
-		c->foc_hfi_sat_current = p->reference;
-		c->foc_hfi_sat_invert = p->invert;
+		c->foc_lc_hfi_current = p->reference;
+		c->foc_lc_hfi_invert = p->invert;
 		c->foc_motor_l = .5f * (p->ld + p->lq);
 		c->foc_motor_ld_lq_diff = p->lq - p->ld;
 		c->foc_motor_r = p->r;
@@ -553,7 +553,7 @@ static void shorted(int rate, int direction) {
 	c->foc_motor_flux_linkage = plant.m.pm;
 	c->foc_current_kp = c->foc_motor_l * 1000.f;
 	c->foc_current_ki = c->foc_motor_r * 1000.f;
-	c->foc_hfi_sat_current = 40.f;
+	c->foc_lc_hfi_current = 40.f;
 	c->l_current_max = c->lo_current_max = 80.f;
 	c->l_current_min = c->lo_current_min = -80.f;
 	foc_precalc_values(&d.motor);
@@ -679,10 +679,10 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	configure(&d, s, 0.f);
 	d.adc_step = plant.inv.adc_step;
 	mc_configuration *c = &d.conf;
-	c->foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
-	c->foc_hfi_sat_current = s.reference;
+	c->foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
+	c->foc_lc_hfi_current = s.reference;
 	set_cross(c, cal.a);
-	c->foc_hfi_sat_invert = cal.invert;
+	c->foc_lc_hfi_invert = cal.invert;
 	c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c->foc_observer_gain = 1e3f / SQ(s.pm);
 	c->foc_observer_gain_slow = MCCONF_FOC_OBSERVER_GAIN_SLOW;
@@ -900,7 +900,7 @@ int main(int argc, char **argv) {
 	assert(!tick(false, 5.f));
 	assert(!m_sat.injecting && m_sat.sat.status == HFI_BAD_CONFIG);
 	setup(1.f, 30000, FOC_OBSERVER_MXV);
-	d.conf.foc_hfi_sat_current = 0.f;
+	d.conf.foc_lc_hfi_current = 0.f;
 	assert(!tick(false, 5.f));
 	setup(.4f, 30000, FOC_OBSERVER_MXV);
 	for (int i = 0; i < 40; i++) assert(tick(i & 1, 5.f));

@@ -73,7 +73,7 @@ static void road(run_t *r, const run_t *src, int level, int sign) {
 				wrong++;
 			continue;
 		}
-		if (c->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT && !h->observer && !h->locked)
+		if (c->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI && !h->observer && !h->locked)
 			continue;
 		double e = fabs(remainder(st->phase - ref, 2. * M_PI) * 180. / M_PI);
 		if (e > peak)
@@ -86,7 +86,7 @@ static void road(run_t *r, const run_t *src, int level, int sign) {
 			continue;
 		n++;
 		sum += e * e;
-		if (h->observer || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT)
+		if (h->observer || c->foc_sensor_mode != FOC_SENSOR_MODE_LC_HFI)
 			observer_count++;
 	}
 	if (!r->code && (!n || !count[0] || !count[1]))

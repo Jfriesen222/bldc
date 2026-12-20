@@ -3315,7 +3315,7 @@ static __attribute__((cold)) void hfi_stop(bool second) {
 
 static inline bool hfi_sat_running(const motor_all_state_t *m) {
 	return m->m_state == MC_STATE_RUNNING &&
-			m->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			m->m_conf->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
 			!m->m_phase_override && m->m_control_mode < CONTROL_MODE_HANDBRAKE;
 }
 
@@ -3971,7 +3971,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 	// All three shunts as they were read, before a current is replaced below
 	hfi_vec_t hfi_i;
-	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT) {
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI) {
 		hfi_i = hfi_sat_clarke(curr0, curr1, curr2);
 	}
 #endif
@@ -4162,7 +4162,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 	float phase_wrapped;
 	bool running = motor_now->m_state == MC_STATE_RUNNING;
 #ifdef HFI_SAT_FOC
-	bool use_sat = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+	bool use_sat = conf_now->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI &&
 			!motor_now->m_phase_override && motor_now->m_control_mode < CONTROL_MODE_HANDBRAKE;
 	// Finish measuring the direction of rotation before re-enabling PWM.
 	if (use_sat && motor_now->m_pwm_mode == FOC_PWM_DISABLED && sat_now->coast_time < HFI_COAST_TIME) {
@@ -4281,7 +4281,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 
 			switch (conf_now->foc_sensor_mode) {
 #ifdef HFI_SAT_FOC
-			case FOC_SENSOR_MODE_HFI_SAT:
+			case FOC_SENSOR_MODE_LC_HFI:
 				state_now->phase = motor_now->m_phase_now_observer;
 				break;
 #endif
@@ -6470,7 +6470,7 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 	// Track back emf
 	update_valpha_vbeta(motor_now, 0.0, 0.0, 1.5 / state_now->v_bus, false);
 #ifdef HFI_SAT_FOC
-	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT ||
+	if (conf_now->foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI ||
 			(conf_now->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS &&
 			conf_now->foc_observer_type == FOC_OBSERVER_SATURATED_FLUX)) {
 #ifdef HW_HAS_DUAL_MOTORS
@@ -6525,7 +6525,7 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 					utils_read_hall(motor_now != &m_motor_1, conf_now->m_hall_extra_samples));
 			break;
 		case FOC_SENSOR_MODE_SENSORLESS:
-		case FOC_SENSOR_MODE_HFI_SAT:
+		case FOC_SENSOR_MODE_LC_HFI:
 			state_now->phase = motor_now->m_phase_now_observer;
 			break;
 		case FOC_SENSOR_MODE_HFI:

@@ -1,6 +1,6 @@
 # Saturated flux and low-speed HFI
 
-Use **Saturated Flux** for the ordinary sensorless observer. It runs without HFI. **HFI Saturation** supplies the angle at low speed and can hand over to this observer as the motor accelerates. These are separate settings with separate calibrations.
+Use **Saturated Flux** for the ordinary sensorless observer. It runs without HFI. **LC-HFI** supplies the angle at low speed and can hand over to this observer as the motor accelerates. These are separate settings with separate calibrations.
 
 ## Commissioning the MK3 and Duet XS60
 
@@ -10,7 +10,7 @@ The [FOC checks](../../motor/hfi_foc.c) require V0 sampling at 20–30 kHz on du
 
 1. Run ordinary motor detection. Write the detected motor parameters and appropriate current limits. For a motor without sensors, select Sensorless under **FOC → General**. Calibration reads the controller's stored settings.
 2. With the shaft unloaded, select **FOC → Sensorless → Flux observer calibration**. The result reports resistance, effective dead time and whether Lq was measured or estimated. Review and write the settings.
-3. For low-speed injection, use **FOC → HFI → Calibrate**. The wizard selects the method, magnetic polarity and response coefficients, then selects HFI Saturation under **General**. Review and write. Changing the motor or the HFI reference current requires a fresh HFI calibration.
+3. For low-speed injection, use **FOC → HFI → Calibrate**. The wizard selects the method, magnetic polarity and response coefficients, then selects LC-HFI under **General**. Review and write. Changing the motor or the HFI reference current requires a fresh HFI calibration.
 
 The flux wizard selects cross and back-EMF decoupling and Lambda and Factor compensation. It scales current-loop Ki with R to preserve Ki/R. It leaves the HFI profile and sensor mode alone. HFI method, polarity and coefficients are editable.
 

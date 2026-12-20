@@ -147,13 +147,13 @@ static bool write_conf(int motor, const mc_configuration *wanted) {
 static mc_configuration motor(float rate, bool hfi) {
 	mc_configuration c = {0};
 	c.motor_type = MOTOR_TYPE_FOC;
-	c.foc_sensor_mode = hfi ? FOC_SENSOR_MODE_HFI_SAT : FOC_SENSOR_MODE_SENSORLESS;
+	c.foc_sensor_mode = hfi ? FOC_SENSOR_MODE_LC_HFI : FOC_SENSOR_MODE_SENSORLESS;
 	c.foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0;
 	c.foc_f_zv = rate;
 	c.foc_motor_l = 30e-6f;
 	c.foc_motor_r = .02f;
 	c.l_current_max = 60.f;
-	c.foc_hfi_sat_current = 31.f;
+	c.foc_lc_hfi_current = 31.f;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 	c.foc_flux_lq = 107;
 	c.foc_motor_flux_linkage = .005f;
@@ -213,9 +213,9 @@ int main(void) {
 			check_clock(rates[i]);
 			assert(!corrupt);
 			assert(conf[peer].l_current_max == 60.f);
-			assert(conf[peer].foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT);
+			assert(conf[peer].foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI);
 			assert(conf[peer].foc_observer_type == FOC_OBSERVER_SATURATED_FLUX);
-			assert(conf[peer].foc_flux_lq == 107 && conf[peer].foc_hfi_sat_current == 31.f);
+			assert(conf[peer].foc_flux_lq == 107 && conf[peer].foc_lc_hfi_current == 31.f);
 			// An unchanged rate leaves the other record alone.
 			assert(write_conf(3 - side, &c) && writes[side - 1] == 1);
 		}
