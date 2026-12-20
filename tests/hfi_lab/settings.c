@@ -231,8 +231,10 @@ static void check_sanitize(void) {
 		{offsetof(mc_configuration, foc_hfi_sat_bias), 100.f * HFI_SAT_BIAS_MAX + .01f, 100.f * HFI_SAT_BIAS_MAX},
 		{offsetof(mc_configuration, foc_hfi_sat_bias), NAN, 0.f},
 		{offsetof(mc_configuration, foc_hfi_sat_floor), -1.f, 0.f},
-		{offsetof(mc_configuration, foc_hfi_sat_floor), 100.f, 100.f},
-		{offsetof(mc_configuration, foc_hfi_sat_floor), 100.01f, 100.f},
+		{offsetof(mc_configuration, foc_hfi_sat_floor), 95.f, 95.f},
+		{offsetof(mc_configuration, foc_hfi_sat_floor), 95.01f, 95.f},
+		{offsetof(mc_configuration, foc_hfi_sat_floor), 100.f, 95.f},
+		{offsetof(mc_configuration, foc_hfi_sat_floor), NAN, 0.f},
 		{offsetof(mc_configuration, foc_hfi_sat_load), -.1f, 0.f},
 		{offsetof(mc_configuration, foc_hfi_sat_load), 3276.7f, 3276.7f},
 		{offsetof(mc_configuration, foc_hfi_sat_load), NAN, 0.f},
@@ -258,7 +260,7 @@ static void check_sanitize(void) {
 	c.foc_hfi_sat_load = -5.f;
 	c = round_trip(&c);
 	sanitized(&c, 1);
-	assert(c.foc_flux_lq == 35.f && c.foc_hfi_sat_bias == 100.f * HFI_SAT_BIAS_MAX && c.foc_hfi_sat_floor == 100.f &&
+	assert(c.foc_flux_lq == 35.f && c.foc_hfi_sat_bias == 100.f * HFI_SAT_BIAS_MAX && c.foc_hfi_sat_floor == 95.f &&
 			c.foc_hfi_sat_load == 0.f);
 }
 
@@ -296,6 +298,24 @@ static void check_hfi_write(void) {
 	r.motor_type = MOTOR_TYPE_FOC;
 	assert(!hfi_foc_config_ok(&r, AMPS_PER_COUNT));
 }
+
+// The floor leaves q current for the profile. hfi_sat_init divides by what
+// is left, so a profile without it is refused whatever set it.
+static void check_hfi_floor(void) {
+	hfi_settings_t cfg = {.dt = 1.f / 30000.f, .current = 31.f, .ld = 30e-6f, .lq = 45e-6f, .flux = .005f,
+			.resistance = .02f};
+	hfi_sat_defaults(&cfg, 48.f);
+	mc_configuration c = defaults();
+	c.foc_hfi_sat_floor = 100.f;
+	sanitized(&c, 1);
+	hfi_cal_t cal = {.bias = HFI_SAT_BIAS_MAX, .load = 60.f, .floor = .01f * c.foc_hfi_sat_floor};
+	assert(c.foc_hfi_sat_floor == 95.f && hfi_sat_valid(&cfg, cal));
+	const float none[] = {1.f, 1.5f, NAN};
+	for (unsigned k = 0; k < sizeof(none) / sizeof(none[0]); k++) {
+		cal.floor = none[k];
+		assert(!(hfi_sat_span(cal.bias, cal.floor) > 0.f) && !hfi_sat_valid(&cfg, cal));
+	}
+}
 #endif
 
 int main(void) {
@@ -304,6 +324,7 @@ int main(void) {
 	check_sanitize();
 #ifdef HFI_SAT_FOC
 	check_hfi_write();
+	check_hfi_floor();
 #endif
 	printf("%s %d wire bytes, signature %u. The defaults of all %d fields come back from the wire. "
 			"HFI, flux observer and sanitize checks passed.\n",

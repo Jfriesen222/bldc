@@ -63,10 +63,12 @@ HFI_COLD_OS static hfi_vec_t unit(float angle) {
 	return (hfi_vec_t){cs, sn};
 }
 
+// hfi_sat_init divides by the span of the profile, which is zero at a floor of 1.
 HFI_COLD_OS bool hfi_sat_valid(const hfi_settings_t *c, hfi_cal_t cal) {
 	return c->dt > 1e-6f && c->dt < .01f && c->current > .01f && c->ld > 1e-9f && c->ld <= c->lq &&
 			c->flux > 0.f && c->resistance >= 0.f && c->startup > 0.f && c->run > 0.f && c->gain > 0.f &&
-			c->width >= 1 && cal.bias >= 0.f && cal.bias <= HFI_SAT_BIAS_MAX && cal.load >= 0.f;
+			c->width >= 1 && cal.bias >= 0.f && cal.bias <= HFI_SAT_BIAS_MAX && cal.load >= 0.f &&
+			fabsf(cal.floor) < 1.f;
 }
 
 // The scan pulses reach half of this current, so keep Ld * I below the
