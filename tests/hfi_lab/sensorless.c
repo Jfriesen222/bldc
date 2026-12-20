@@ -210,25 +210,21 @@ static void calibrate(assembly_t *a, bool standard, bool paired, float probe_sca
 	}
 }
 
-// Feed both free-shaft measurements straight into the reversal test.
-// Keep the detector's Ld and Lq. Only the flux observer applies the low
-// frequency correction to Lq.
+// The motor measurements and the flux calibration for the drive. Keep the
+// detector's Ld and Lq. Only the flux observer applies the low frequency
+// correction to Lq. LC-HFI is calibrated by the package on the adapter,
+// with these settings (see dual/model.mk).
 static void pair(assembly_t *a) {
 	job_t *j = &a->job;
-	strcpy(j->method, "new");
-	strcpy(j->profile, "hold");
-	j->seed++;
-	j->angle += 157.;
-	if (a->result || commission(j, false, false)) {
+	if (a->result) {
 		fprintf(stderr, "%s %s calibration failed\n", j->motor, j->env);
 		exit(1);
 	}
 	plant_t p;
 	setup_t s;
 	prepare(j, &p, &s);
-	printf("%s %.0f %.1f %.9g %.9g %.9g %.9g %.0f %.3f %.1f %d %d %.9g %.9g\n",
-			j->env, s.f_zv, s.max_current, j->ld, j->lq, a->r_fit, a->dead, a->percent,
-			a->drop, s.reference, j->cal.mode + 1, j->cal.invert, j->cal.a, j->cal.b);
+	printf("%s %.0f %.1f %.9g %.9g %.9g %.9g %.0f %.3f\n",
+			j->env, s.f_zv, s.max_current, j->ld, j->lq, a->r_fit, a->dead, a->percent, a->drop);
 }
 
 static void identify(bool standard, bool paired, float probe_scale) {

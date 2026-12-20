@@ -112,7 +112,7 @@ flux-check: layout
 
 .PHONY: sensorless
 sensorless: $(BUILD)/sensorless
-$(BUILD)/sensorless: sensorless.c firmware.c detect.c commission.c $(BUILD)/hfi_calibration.o $(BUILD)/production.inc $(BOARD_PLANT) \
+$(BUILD)/sensorless: sensorless.c firmware.c detect.c one_dof.c $(BUILD)/production.inc $(BOARD_PLANT) \
 		$(ROOT)/motor/foc_math.h $(PKG)/foc_flux_calibration.h \
 		$(ROOT)/motor/foc_flux.c $(PKG)/foc_flux_calibration.c $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_FLUX_OBSERVER \
@@ -128,8 +128,8 @@ OBS_RUN := env -i PATH="$$PATH" WIZARD=1.25 MOTOR_ERR=$(OBS_ERROR) SUB=1 SLICES=
 OBS_ORDER := encoder fitted $(filter-out encoder fitted,$(OBS_METHODS))
 OBS_FILES := $(addprefix observer-,$(addsuffix .csv,$(OBS_ORDER)))
 
-$(BUILD)/observer.plan: $(BUILD)/lab sensorless.awk Makefile
-	$(BUILD)/lab limits >$(BUILD)/observer-limits.csv
+$(BUILD)/observer.plan: $(BUILD)/limits sensorless.awk Makefile
+	$(BUILD)/limits >$(BUILD)/observer-limits.csv
 	$(AWK) $(OBS_PLAN) -v fixed="$(ZV)" -f sensorless.awk $(BUILD)/observer-limits.csv >$@.tmp
 	mv $@.tmp $@
 
