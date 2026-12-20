@@ -798,7 +798,7 @@ static int controller_series(void) {
 	load_map("data/lrk.bin");
 	puts("layout,motor,env,seed,hz,operation,error,mode,invert,a,b,ref,peak_sensed,peak_true,ms,"
 			"engagements,outside,early,theta,speed,limit,ld,lq,state,stage,polarity,adc,dead,"
-			"resistance,r_fit,dead_fit,pulsed,est_pm");
+			"resistance,r_fit,dead_fit,pulsed,est_pm,bias,cross0,cross1,slot");
 	for (;;) {
 		job_t j = {.method = "new", .profile = "hold", .volts = 1., .gain = .3, .samples = 16};
 		double a, current, r, dead;
@@ -844,13 +844,16 @@ static int controller_series(void) {
 		values(v);
 		pkg_view_t view;
 		pkg_view(&view);
+		// The rest of the LC-HFI profile, in percent
+		bool lc = op == PKG_LC_HFI;
 		printf("%s,%s,%s,%d,%.8g,%d,%d,%d,%d,%.8g,%.8g,%.8g,%.8g,%.8g,%u,%u,%d,%d,"
-				"%.8g,%.8g,%.8g,%.8g,%.8g,%d,%d,%.8g,%.8g,%.8g,%.9g,%.9g,%.9g,%.8g,%.9g\n",
+				"%.8g,%.8g,%.8g,%.8g,%.8g,%d,%d,%.8g,%.8g,%.8g,%.9g,%.9g,%.9g,%.8g,%.9g,%.8g,%.8g,%.8g,%.8g\n",
 				MOTORS == 1 ? "phase" : "low", j.motor, j.env, j.board, s.f_zv, op, code,
 				op == PKG_LC_HFI && !code, op == PKG_LC_HFI && res[2] != 0.f, v[0], v[1], v[2], v[4],
 				plant.max_current, ms - begin, starts, plant.outside, plant.inv.early, plant.x.theta,
 				plant.x.speed, s.max_current, j.ld, j.lq, view.error, view.mode, seen_theta, series_step,
-				series_dead, r, v[5], v[3], v[6], s.pm);
+				series_dead, r, v[5], v[3], v[6], s.pm, lc ? res[3] : 0.f, lc ? res[7] : 0.f,
+				lc ? res[8] : 0.f, lc ? res[9] : 0.f);
 		fflush(stdout);
 	}
 }

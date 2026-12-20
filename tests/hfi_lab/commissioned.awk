@@ -38,7 +38,7 @@ file == 1 {
 
 {
 	b = $4
-	check(NF == 33 && $2 == motor[b] && $3 == env[b] && $5 == hz[b])
+	check(NF == 37 && $2 == motor[b] && $3 == env[b] && $5 == hz[b])
 }
 
 file == 2 {

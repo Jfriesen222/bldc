@@ -257,7 +257,7 @@ adapter: adapter-series
 # Replay the 19 free-shaft hairpin tests that used to accept a reversed pole.
 	env -i PATH="$$PATH" SERIES=1 WIZARD=1.25 MOTOR_ERR=.5 SLICES=3 SUB=1 DRAG=.006 $(BUILD)/adapter \
 		<hairpin/repro/$(if $(filter 1,$(LOW)),low,phase)-rebound.jobs >$(BUILD)/rebound.csv
-	$(AWK) -F, 'NR>1 {if (NF!=33 || $$7 || !$$8 || $$9 || $$17) exit 1} \
+	$(AWK) -F, 'NR>1 {if (NF!=37 || $$7 || !$$8 || $$9 || $$17) exit 1} \
 		END {if (NR != $(if $(filter 1,$(LOW)),8,13)) exit 1}' $(BUILD)/rebound.csv
 
 .PHONY: adapter-series pkg-check
