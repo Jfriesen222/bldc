@@ -506,7 +506,8 @@ static bool restarts(int rate, bool full) {
 		m->m_state = MC_STATE_RUNNING;
 		m->m_control_mode = CONTROL_MODE_CURRENT;
 		double err = 0.;
-		for (int n = 0; ok && n < rate / 60; n++) {
+		// A scan that begins quiet can take three levels of sweeps, 26 ms at 30 kHz.
+		for (int n = 0; ok && n < rate / 30; n++) {
 			if (n % (rate / 1000) == 0) observer_gain();
 			ok = tick(n & 1, -25.f * dir);
 			if (!n && speed[i] >= 360. && m_sat.injecting && !m_sat.locked) scans++;
