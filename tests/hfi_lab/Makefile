@@ -71,7 +71,9 @@ settings: | $(BUILD)
 	$(AWK) -v part=sanitize -f settings.awk $(ROOT)/motor/mc_interface.c >$(BUILD)/sanitize.inc
 	$(AWK) -v part=fields -f settings.awk $(ROOT)/confgenerator.c >$(BUILD)/fields.inc
 	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) settings.c $(ROOT)/util/buffer.c -o $(BUILD)/stock_conf
-	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER settings.c $(ROOT)/util/buffer.c -o $(BUILD)/hfi_conf
+	$(CC) $(CPPFLAGS) -I$(ROOT)/applications $(CFLAGS) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER \
+		-DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) settings.c $(ROOT)/util/buffer.c \
+		$(ROOT)/motor/hfi_foc.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/util/utils_math.c $(LDLIBS) -o $(BUILD)/hfi_conf
 	$(BUILD)/stock_conf
 	$(BUILD)/hfi_conf
 

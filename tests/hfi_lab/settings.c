@@ -24,7 +24,10 @@ static int dc_supported;
 #include "sanitize.inc"
 
 #ifdef HFI_SAT_FOC
+#include "hfi_foc.h"
 #define BUILD_NAME "HFI  "
+// Amps in one step of the current measurement
+#define AMPS_PER_COUNT .05f
 #else
 #define BUILD_NAME "Stock"
 #endif
@@ -259,10 +262,49 @@ static void check_sanitize(void) {
 			c.foc_hfi_sat_load == 0.f);
 }
 
+#ifdef HFI_SAT_FOC
+// HFI Saturation is checked as it is written, on FOC only. A calibrated motor
+// changed to DC keeps the sensor mode and the profile unused.
+static void check_hfi_write(void) {
+	mc_configuration c = defaults();
+	c.foc_sensor_mode = FOC_SENSOR_MODE_HFI_SAT;
+	c.foc_control_sample_mode = FOC_CONTROL_SAMPLE_MODE_V0;
+	c.foc_f_zv = 30000.f;
+	c.foc_motor_l = 30e-6f;
+	c.foc_motor_ld_lq_diff = 0.f;
+	c.foc_motor_r = .02f;
+	c.foc_motor_flux_linkage = .005f;
+	c.foc_current_kp = .03f;
+	c.foc_current_ki = 20.f;
+	c.l_abs_current_max = 100.f;
+	c.foc_hfi_sat_current = 31.f;
+	c.foc_hfi_sat_load = 60.f;
+	assert(c.motor_type == MOTOR_TYPE_FOC && hfi_foc_config_ok(&c, AMPS_PER_COUNT));
+
+	c.motor_type = MOTOR_TYPE_DC;
+	mc_configuration r = round_trip(&c);
+	sanitized(&r, 1);
+	assert(r.motor_type == MOTOR_TYPE_DC && r.foc_sensor_mode == FOC_SENSOR_MODE_HFI_SAT &&
+			r.foc_hfi_sat_current == c.foc_hfi_sat_current && r.foc_hfi_sat_load == c.foc_hfi_sat_load);
+	assert(hfi_foc_config_ok(&r, AMPS_PER_COUNT));
+	// HFI starts on FOC only
+	assert(!hfi_foc_supported(&r, r.foc_f_zv));
+
+	// Without a profile as well. FOC refuses that.
+	r.foc_hfi_sat_current = 0.f;
+	assert(hfi_foc_config_ok(&r, AMPS_PER_COUNT));
+	r.motor_type = MOTOR_TYPE_FOC;
+	assert(!hfi_foc_config_ok(&r, AMPS_PER_COUNT));
+}
+#endif
+
 int main(void) {
 	int fields = check_defaults();
 	check_hfi_round_trip();
 	check_sanitize();
+#ifdef HFI_SAT_FOC
+	check_hfi_write();
+#endif
 	printf("%s %d wire bytes, signature %u. The defaults of all %d fields come back from the wire. "
 			"HFI, flux observer and sanitize checks passed.\n",
 			BUILD_NAME, WIRE_LEN, (unsigned)MCCONF_SIGNATURE, fields);
