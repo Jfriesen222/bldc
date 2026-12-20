@@ -78,6 +78,8 @@ static void setup(float angle, int rate, int observer) {
 		c->foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
 	}
 	c->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
+	// The dead time of the plant below, as the detection measures it. LC-HFI sizes its carrier from it.
+	c->foc_dt_us = .36f;
 	foc_precalc_values(&d.motor);
 	d.motor.m_gamma_now = 4.f * MCCONF_FOC_OBSERVER_GAIN * MCCONF_FOC_OBSERVER_GAIN_SLOW;
 	d.motor.m_pwm_mode = FOC_PWM_ENABLED;
