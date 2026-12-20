@@ -74,8 +74,7 @@ static void setup(float angle, int rate, int observer) {
 	if (loaded_gain || getenv("FLUX")) {
 		c->foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
 		c->foc_observer_gain = 1e3f / SQ(c->foc_motor_flux_linkage);
-		c->foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-		c->foc_sat_comp = .106f;
+		c->foc_flux_drop = .106f;
 		c->foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
 	}
 	c->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
@@ -330,7 +329,7 @@ static void motor_6374(double theta, int rate, int model, bool stress, int seed)
 		c->foc_motor_r = p->r;
 		c->foc_dt_us = p->dead;
 		c->foc_flux_lq = p->ratio;
-		c->foc_sat_comp = p->drop;
+		c->foc_flux_drop = p->drop;
 		plant.inv.noise = seed % 2 ? .010 : .005;
 	}
 	c->foc_current_kp = c->foc_motor_l * 1000.f;
@@ -689,8 +688,7 @@ static void handover_test(job_t job, calibration_t cal, float load, int dir, int
 	c->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
 	c->foc_flux_lq = cal.ratio;
 	c->foc_dt_us = cal.dead;
-	c->foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-	c->foc_sat_comp = cal.drop;
+	c->foc_flux_drop = cal.drop;
 	c->foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
 	double goal = fmin(840., fmin(.075 * hz, .39 * s.bus / hypot(s.pm, s.lq * amps)));
 	double cross = commissioned ? 3000. * M_PI / 30. : fmin(285., .48 * goal);

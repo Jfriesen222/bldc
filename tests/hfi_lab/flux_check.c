@@ -192,7 +192,6 @@ int main(void) {
 	conf.foc_f_zv = 40000.f;
 	conf.foc_motor_r = .012f;
 	conf.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
-	conf.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
 	const float cases[][5] = {
 		// PM flux, Ld, Lq, Lq correction (%), saturation
 		{.003f, 10.e-6f, 11.e-6f, 0, 0},
@@ -211,7 +210,7 @@ int main(void) {
 		motor.p_ld = c[1];
 		motor.p_lq = c[2];
 		conf.foc_flux_lq = c[3];
-		conf.foc_sat_comp = c[4];
+		conf.foc_flux_drop = c[4];
 		foc_flux_configure(&motor);
 		assert(fabs(motor.m_flux.ld - c[1] * (c[3] && c[3] < 100.f ? c[3] * .01f : 1.f)) < 1.e-6f * c[1]);
 		deep_saturation = i >= 5;

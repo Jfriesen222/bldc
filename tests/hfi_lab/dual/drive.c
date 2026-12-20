@@ -82,8 +82,7 @@ static void setup(axis_t *x, int i, fit_t f, int dir) {
 	c->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
 	c->foc_flux_lq = f.ratio;
 	c->foc_dt_us = f.dead;
-	c->foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-	c->foc_sat_comp = f.drop;
+	c->foc_flux_drop = f.drop;
 	c->foc_cc_decoupling = FOC_CC_DECOUPLING_CROSS_BEMF;
 	c->foc_phase_filter_enable = MCCONF_FOC_PHASE_FILTER_ENABLE;
 	c->foc_phase_filter_max_erpm = MCCONF_FOC_PHASE_FILTER_MAX_ERPM;

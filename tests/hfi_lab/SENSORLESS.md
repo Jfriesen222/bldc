@@ -14,7 +14,7 @@ The [FOC checks](../../motor/hfi_foc.c) require V0 sampling at 20–30 kHz on du
 
 The flux wizard selects cross and back-EMF decoupling and Lambda and Factor compensation. It scales current-loop Ki with R to preserve Ki/R. It leaves the HFI profile and sensor mode alone. HFI method, polarity and coefficients are editable.
 
-The new observer adds one parameter, `foc_flux_lq`, the unsaturated Lq in percent of the detected Lq (35 to 255). `foc_sat_comp` stores the fractional drop in secant Lq at the current where unsaturated q flux equals magnet linkage. Both numbers stay fixed when a current limit changes. They are ordinary motor configuration parameters, in the same packet for every build.
+The new observer adds one parameter, `foc_flux_lq`, the unsaturated Lq in percent of the detected Lq (35 to 255). `foc_flux_drop` stores the fractional drop in secant Lq at the current where unsaturated q flux equals magnet linkage. Both numbers stay fixed when a current limit changes. They are ordinary motor configuration parameters, in the same packet for every build.
 
 ## What changes under load
 

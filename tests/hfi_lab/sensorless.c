@@ -303,24 +303,23 @@ static void setup_drive(controller_t *d, setup_t s, const drive_t *u, int recipe
 	c->foc_control_sample_mode = u->sampling;
 	c->foc_observer_type = nonlinear ? FOC_OBSERVER_SATURATED_FLUX : FOC_OBSERVER_MXLEMMING_LAMBDA_COMP;
 	c->foc_cc_decoupling = fitted ? FOC_CC_DECOUPLING_CROSS_BEMF : FOC_CC_DECOUPLING_DISABLED;
-	c->foc_sat_comp_mode = SAT_COMP_DISABLED;
+	c->foc_sat_comp_mode = 0;
+	c->foc_flux_drop = 0.f;
 	if (fitted) {
 		c->foc_dt_us = a->dead;
 	}
 	if (nonlinear) {
 		c->foc_flux_lq = recipe == NOMINAL ? 111 : (uint8_t)a->percent;
-		c->foc_sat_comp_mode = recipe == LINEAR ? SAT_COMP_DISABLED :
-				recipe == ADAPTIVE ? SAT_COMP_LAMBDA : SAT_COMP_LAMBDA_AND_FACTOR;
-		c->foc_sat_comp = recipe == NOMINAL ? .106f : a->drop;
-	} else if (recipe == FACTOR || recipe == LAMBDA || recipe == BOTH) {
-		c->foc_sat_comp_mode = recipe == BOTH ? SAT_COMP_LAMBDA_AND_FACTOR :
-				recipe == FACTOR ? SAT_COMP_FACTOR : SAT_COMP_LAMBDA;
-		c->foc_sat_comp = .2f;
+		// The drop also turns on the tracking of the magnet flux. The old
+		// LAMBDA mode without the factor has no setting of its own any more.
+		c->foc_flux_drop = recipe == LINEAR ? 0.f : recipe == NOMINAL ? .106f : a->drop;
 	}
+	// The saturation compensation of the stock observers is now the model of
+	// foc_sat_iq and the others, which these motors have no parameters for.
+	// FACTOR, LAMBDA and BOTH run as STOCK.
 	if (u->setting) {
 		c->foc_observer_type = u->setting->observer;
 		c->foc_sat_comp_mode = u->setting->mode;
-		c->foc_sat_comp = u->setting->percent / 100.f;
 	}
 	c->foc_observer_offset = MCCONF_FOC_OBSERVER_OFFSET;
 	c->foc_observer_gain = 1e3f / SQ(s.pm);
@@ -662,7 +661,7 @@ int main(int argc, char **argv) {
 			char extra;
 			if ((recipe != STOCK && recipe != MATCHED) ||
 					sscanf(argv[3], "o%1dm%1df%3d%c", &s.observer, &s.mode, &s.percent, &extra) != 3 ||
-					s.observer > FOC_OBSERVER_MXV_LAMBDA_COMP_LIN || s.mode > SAT_COMP_LAMBDA_AND_FACTOR ||
+					s.observer > FOC_OBSERVER_MXV_LAMBDA_COMP_LIN || s.mode > 15 ||
 					s.percent < 0 || s.percent > 100) {
 				fprintf(stderr, "Expected stock or matched with o<observer>m<mode>f<percent>\n");
 				return 2;

@@ -34,8 +34,8 @@ static int dc_supported;
 
 // The motor configuration of the VESC Tool XML, signature included. A packet
 // holds 512 bytes, three of which a forwarded command uses.
-#define WIRE_LEN 461
-#define SIGNATURE 3818573427u
+#define WIRE_LEN 469
+#define SIGNATURE 1195888958u
 _Static_assert(WIRE_LEN + 3 <= 512, "The motor configuration must fit a forwarded packet");
 
 static uint8_t wire[512];
@@ -92,8 +92,7 @@ static void check_hfi_round_trip(void) {
 			c.foc_flux_lq == 111.f);
 	c.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
-	c.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR;
-	c.foc_sat_comp = .337f;
+	c.foc_flux_drop = .337f;
 	c.foc_flux_lq = 121.5f;
 	c.foc_lc_hfi_invert = true;
 	c.foc_lc_hfi_current = 31.5f;
@@ -105,7 +104,7 @@ static void check_hfi_round_trip(void) {
 	c.foc_lc_hfi_floor = 30.25f;
 	mc_configuration r = round_trip(&c);
 	assert(r.foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI && r.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX &&
-			r.foc_sat_comp_mode == SAT_COMP_LAMBDA_AND_FACTOR && fabsf(r.foc_sat_comp - .337f) < 1e-5f);
+			fabsf(r.foc_flux_drop - .337f) < 1e-5f);
 	assert(r.foc_flux_lq == c.foc_flux_lq && r.foc_lc_hfi_invert && r.foc_lc_hfi_current == c.foc_lc_hfi_current &&
 			r.foc_lc_hfi_load == c.foc_lc_hfi_load && r.foc_lc_hfi_cross[0] == c.foc_lc_hfi_cross[0] &&
 			r.foc_lc_hfi_cross[1] == c.foc_lc_hfi_cross[1] && r.foc_lc_hfi_slot == c.foc_lc_hfi_slot &&
@@ -176,21 +175,21 @@ static void check_sanitize(void) {
 		assert((int)c.foc_sensor_mode == m);
 	}
 	for (int m = 0; m <= FOC_OBSERVER_MXV_LAMBDA_COMP_LIN; m++) {
-		for (int s = 0; s <= SAT_COMP_LAMBDA_AND_FACTOR; s++) {
+		for (int s = 0; s <= 15; s++) {
 			mc_configuration c = d;
 			c.foc_observer_type = m;
 			c.foc_sat_comp_mode = s;
-			c.foc_sat_comp = .1f;
+			c.foc_flux_drop = .1f;
 			sanitized(&c, 1);
-			assert((int)c.foc_observer_type == m && (int)c.foc_sat_comp_mode == s && c.foc_sat_comp == .1f);
+			assert((int)c.foc_observer_type == m && (int)c.foc_sat_comp_mode == s && c.foc_flux_drop == .1f);
 		}
 	}
 
 	mc_configuration c = d;
 	c.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX;
-	c.foc_sat_comp_mode = SAT_COMP_FACTOR;
-	c.foc_sat_comp = .1f;
+	c.foc_sat_comp_mode = SAT_COMP_MTPA;
+	c.foc_flux_drop = .1f;
 	sanitized(&c, 1);
 #ifdef HFI_SAT_FOC
 	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_LC_HFI);
@@ -198,22 +197,20 @@ static void check_sanitize(void) {
 	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS);
 #endif
 #ifdef FOC_FLUX_OBSERVER
-	assert(c.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX && c.foc_sat_comp_mode == SAT_COMP_FACTOR &&
-			c.foc_sat_comp == .1f);
+	assert(c.foc_observer_type == FOC_OBSERVER_SATURATED_FLUX && c.foc_sat_comp_mode == SAT_COMP_MTPA &&
+			c.foc_flux_drop == .1f);
 #else
-	// The stock observers read the saturation compensation differently
-	assert(c.foc_observer_type == MCCONF_FOC_OBSERVER_TYPE && c.foc_sat_comp_mode == MCCONF_FOC_SAT_COMP_MODE &&
-			c.foc_sat_comp == MCCONF_FOC_SAT_COMP);
+	// Without the flux observer its drop goes as well
+	assert(c.foc_observer_type == MCCONF_FOC_OBSERVER_TYPE && c.foc_sat_comp_mode == SAT_COMP_MTPA &&
+			c.foc_flux_drop == MCCONF_FOC_FLUX_DROP);
 #endif
 
 	// Numbers past the last mode
 	c = d;
 	c.foc_sensor_mode = FOC_SENSOR_MODE_LC_HFI + 1;
 	c.foc_observer_type = FOC_OBSERVER_SATURATED_FLUX + 1;
-	c.foc_sat_comp_mode = SAT_COMP_LAMBDA_AND_FACTOR + 1;
 	sanitized(&c, 1);
-	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS && c.foc_observer_type == MCCONF_FOC_OBSERVER_TYPE &&
-			c.foc_sat_comp_mode == MCCONF_FOC_SAT_COMP_MODE);
+	assert(c.foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS && c.foc_observer_type == MCCONF_FOC_OBSERVER_TYPE);
 
 	// The ranges that the HFI code and the flux observer handle. NaN takes the low end.
 	const struct {
