@@ -311,8 +311,8 @@ static void setup_drive(controller_t *d, setup_t s, const drive_t *u, int recipe
 	}
 	if (nonlinear) {
 		c->foc_flux_lq = recipe == NOMINAL ? 111 : (uint8_t)a->percent;
-		// The drop also turns on the tracking of the magnet flux. The old
-		// LAMBDA mode without the factor has no setting of its own any more.
+		// The observer always tracks the magnet flux. LINEAR runs it without
+		// the drop, as the old LAMBDA mode did.
 		c->foc_flux_drop = recipe == LINEAR ? 0.f : recipe == NOMINAL ? .106f : a->drop;
 	}
 	// The saturation compensation of the stock observers is now the model of
