@@ -58,7 +58,7 @@ wizard && (/^void mcpwm_foc_set_brake_current\(/ ||
 	do { print } while ($0 != "}" && getline > 0)
 }
 END {
-	if (wizard && brake != 7) {
+	if (wizard && brake != 8) {
 		print "Unexpected brake extraction markers" > "/dev/stderr"
 		exit 1
 	}

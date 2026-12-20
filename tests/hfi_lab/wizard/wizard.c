@@ -230,6 +230,7 @@ static int no_sensors(int *result) {
 #define conf_general_autodetect_apply_sensors_foc(current, store, send, res)                             \
 	((void)(store), (void)(send), no_sensors(res))
 #define get_motor_now() (&d.motor)
+#undef stop_pwm_hw
 #define stop_pwm_hw(m) release_spin()
 #define HW_LIM_CURRENT (-sim.current_limit), sim.current_limit
 #define HW_LIM_CURRENT_ABS 0.f, sim.abs_limit

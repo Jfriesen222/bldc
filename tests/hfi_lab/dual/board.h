@@ -106,11 +106,22 @@ static float blank_ns;
 #define timeout_feed_WDT(...) ((void)0)
 #define virtual_motor_is_connected() false
 #define virtual_motor_int_handler(...) ((void)0)
-#define encoder_is_configured() false
+typedef enum { ENCODER_TYPE_NONE = 0, ENCODER_TYPE_SINCOS = 5 } encoder_type_t;
+#define encoder_is_configured() ENCODER_TYPE_NONE
+#define enc_sincos_read_phase_fast(...) abort()
+#define read_encoder_phase_other(...) abort()
+#define encoder_index_found_fast() (abort(), false)
 #define read_encoder_phase(...) abort()
 #define encoder_read_deg_multiturn() (abort(), 0.f)
 #define update_pos_pid_div(...) abort()
-#define foc_correct_hall(...) (abort(), 0.f)
+#define foc_correct_hall(phase, dt, motor, hall) ((void)(hall), abort(), 0.f)
+static int utils_read_hall_hw(bool second, int samples) {
+	(void)second;
+	(void)samples;
+	abort();
+}
+static int (*const utils_read_hall_fun)(bool, int) = utils_read_hall_hw;
+#define utils_read_hall(...) (abort(), 0)
 #define sensor_mode_other(...) (abort(), 0.f)
 #define foc_run_fw(...) abort()
 #ifdef HFI_WIZARD_TEST
@@ -141,7 +152,8 @@ static void mc_interface_fault_stop(mc_fault_code code, bool second, bool isr) {
 	posted = 1 + second;
 }
 static float loop_dt;
-static void mc_interface_mc_timer_isr(bool second, float dt) {
+static void mc_interface_mc_timer_isr_foc(bool second, float dt, float input_voltage) {
+	(void)input_voltage;
 	assert(!loop_dt && dt > 0.f);
 #ifdef HW_HAS_DUAL_MOTORS
 	assert(m_isr_motor == 1 + second);
@@ -159,7 +171,7 @@ static void mc_interface_mc_timer_isr(bool second, float dt) {
 }
 static void control_loop(motor_all_state_t *, bool, bool);
 static void control_current(motor_all_state_t *, float);
-static void control_loop_off(motor_all_state_t *, float, bool);
+static float control_loop_off(motor_all_state_t *, float, bool);
 static void stop_pwm_hw(motor_all_state_t *);
 static void update_hfi_samples(foc_hfi_samples, volatile motor_all_state_t *);
 // V7 must receive no shunt data on a low-side board.
