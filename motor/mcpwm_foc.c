@@ -1280,6 +1280,17 @@ void mcpwm_foc_set_fw_override(float current) {
 	get_motor_now()->m_i_fw_override = current;
 }
 
+/**
+ * Set the d axis current directly, in place of MTPA and field weakening, so that native libraries can
+ * measure the motor at any current angle. The q axis current is set as usual, e.g. with
+ * mc_interface_set_current, and the current limits still apply. Stays until disabled.
+ */
+void mcpwm_foc_set_id_override(bool enabled, float id) {
+	volatile motor_all_state_t *motor = get_motor_now();
+	motor->m_id_override = id;
+	motor->m_id_override_en = enabled;
+}
+
 float mcpwm_foc_get_duty_cycle_set(void) {
 	return get_motor_now()->m_duty_cycle_set;
 }
@@ -4150,7 +4161,9 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		FOC_PROFILE_LINE_FINE();
 
 		// Apply MTPA. See: https://github.com/vedderb/bldc/pull/179
-		if (UTILS_UNLIKELY(conf_now->foc_mtpa_mode != MTPA_MODE_OFF &&
+		if (UTILS_UNLIKELY(motor_now->m_id_override_en)) {
+			id_set_tmp = motor_now->m_id_override;
+		} else if (UTILS_UNLIKELY(conf_now->foc_mtpa_mode != MTPA_MODE_OFF &&
 				conf_now->foc_motor_ld_lq_diff != 0.0 &&
 				control_mode != CONTROL_MODE_OPENLOOP_PHASE)) {
 			apply_mtpa(motor_now, conf_now, state_now, &id_set_tmp, &iq_set_tmp);
@@ -4164,7 +4177,7 @@ FOC_ICODERAM static void control_loop(motor_all_state_t *motor_now,
 		// Field Weakening
 		if (motor_now->m_i_fw_override > 0.01) {
 			motor_now->m_i_fw_set = motor_now->m_i_fw_override;
-		} else if (motor_now->m_1dof.active) {
+		} else if (motor_now->m_1dof.active || motor_now->m_id_override_en) {
 			// Not used by 1-DOF control. Left over it would hold the currents away from MTPA after leaving 1-DOF.
 			motor_now->m_i_fw_set = 0.0;
 		} else if (motor_now->p_fw_enabled) {
