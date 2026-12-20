@@ -4,7 +4,11 @@ BUILD ?= $(ROOT)/build/hfi_lab/native$(if $(ZV),-$(ZV))
 AWK ?= awk
 # SHUNTS=2 models a controller with two shunts.
 SHUNTS ?= 3
-CPPFLAGS := -I$(BUILD) -I../virtual_motor -I$(ROOT) -I$(ROOT)/motor -I$(ROOT)/util \
+# The calibrations of LC-HFI and the flux observer are in the Saturation
+# Detection package. Its own headers come after those of the firmware.
+PKG ?= $(ROOT)/../vesc_pkg-sat-detect/sat_detect/cal_lib
+PKG_IF ?= $(PKG)/../../c_libs
+CPPFLAGS := -I$(BUILD) -I../virtual_motor -I$(ROOT) -I$(ROOT)/motor -I$(ROOT)/util -I$(PKG) \
 	-DNO_STM32 $(if $(filter 2,$(SHUNTS)),,-DHW_HAS_3_SHUNTS)
 ifeq ($(LOW),1)
 CPPFLAGS += -DHFI_LAB_LOW_SIDE
@@ -36,8 +40,8 @@ low:
 layout: | $(BUILD)
 	mkdir -p $(BUILD)/layout
 	printf '%s\n' '#if PHASE' '#define HW_HAS_PHASE_SHUNTS' '#endif' >$(BUILD)/layout/hw.h
-	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=0 -I$(BUILD)/layout -I$(ROOT)/motor layout.c
-	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=1 -I$(BUILD)/layout -I$(ROOT)/motor layout.c
+	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=0 -I$(BUILD)/layout -I$(ROOT)/motor -I$(PKG) layout.c
+	$(CC) -fsyntax-only -DUSE_STDPERIPH_DRIVER -DPHASE=1 -I$(BUILD)/layout -I$(ROOT)/motor -I$(PKG) layout.c
 
 check: layout both settings shared-rate adapter normal geared flux-check sensorless
 	$(MAKE) LOW=1 BUILD=$(BUILD)/low normal sensorless
@@ -109,8 +113,8 @@ flux-check: layout
 .PHONY: sensorless
 sensorless: $(BUILD)/sensorless
 $(BUILD)/sensorless: sensorless.c firmware.c detect.c commission.c $(BUILD)/hfi_calibration.o $(BUILD)/production.inc $(BOARD_PLANT) \
-		$(ROOT)/motor/foc_math.h $(ROOT)/motor/foc_flux_calibration.h $(ROOT)/motor/foc_calibration.h \
-		$(ROOT)/motor/foc_flux.c $(ROOT)/motor/foc_flux_calibration.c $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o
+		$(ROOT)/motor/foc_math.h $(PKG)/foc_flux_calibration.h \
+		$(ROOT)/motor/foc_flux.c $(PKG)/foc_flux_calibration.c $(BUILD)/hfi_saturation.o $(BUILD)/utils_math.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DFOC_FLUX_OBSERVER \
 		$(filter-out firmware.c %.h $(BUILD)/production.inc,$^) $(LDLIBS) -o $@
 
@@ -256,18 +260,24 @@ adapter: adapter-series
 	$(AWK) -F, 'NR>1 {if (NF!=33 || $$7 || !$$8 || $$9 || $$17) exit 1} \
 		END {if (NR != $(if $(filter 1,$(LOW)),8,13)) exit 1}' $(BUILD)/rebound.csv
 
-.PHONY: adapter-series
-$(BUILD)/adapter.inc: $(ROOT)/motor/mcpwm_foc.c $(ROOT)/motor/foc_calibration.c Makefile | $(BUILD)
-	sed -n -e 's/^__attribute__((cold, optimize("Os"))) void mcpwm_foc_hfi_pi(/static void drive_pi(/' \
-		-e '/^static void release_timeout_brake(/,/^}/p; /^void mcpwm_foc_hfi_release_brake(/,/^}/p' \
-		-e '/^static void drive_pi(/,/^}/p' \
+.PHONY: adapter-series pkg-check
+$(BUILD)/adapter.inc: $(ROOT)/motor/mcpwm_foc.c $(ROOT)/motor/foc_raw.c Makefile | $(BUILD)
+	sed -n -e '/^static bool release_timeout_brake(/,/^}/p; /^bool mcpwm_foc_raw_release_brake(/,/^}/p' \
 		$(ROOT)/motor/mcpwm_foc.c >$(BUILD)/adapter.inc
-	sed '/^#include /d' $(ROOT)/motor/foc_calibration.c >>$(BUILD)/adapter.inc
+	sed '/^#include /d' $(ROOT)/motor/foc_raw.c >>$(BUILD)/adapter.inc
 
-adapter-series: $(BUILD)/production.inc $(BOARD_PLANT) $(BUILD)/adapter.inc
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SINGLE) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
-		adapter.c $(ROOT)/motor/hfi_saturation.c $(ROOT)/motor/hfi_calibration.c $(ROOT)/motor/foc_flux_calibration.c \
-		one_dof.c $(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
+# The lib of the package and the firmware share one estimator here, which
+# needs the copies in the package to be those of the firmware.
+pkg-check:
+	cmp $(PKG)/hfi_saturation.c $(ROOT)/motor/hfi_saturation.c
+	cmp $(PKG)/hfi_saturation.h $(ROOT)/motor/hfi_saturation.h
+	cmp $(PKG)/hfi_math.h $(ROOT)/motor/hfi_math.h
+	cmp $(PKG)/utils_math.h $(ROOT)/util/utils_math.h
+
+adapter-series: $(BUILD)/production.inc $(BOARD_PLANT) $(BUILD)/adapter.inc pkg-check
+	$(CC) $(CPPFLAGS) -I$(PKG_IF) $(CFLAGS) $(SINGLE) -DHFI_SAT_FOC -DFOC_FLUX_OBSERVER $(ADAPTER_BOARD) \
+		adapter.c package.c $(PKG)/hfi_calibration.c $(PKG)/foc_flux_calibration.c \
+		$(ROOT)/motor/hfi_saturation.c one_dof.c $(ROOT)/motor/hfi_foc.c $(ROOT)/motor/foc_flux.c \
 		$(ROOT)/util/utils_math.c $(ROOT)/util/buffer.c $(BOARD_PLANT) $(LDLIBS) -o $(BUILD)/adapter
 
 $(BUILD):
@@ -306,7 +316,7 @@ clean:
 
 -include $(OBJECTS:.o=.d)
 
-$(BUILD)/hfi_calibration.o: $(ROOT)/motor/hfi_calibration.c | $(BUILD)
+$(BUILD)/hfi_calibration.o: $(PKG)/hfi_calibration.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 # Run each shunt layout in its own process. Prevent exploratory environment

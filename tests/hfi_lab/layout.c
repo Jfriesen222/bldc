@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Include order in hfi_calibration.c. The late hardware include must
+// Include order in hfi_calibration.c of the package. The late hardware include must
 // agree with the layout chosen by the first include.
 #include "hfi_calibration.h"
 #include "hw.h"

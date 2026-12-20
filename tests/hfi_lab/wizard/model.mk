@@ -4,13 +4,12 @@ WIZARD_FLAGS := $(CPPFLAGS) $(CFLAGS) $(SINGLE) -I. -I$(ROOT)/applications \
 	-DHFI_SAT_FOC -DFOC_FLUX_OBSERVER -DHFI_WIZARD_TEST
 WIZARD_CORE := one_dof.c $(addprefix $(ROOT)/motor/,hfi_saturation.c hfi_foc.c foc_flux.c) \
 	$(addprefix $(ROOT)/util/,utils_math.c buffer.c crc.c)
-WIZARD_CAL := $(addprefix $(ROOT)/motor/,hfi_calibration.c foc_flux_calibration.c)
 WIZARD_HEADERS := $(wildcard wizard/*.h $(ROOT)/motor/hfi_*.h $(ROOT)/motor/foc*.h) \
 	$(addprefix $(ROOT)/,datatypes.h confgenerator.c confgenerator.h motor/mcconf_default.h applications/appconf_default.h)
 WIZARD_COMMON := $(BOARD_PLANT) $(BUILD)/production.inc $(WIZARD_CORE) $(WIZARD_HEADERS) \
 	wizard/model.mk Makefile cases.h
 
-WIZARD_TOOLS := $(addprefix $(BUILD)/wizard-,detect board calibrate exercise interrupt rx)
+WIZARD_TOOLS := $(addprefix $(BUILD)/wizard-,detect board exercise interrupt rx)
 .PHONY: wizard-tools wizard-clean
 wizard-tools: $(BUILD)/wizard.plan $(WIZARD_TOOLS)
 
@@ -42,9 +41,6 @@ $(BUILD)/wizard-isr.inc: dual/extract.awk $(ROOT)/motor/mcpwm_foc.c | $(BUILD)
 $(BUILD)/wizard-detect: wizard/wizard.c normal.c $(BUILD)/detect.inc $(BUILD)/wizard-limits.inc $(WIZARD_COMMON)
 	$(CC) $(WIZARD_FLAGS) -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \
 		$< $(WIZARD_CORE) $(BOARD_PLANT) $(LDLIBS) -o $@
-
-$(BUILD)/wizard-calibrate: wizard/calibrate.c adapter.c $(BUILD)/adapter.inc $(WIZARD_CAL) $(WIZARD_COMMON)
-	$(CC) $(WIZARD_FLAGS) $(ADAPTER_BOARD) $< $(WIZARD_CORE) $(WIZARD_CAL) $(BOARD_PLANT) $(LDLIBS) -o $@
 
 $(BUILD)/wizard-exercise: wizard/exercise.c normal.c $(WIZARD_COMMON)
 	$(CC) $(WIZARD_FLAGS) -DHFI_SAT_LOW_SIDE=$(if $(filter 1,$(LOW)),1,0) \

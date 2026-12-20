@@ -192,10 +192,10 @@ static void check_seven(hfi_foc_t *h, motor_all_state_t *m, const float *abc) {
 }
 
 // Calibration is run separately, before the saved configuration is replayed.
-static const motor_all_state_t *foc_calibration_motor;
-static void foc_calibration_adc(bool v7, const float *currents) {
+static motor_all_state_t *volatile foc_raw_motor;
+static void foc_raw_adc(bool v7, const float *sample) {
 	(void)v7;
-	(void)currents;
+	(void)sample;
 	abort();
 }
 

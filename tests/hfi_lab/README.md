@@ -16,7 +16,7 @@ The host simulation and the firmware share a C estimator and commissioning routi
 * [Current limits and motor families](RANGE.md) explains the wizard comparison and the wider current sweep.
 * [Injection spectra](SPECTRUM.md) compares the startup burst and steady tones across shunt layouts.
 * [Results and limitations](RESULTS.md) covers blind starts, failures, independent checks, flash and interrupt deadlines.
-* [Estimator](../../motor/hfi_saturation.c) and [calibration](../../motor/hfi_calibration.c) have no dependency on the plant or test data.
+* [Estimator](../../motor/hfi_saturation.c) and calibration (hfi_calibration.c of the package) have no dependency on the plant or test data.
 
 ## Replaying the wizard
 
@@ -48,7 +48,7 @@ For a fixed zero-vector frequency, use `make -C tests/hfi_lab ZV=30000 margin` f
 | `distortion` | Compare pole scans with commissioning on non-magnetic controls and a weak PM motor under shunt nonlinearity. |
 | `report` | Summarize the completed matrix, followup, drift, battery and laptop campaigns in `native.csv`. |
 | `reversals` | Run 2,592 direct current reversals and 3,600 restarts after coasting through the switched FOC model. |
-| `normal`, `adapter`, `settings` | Exercise the FOC handover, MK3 fixture and the wire format of the settings separately. |
+| `normal`, `adapter`, `settings` | Exercise the FOC handover, the package calibrations on the raw drive and the wire format of the settings separately. |
 | `geared` | Replay the weak-pole inrunner measurements and test false poles, conflicting signs and acquisition timeout. |
 | `field`, `fit`, `noise` | Run just the field replay, AC coefficient fit or noise analysis. |
 

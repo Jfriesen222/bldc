@@ -775,7 +775,9 @@ static void check_interface(bool low) {
 
 	// An abort must not publish a partial result, or retain a pending pulse.
 	int calls = 0;
-	hfi_fixture_t drive = {.state = &s, .cfg = &cfg, .bus = 48.f, .execute = refuse, .context = &calls};
+	static uint32_t scratch[HFI_CAL_SCRATCH / 4];
+	hfi_fixture_t drive = {
+			.state = &s, .cfg = &cfg, .bus = 48.f, .execute = refuse, .context = &calls, .scratch = scratch};
 	hfi_cal_t saved = {.mode = HFI_ECHO, .a = .03f, .b = .12f};
 	CHECK(hfi_calibrate(&drive, &saved) == HFI_CAL_ABORTED && calls == 1);
 	CHECK(saved.mode == HFI_ECHO && saved.a == .03f && saved.b == .12f);

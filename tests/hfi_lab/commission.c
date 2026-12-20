@@ -94,7 +94,9 @@ int commission(job_t *j, bool report, bool detail) {
 	configure(&r.d, r.s, 0);
 	unsigned z = r.d.motor.p_svm_top / 2;
 	r.command = (pwm_t){z, z, z};
-	hfi_fixture_t drive = {.state = &r.d.sat, .cfg = &r.d.cfg, .bus = r.s.bus, .execute = execute, .context = &r};
+	static uint32_t scratch[HFI_CAL_SCRATCH / 4];
+	hfi_fixture_t drive = {.state = &r.d.sat, .cfg = &r.d.cfg, .bus = r.s.bus, .execute = execute, .context = &r,
+			.scratch = scratch};
 	hfi_cal_t result = {0};
 	hfi_cal_result_t code = hfi_calibrate(&drive, &result);
 	if (report && !detail) {

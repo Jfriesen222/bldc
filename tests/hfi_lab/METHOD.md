@@ -102,7 +102,7 @@ The commissioning result [hfi_cal_t](../../motor/hfi_saturation.h) is one automa
 
 ### Free-shaft commissioning
 
-[hfi_calibration.c](../../motor/hfi_calibration.c) is a synchronous measurement state machine. [commission.c](commission.c) supplies its simulated drive. The shaft is free throughout. It **moves** and can spin during this test. This does not assume that the attached vehicle can be left on the ground, that an attached gearbox can break free, or that the rotor follows the commanded field precisely.
+hfi_calibration.c, in the calibration lib of the Saturation Detection package (vesc_pkg, sat_detect/cal_lib), is a synchronous measurement state machine. [commission.c](commission.c) supplies its simulated drive. The shaft is free throughout. It **moves** and can spin during this test. This does not assume that the attached vehicle can be left on the ground, that an attached gearbox can break free, or that the rotor follows the commanded field precisely.
 
 1. Scan from rest. Use the measured spatial signal to choose which further measurements have enough resolution. A poor initial pole measurement stops the test.
 2. With a clear axis, move the stator field slowly to either side of the initial estimate, taper current, damp motion and scan again. The sign of the dot product with the commanded field votes on polarity. First try ±0.68 electrical rad at 18% of the reference current. If the two votes agree but neither demonstrates motion, start from the newly measured angle and retry once at ±1.30 rad and 38% of the reference. The field also has a flux-to-inductance-gap limit. With ordinary polarity, require over 0.14 rad of measured motion in a commanded direction. A swinging rotor can get one shorter follow-up move. With very strong anisotropy, use short, opposite q impulses and the **sign** of the displacement of the line instead. Reverse the experiment to reject drift. Inertia is unnecessary.
@@ -116,7 +116,7 @@ The caller owns current, voltage, time and fault limits. The simulated fixture a
 
 Yes. The initial scan selects the next experiment. The controller never needs to drive the motor with six complete trackers. Two pairs share a pulse generator. Axis and Axis Six both probe the estimated d axis. Rotating and Slots both use the seven-point polygon, with different coding and demodulation. An Axis result can also include a two-harmonic correction in `b`.
 
-`make -C tests/hfi_lab adapter` sends the same **Calibrate** request for six simulated free shafts through the MK3 command handler. It checks the returned mode byte, coefficients, current limits and the 15 s client timeout. No selected mode is supplied to the controller.
+`make -C tests/hfi_lab adapter` runs that lib (the `PKG` directory) on [foc_raw.c](../../motor/foc_raw.c) of the MK3 and the Duet XS60 against the simulated free shaft. It checks the results of ext-cal-result, the current limits, stop, faults, late interrupts and the 1 s heartbeat of the UI. No selected mode is supplied to the controller.
 
 | USB value | Model | Observation used |
 | --- | --- | --- |

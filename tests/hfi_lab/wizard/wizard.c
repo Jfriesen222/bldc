@@ -12,7 +12,6 @@
 #undef main
 #include "mechanics.h"
 #include "appconf_default.h"
-#include "foc_calibration.h"
 #include "comm/packet.h"
 #define CONF_GENERAL_H_
 #define HW_DEFAULT_ID 0

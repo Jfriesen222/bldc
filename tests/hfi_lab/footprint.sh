@@ -6,6 +6,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 dest=${BUILD_DIR:-"$PWD/build/hfi_lab/footprint"}
 src=${HFI_DIR:-"$PWD/motor"}
+pkg=${PKG_DIR:-"$PWD/../vesc_pkg-sat-detect/sat_detect/cal_lib"}
 tools=${TOOLS_DIR:-"$PWD/tools"}
 mkdir -p "$dest"
 dest=$(cd "$dest" && pwd)
@@ -70,7 +71,7 @@ for board in duet stormcore_100d_v2 duet_xs100 60_mk3; do
 		cc="arm-none-eabi-gcc $flags $defs"
 		$cc -I"$src" -Os -c "$dir/state.c" -o "$dir/state.o"
 		$cc -I"$src" -O2 -c "$src/hfi_saturation.c" -o "$dir/run.o"
-		$cc -I"$src" -Os -c "$src/hfi_calibration.c" -o "$dir/cal.o"
+		$cc -I"$src" -Os -c "$pkg/hfi_calibration.c" -o "$dir/cal.o"
 		extra="$dir/state.o $dir/run.o -Wl,-u,states,-u,records"
 		for sym in adc init valid seed window pulse motion sample defaults; do
 			extra="$extra -Wl,-u,hfi_sat_$sym"
