@@ -538,8 +538,7 @@ static void reenter(int rate, int direction) {
 
 // Duty control and braking short the phases near standstill, with the
 // current limit as target. Turn the shaft back and forth in that state.
-static void shorted(int rate, int direction) {
-	setup(.8f * direction, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+static void slow_motor(void) {
 	mc_configuration *c = &d.conf;
 	plant.m.r = .05;
 	plant.m.ld = 60e-6;
@@ -556,6 +555,11 @@ static void shorted(int rate, int direction) {
 	c->l_current_max = c->lo_current_max = 80.f;
 	c->l_current_min = c->lo_current_min = -80.f;
 	foc_precalc_values(&d.motor);
+}
+
+static void shorted(int rate, int direction) {
+	setup(.8f * direction, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	slow_motor();
 	plant.driven = true;
 	initialize(&plant, .8 * direction, 0.);
 	double worst = 0.;
@@ -573,6 +577,71 @@ static void shorted(int rate, int direction) {
 	duty_cap = 1.f;
 	printf("%dHz shorted %d worst %.1f deg at up to 60 rad/s\n", rate, direction, worst);
 	assert(start && worst < 20.);
+}
+
+// Duty control from rest on a free shaft. The current limit is only a
+// placeholder target; the duty sets the voltage. The phases are not shorted.
+static void duty_drive(int rate, int direction) {
+	setup(.6f * direction, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	slow_motor();
+	plant.m.inertia = .002;
+	plant.driven = false;
+	initialize(&plant, .6 * direction, 0.);
+	const float duty = .05f;
+	double worst = 0., mag = 0., speed = 0.;
+	int start = 0;
+	for (int n = 0; n < rate / 2; n++) {
+		if (m_sat.locked && !start) {
+			start = n;
+			duty_cap = duty;
+		}
+		assert(tick(n & 1, start ? direction * 80.f : 0.f));
+		if (!start || (n & 1) || !m_sat.injecting) continue;
+		worst = fmax(worst, fabs(error()));
+		mag = fmax(mag, m_sat.mod_mag);
+		speed = fmax(speed, direction * plant.x.speed);
+	}
+	duty_cap = 1.f;
+	printf("%dHz duty %.2f %d worst %.1f deg, V0 modulation up to %.3f, %.0f rad/s, peak %.1f A\n",
+			rate, duty, direction, worst, mag, speed, plant.max_current);
+	assert(start && !plant.outside && worst < 20.);
+	assert(mag < 1.05f * duty * g_foc_k.sqrt3_by_2);
+}
+
+// Duty control at the current limit, as on a start up a hill. The shaft
+// is held and turned slowly; the current, not the duty, is the limit.
+static void duty_limited(int rate, int direction) {
+	setup(.8f * direction, rate, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
+	slow_motor();
+	mc_configuration *c = &d.conf;
+	c->l_current_max = c->lo_current_max = 20.f;
+	// A motor that needs d current for its saliency
+	c->foc_lc_hfi_bias = 15.f;
+	c->foc_lc_hfi_floor = 20.f;
+	plant.driven = true;
+	initialize(&plant, .8 * direction, 0.);
+	double worst = 0., id = 0., target = 1e9, iq = 0.;
+	int start = 0, count = 0;
+	for (int n = 0; n < rate * 4 / 5; n++) {
+		if (m_sat.locked && !start) {
+			start = n;
+			duty_cap = .3f;
+		}
+		double t = (double)(n - start) / rate;
+		plant.acceleration = start ? direction * 300. * cos(10. * t) : 0.;
+		assert(tick(n & 1, start ? direction * c->lo_current_max : 0.f));
+		if (!start || (n & 1) || t < .05) continue;
+		worst = fmax(worst, fabs(error()));
+		id += plant.at.id;
+		count++;
+		target = fmin(target, d.motor.m_motor_state.id_target);
+		iq = fmax(iq, direction * plant.at.iq);
+	}
+	duty_cap = 1.f;
+	id /= count;
+	printf("%dHz duty at the current limit %d worst %.1f deg, d current %.1f A mean, target down to %.1f A, q up to %.1f A\n",
+			rate, direction, worst, id, target, iq);
+	assert(start && worst < 20. && target > 1. && id > 1.);
 }
 
 // Start without an angle, demand torque, then reverse current. In the
@@ -865,6 +934,16 @@ int main(int argc, char **argv) {
 		}
 		return ok ? 0 : 1;
 	}
+	if (argc == 2 && !strcmp(argv[1], "duty")) {
+		for (int rate = 30000; rate <= 40000; rate += 10000) {
+			for (int dir = -1; dir <= 1; dir += 2) {
+				shorted(rate, dir);
+				duty_drive(rate, dir);
+				duty_limited(rate, dir);
+			}
+		}
+		return 0;
+	}
 	bool full = argc == 2 && !strcmp(argv[1], "reversals");
 	if (argc != 1 && !full) return 2;
 	bool ok = true;
@@ -885,6 +964,8 @@ int main(int argc, char **argv) {
 		pulses(rate, true);
 		for (int dir = -1; dir <= 1; dir += 2) {
 			shorted(rate, dir);
+			duty_drive(rate, dir);
+			duty_limited(rate, dir);
 			reenter(rate, dir);
 			run(rate, dir, false, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
 			run(rate, dir, true, FOC_OBSERVER_MXLEMMING_LAMBDA_COMP);
