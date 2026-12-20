@@ -17,9 +17,23 @@ block && /^#pragma GCC pop_options/ { block = 0; stop++ }
 	next
 }
 # production.inc has these for control_current too. The first copy is used.
+block && /^static .*float foc_limit_in_current\(/ {
+	print "#ifndef HFI_TARGETS_0\n#define HFI_TARGETS_0"
+	print
+	while ($0 != "}" && getline > 0) print
+	print "#endif"
+	next
+}
 block && /^static .*void set_current_targets(_after_1dof)?\(/ {
 	targets++
 	print "#ifndef HFI_TARGETS_" targets "\n#define HFI_TARGETS_" targets
+	print
+	while ($0 != "}" && getline > 0) print
+	print "#endif"
+	next
+}
+block && /^static inline .*void control_loop_tacho_step\(/ {
+	print "#ifndef HFI_TARGETS_3\n#define HFI_TARGETS_3"
 	print
 	while ($0 != "}" && getline > 0) print
 	print "#endif"
@@ -38,6 +52,7 @@ block { print; next }
 # Run the firmware brake path and its 1 kHz update on a free shaft.
 wizard && (/^void mcpwm_foc_set_brake_current\(/ ||
 	/^static void (start_motor_if_needed|start_motor_for_current|full_brake_hw|timer_update)\(.*\) {$/ ||
+	/^FOC_AUX .*float control_mode_cold\(/ ||
 	/^static float (control_mode_other|sensor_openloop_assist)\(/) {
 	brake++; origin()
 	do { print } while ($0 != "}" && getline > 0)

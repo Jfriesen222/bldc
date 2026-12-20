@@ -181,7 +181,7 @@ int main(void) {
 	}
 	c = motor(30000.f, true);
 	assert(!hfi_foc_supported(&c, 15000.f) && !hfi_foc_supported(&c, 19999.f) &&
-			!hfi_foc_supported(&c, 30001.f) && hfi_foc_supported(&c, c.foc_f_zv));
+			!hfi_foc_supported(&c, HFI_FOC_MAX_KHZ * 1000.f + 1.f) && hfi_foc_supported(&c, c.foc_f_zv));
 
 	// Every pair of saved rates boots on the first motor's period.
 	for (int i = 0; i < 4; i++) {
