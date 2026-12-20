@@ -47,6 +47,7 @@ bool hfi_foc_supported(const volatile mc_configuration *c, float rate);
 // (amps per ADC count) and fits within the absolute phase limit.
 bool hfi_foc_has_profile(const volatile mc_configuration *c, float amps_per_count);
 // Refuse the sensor mode when it is written, not when the motor fails to start.
+// Other motor types keep the HFI settings unused.
 bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count);
 
 // After foc_precalc_values. False means the running carrier must stop.

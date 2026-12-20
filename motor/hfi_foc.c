@@ -54,7 +54,7 @@ HFI_COLD_OS bool hfi_foc_has_profile(const volatile mc_configuration *c, float a
 }
 
 HFI_COLD_OS bool hfi_foc_config_ok(const volatile mc_configuration *c, float amps_per_count) {
-	return c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
+	return c->motor_type != MOTOR_TYPE_FOC || c->foc_sensor_mode != FOC_SENSOR_MODE_HFI_SAT ||
 			(hfi_foc_supported(c, c->foc_f_zv) && hfi_foc_has_profile(c, amps_per_count) &&
 			drive_limit(c) >= 32.f * amps_per_count &&
 			c->l_current_min * c->l_current_min_scale <= 0.f);
