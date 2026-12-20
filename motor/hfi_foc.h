@@ -17,7 +17,7 @@
 // Electrical rad/s above which HFI always hands over to the observer.
 #define HFI_FOC_HANDOVER_LIMIT 400.f
 
-// Maximum PWM frequency supported for HFI Saturation (40 kHz on both single and dual controllers).
+// Maximum PWM frequency supported for LC-HFI (40 kHz on both single and dual controllers).
 #define HFI_FOC_MAX_KHZ 40
 
 typedef struct {
