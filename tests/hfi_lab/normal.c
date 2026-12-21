@@ -174,6 +174,10 @@ static void check_reconfigure(void) {
 	c->foc_lc_hfi_invert = !c->foc_lc_hfi_invert;
 	assert(!hfi_foc_reconfigure(&probe, &d.motor) && !probe.scanned);
 	c->foc_lc_hfi_invert = !c->foc_lc_hfi_invert;
+	probe = m_sat;
+	c->foc_lc_hfi_slot += 1.f;
+	assert(!hfi_foc_reconfigure(&probe, &d.motor) && !probe.scanned);
+	c->foc_lc_hfi_slot -= 1.f;
 	c->foc_motor_l *= 2.f;
 	foc_precalc_values(&d.motor);
 	assert(!hfi_foc_reconfigure(&probe, &d.motor));
