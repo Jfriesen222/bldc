@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#ifdef USE_STDPERIPH_DRIVER
 #include "conf_general.h"
+#endif
 #include "foc_math.h"
 #include "hfi_saturation.h"
 #include "hfi_math.h"

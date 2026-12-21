@@ -71,6 +71,7 @@ int foc_raw_state(void);
 // End the drive. It has left the bridge on return.
 void foc_raw_stop(void);
 
+#ifdef USE_STDPERIPH_DRIVER
 #include "foc_math.h"
 // The motor whose bridge the drive owns, otherwise NULL. The ADC interrupt
 // passes its V0 and V7 instants to foc_raw_adc. On low-side shunts there is
@@ -87,5 +88,6 @@ bool mcpwm_foc_raw_release_brake(float current);
 const motor_all_state_t *mcpwm_foc_raw_peer(const motor_all_state_t *m);
 void mcpwm_foc_raw_switch(motor_all_state_t *m, bool run);
 void mcpwm_foc_raw_duty(const motor_all_state_t *m, uint32_t a, uint32_t b, uint32_t c);
+#endif
 
 #endif

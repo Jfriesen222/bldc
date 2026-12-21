@@ -13,11 +13,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_LOW_SIDE)
 #include "hw.h"
 #ifdef HW_HAS_PHASE_SHUNTS
 #define HFI_SAT_LOW_SIDE 0
 #else
 #define HFI_SAT_LOW_SIDE 1
+#endif
 #endif
 
 // Tracking gain.

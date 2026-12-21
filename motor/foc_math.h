@@ -25,11 +25,17 @@
 #include "ema.h"
 #include "foc_1dof.h"
 #include <string.h>
+#ifdef USE_STDPERIPH_DRIVER
 #include "hw.h" // Shunt and phase-filter layout
+#endif
 
 // Out-of-line paths of the interrupt: GCC neither clones them with constants of their callers nor
 // lets the callers rely on what it knows of them, so the hot callers keep their code.
+#if defined(__GNUC__) && !defined(__clang__)
 #define FOC_NOIPA __attribute__((noipa))
+#else
+#define FOC_NOIPA
+#endif
 
 // Constants of the ISR math. RAM code reads them from CCM: its literal pools would sit in SRAM1
 // next to the code, where data loads stall instruction fetches, and each function would have its own
@@ -190,8 +196,15 @@ typedef struct {
 #define FOC_CONSTS_PF_INIT
 #endif
 
+#ifdef USE_STDPERIPH_DRIVER
 extern foc_consts_t g_foc_k;
 void foc_consts_init(void);
+#else
+#ifndef TIMER_HZ
+#define TIMER_HZ 1.4e7 // Only for enc_inv_thz
+#endif
+static const foc_consts_t g_foc_k = FOC_CONSTS_INIT;
+#endif
 
 // Types
 typedef struct {
@@ -243,7 +256,7 @@ typedef struct {
 	void(*fft_bin1_func)(float*, float*, float*);
 	void(*fft_bin2_func)(float*, float*, float*);
 
-#ifndef HFI_SAT_FOC
+#if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_FOC)
 	float *buffer;
 	float *buffer_current;
 #else
@@ -454,7 +467,7 @@ typedef struct motor_all_state_s {
 	float m_phase_out_advance; // Added to the phase in the inverse Park transform, see p_out_delay
 	foc_1dof_state m_1dof;
 	int m_duty1_next, m_duty2_next, m_duty3_next;
-#ifdef HW_HAS_PHASE_SHUNTS
+#if defined(HW_HAS_PHASE_SHUNTS) || !defined(USE_STDPERIPH_DRIVER)
 	float m_i_alpha_sample_next;
 	float m_i_beta_sample_next;
 	float m_i_alpha_sample_with_offset;
@@ -600,7 +613,11 @@ static inline bool foc_flux_controls_angle(const motor_all_state_t *motor) {
 }
 
 static inline bool foc_flux_controls_angle_fast(const motor_all_state_t *motor) {
+#ifdef USE_STDPERIPH_DRIVER
 	return motor->m_flux_controls_angle && !motor->m_phase_override;
+#else
+	return foc_flux_controls_angle(motor);
+#endif
 }
 
 // The observer needs both voltage vectors even while a sensor supplies
@@ -706,7 +723,9 @@ static inline __attribute__((always_inline)) float foc_fast_rsqrt(const foc_cons
 	return y * (1.875f + z * (-1.25f + z * 0.375f));
 }
 
+#ifdef USE_STDPERIPH_DRIVER
 float foc_vbus_inv_slow(float v_bus) __attribute__((noinline, cold));
+#endif
 
 // Keep cached 1 / v_bus accurate to float32 precision with 1 Newton-Raphson step (~6 cycles
 // vs 14-cycle vdiv). Falls back to exact division on init or large jumps (>0.5%).
@@ -715,7 +734,11 @@ static inline __attribute__((always_inline)) float foc_vbus_inv_update(motor_all
 	float inv = motor->m_vbus_inv;
 	const float err = 1.0f - v_bus * inv;
 	if (UTILS_UNLIKELY(fabsf(err) > fk->vbus_err_lim)) {
+#ifdef USE_STDPERIPH_DRIVER
 		inv = foc_vbus_inv_slow(v_bus);
+#else
+		inv = v_bus > 0.0f ? (1.0f / v_bus) : 0.0f;
+#endif
 	} else {
 		inv += inv * err;
 	}
@@ -838,13 +861,17 @@ typedef struct {
 
 /**
  * foc_svm for the code that runs from RAM, which is short of space. All of that code calls
- * this one copy.
+ * this one copy. The host tests have no RAM section and use foc_svm as it is.
  */
+#ifdef USE_STDPERIPH_DRIVER
 void foc_svm_ram(float alpha, float beta, const motor_all_state_t *motor,
 		uint32_t *tAout, uint32_t *tBout, uint32_t *tCout);
 void foc_svm_apply(float alpha, float beta, const motor_all_state_t *motor, TIM_TypeDef *tim);
 foc_vec2_t foc_svm_apply_and_limit(float alpha, float beta, const motor_all_state_t *motor,
 		TIM_TypeDef *tim);
+#else
+#define foc_svm_ram foc_svm
+#endif
 
 /**
  * Limit the modulation to what foc_svm applies, without the rounding to timer counts.
@@ -856,17 +883,45 @@ foc_vec2_t foc_svm_apply_and_limit(float alpha, float beta, const motor_all_stat
  * @param max_duty l_max_duty, which foc_svm also clips to
  */
 
+#ifdef USE_STDPERIPH_DRIVER
 float foc_norm_rad_slow(float a) __attribute__((cold));
 float foc_norm_rad_wrap(float a) __attribute__((cold));
 foc_vec2_t foc_svm_limit_clip(float alpha, float beta, float max_duty);
+#else
+static inline float foc_norm_rad_slow(float a) {
+	utils_norm_angle_rad(&a);
+	return a;
+}
+#endif
 
 static inline void foc_svm_limit(float *alpha, float *beta, float max_duty) {
 	if (UTILS_LIKELY(SQ(*alpha) + SQ(*beta) <= SQ((float)SQRT3_BY_2 * max_duty))) {
 		return;
 	}
+#ifdef USE_STDPERIPH_DRIVER
 	const foc_vec2_t clipped = foc_svm_limit_clip(*alpha, *beta, max_duty);
 	*alpha = clipped.a;
 	*beta = clipped.b;
+#else
+	const float va_half_neg = *alpha * (-1.0f / 3.0f);
+	const float vbc_diff_half = *beta * (float)ONE_BY_SQRT3;
+	const float va = -2.0f * va_half_neg;
+	const float vbc_span = fabsf(vbc_diff_half);
+	float middle = va;
+	utils_truncate_number(&middle, va_half_neg - vbc_span, va_half_neg + vbc_span);
+	const float offset = 0.5f * middle;
+
+	float ua = va + offset;
+	float ub = va_half_neg + vbc_diff_half + offset;
+	float uc = va_half_neg - vbc_diff_half + offset;
+	const float hi = 0.5f * max_duty;
+	utils_truncate_number(&ua, -0.5f, hi);
+	utils_truncate_number(&ub, -0.5f, hi);
+	utils_truncate_number(&uc, -0.5f, hi);
+
+	*alpha = ua - 0.5f * (ub + uc);
+	*beta = (float)SQRT3_BY_2 * (ub - uc);
+#endif
 }
 
 /**
@@ -1191,7 +1246,11 @@ static inline __attribute__((always_inline)) void foc_observer_update(float v_al
 	}
 	// The RAM for the interrupt code holds the flux observer, which is the one with the most work.
 	// The other observers are a call into flash, so that the slowest of them stays faster than it.
+#ifdef USE_STDPERIPH_DRIVER
 	foc_observer_update_legacy_call(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+#else
+	foc_observer_update_legacy(v_alpha, v_beta, i_alpha, i_beta, dt, state, phase, motor);
+#endif
 }
 #endif
 
@@ -1199,12 +1258,21 @@ static inline void foc_norm_rad_fast(float *angle) {
 	const foc_consts_t *fk = &g_foc_k;
 	float wrapped = *angle;
 	if (UTILS_UNLIKELY(fabsf(wrapped) >= fk->pi)) {
+#ifdef USE_STDPERIPH_DRIVER
 		*angle = foc_norm_rad_wrap(wrapped);
+#else
+		wrapped += wrapped < 0.0f ? (float)(2.0 * M_PI) : (float)(-2.0 * M_PI);
+		if (UTILS_UNLIKELY(fabsf(wrapped) >= (float)M_PI)) {
+			utils_norm_angle_rad_call(&wrapped);
+		}
+		*angle = wrapped;
+#endif
 	}
 }
 
 // Return the wrapped angle as well so callers can reuse it.
 static inline float foc_sincos_fast(float angle, float *s_out, float *c_out) {
+#ifdef USE_STDPERIPH_DRIVER
 	const foc_consts_t *fk = &g_foc_k;
 	if (UTILS_UNLIKELY(fabsf(angle) >= fk->pi)) {
 		angle = foc_norm_rad_wrap(angle);
@@ -1217,6 +1285,11 @@ static inline float foc_sincos_fast(float angle, float *s_out, float *c_out) {
 	*s_out = s;
 	*c_out = c;
 	return angle;
+#else
+	foc_norm_rad_fast(&angle);
+	utils_fast_sincos_normalized(angle, s_out, c_out);
+	return angle;
+#endif
 }
 
 static inline void foc_pll_run(float phase, float dt, float *phase_var,
@@ -1274,6 +1347,7 @@ static inline float foc_correct_encoder_sl(float obs_angle, float enc_angle, flo
 	return motor->m_using_encoder ? enc_angle : obs_angle;
 }
 
+#ifdef USE_STDPERIPH_DRIVER
 _Static_assert(offsetof(TIM_TypeDef, CR1) == 0 && offsetof(TIM_TypeDef, CCR1) == 52 &&
 		offsetof(TIM_TypeDef, CCR2) == 56 && offsetof(TIM_TypeDef, CCR3) == 60 &&
 		TIM_CR1_UDIS == 2, "The timer writes below use these offsets");
@@ -1317,5 +1391,6 @@ static inline __attribute__((always_inline)) void foc_svm_clamp_write_f(
 	foc_svm_write_one(tim, (uint32_t)tA, (uint32_t)tB, (uint32_t)tC);
 #endif
 }
+#endif
 
 #endif /* FOC_MATH_H_ */

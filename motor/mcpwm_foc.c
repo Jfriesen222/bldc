@@ -64,7 +64,7 @@ static motor_pid_state_t m_pid_1;
 FOC_CCMRAM static volatile motor_all_state_t m_motor_2;
 static motor_pid_state_t m_pid_2;
 #endif
-#ifndef HFI_SAT_FOC
+#if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_FOC)
 // Without LC-HFI, keep the legacy HFI FFT buffers in SRAM1 .bss to preserve CCM headroom.
 static float m_hfi_buf_1[32];
 static float m_hfi_buf_curr_1[32];
@@ -79,7 +79,7 @@ FOC_CCMRAM static volatile int m_isr_motor;
 // secondary helpers can share the size optimization of the rest of FOC.
 // That goes for the helpers of the interrupt that are in RAM as well:
 // RAM is short, and what they save is the calls into flash.
-#ifdef HFI_SAT_FOC
+#if defined(HFI_SAT_FOC) && defined(__GNUC__) && !defined(__clang__)
 #define FOC_AUX __attribute__((optimize("Os", "no-align-functions")))
 #else
 #define FOC_AUX
@@ -115,8 +115,10 @@ FOC_AUX static __attribute__((noinline)) void read_encoder_phase_other(motor_all
 FOC_ICODERAM static __attribute__((noinline)) void update_pos_pid_div(motor_all_state_t *motor_now, float angle_now);
 FOC_ICODERAM static __attribute__((noinline)) void audio_inject(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c);
+#ifdef USE_STDPERIPH_DRIVER
 FOC_AUX static __attribute__((noinline)) void audio_inject_cold(motor_all_state_t *motor, float dt,
 		float voltage_normalize, float s, float c, bool apply_svm);
+#endif
 FOC_AUX static __attribute__((noinline)) void hfi_inject_v1(motor_all_state_t *motor, float hfi_voltage,
 		float hfi_mod, float *mod_alpha, float *mod_beta);
 FOC_AUX static void terminal_plot_hfi(int argc, const char **argv);
@@ -308,7 +310,7 @@ void mcpwm_foc_raw_switch(motor_all_state_t *m, bool run) {
 static void update_hfi_samples(foc_hfi_samples samples, volatile motor_all_state_t *motor) {
 	utils_sys_lock_cnt();
 
-#ifndef HFI_SAT_FOC
+#if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_FOC)
 	// The buffers are outside of the state here
 	float *buffer = motor->m_hfi.buffer;
 	float *buffer_current = motor->m_hfi.buffer_current;
@@ -602,7 +604,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	m_isr_motor = 0;
 
 	m_motor_1.m_conf = conf_m1;
-#ifndef HFI_SAT_FOC
+#if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_FOC)
 	m_motor_1.m_hfi.buffer = m_hfi_buf_1;
 	m_motor_1.m_hfi.buffer_current = m_hfi_buf_curr_1;
 #endif
@@ -625,7 +627,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	M_SAT(&m_motor_2)->step = FAC_CURRENT1_M2;
 #endif
 	m_motor_2.m_conf = conf_m2;
-#ifndef HFI_SAT_FOC
+#if defined(USE_STDPERIPH_DRIVER) && !defined(HFI_SAT_FOC)
 	m_motor_2.m_hfi.buffer = m_hfi_buf_2;
 	m_motor_2.m_hfi.buffer_current = m_hfi_buf_curr_2;
 #endif
@@ -3342,10 +3344,24 @@ static inline bool hfi_sat_running(const motor_all_state_t *m) {
 FOC_ICODERAM static void hfi_sat_v7_write(hfi_foc_t *h, motor_all_state_t *m, bool second, float curr[3]) {
 	(void)second;
 	(void)curr;
+#ifdef USE_STDPERIPH_DRIVER
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_DUAL_PARALLEL)
 	foc_svm_apply(h->next.x, h->next.y, m, second ? TIM8 : TIM1);
 #else
 	foc_svm_apply(h->next.x, h->next.y, m, TIM1);
+#endif
+#else
+	uint32_t pwm[3];
+	hfi_foc_voltage_v7(h, m, pwm);
+#ifdef HW_HAS_DUAL_MOTORS
+	TIMER_UPDATE_DUTY(second ? TIM8 : TIM1, pwm[0], pwm[1], pwm[2]);
+#else
+	TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
+#ifdef HW_HAS_DUAL_PARALLEL
+	// Both bridges drive the same phases. They must never differ.
+	TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
+#endif
+#endif
 #endif
 #ifdef HW_HAS_PHASE_SHUNTS
 	const mc_configuration *c = m->m_conf;
@@ -3424,14 +3440,20 @@ static inline __attribute__((always_inline)) void adc_int_interpol_finish(
 		TIMER_UPDATE_DUTY_M1(duty1, duty2, duty3);
 		TIMER_UPDATE_DUTY_M2(duty1, duty2, duty3);
 	}
-#else
+#elif defined(USE_STDPERIPH_DRIVER)
 	foc_svm_write_one(is_second_motor ? TIM1 : TIM8, duty1, duty2, duty3);
+#else
+	TIMER_UPDATE_DUTY(is_second_motor ? TIM1 : TIM8, duty1, duty2, duty3);
 #endif
 #else
 	(void)is_second_motor;
+#if defined(USE_STDPERIPH_DRIVER)
 	foc_svm_write_one(TIM1, duty1, duty2, duty3);
 #ifdef HW_HAS_DUAL_PARALLEL
 	foc_svm_write_one(TIM8, duty1, duty2, duty3);
+#endif
+#else
+	TIMER_UPDATE_DUTY_M1(duty1, duty2, duty3);
 #endif
 #endif
 }
@@ -3857,7 +3879,11 @@ static inline __attribute__((always_inline)) void set_current_targets(motor_all_
 		utils_truncate_number(&iq_set_tmp, -conf_now->lo_current_max, -conf_now->lo_current_min);
 	}
 
+#ifdef USE_STDPERIPH_DRIVER
 	const float current_max_abs = motor_now->p_current_max_abs;
+#else
+	float current_max_abs = fabsf(utils_max_abs(conf_now->lo_current_max, conf_now->lo_current_min));
+#endif
 	utils_truncate_number_abs(&id_set_tmp, current_max_abs);
 
 	// Limit the length of the current vector. Comparing the squared lengths
@@ -5237,11 +5263,13 @@ static __attribute__((noinline)) void control_current_pf_fault(
 	mc_interface_set_fault_info("v_mag_mod: %.2f, v_mag_filter: %.2f", 2, v_mag_mod, v_mag_filter);
 	mc_interface_fault_stop(FAULT_CODE_PHASE_FILTER, &m_motor_1 != motor, true);
 }
+#ifdef USE_STDPERIPH_DRIVER
 static __attribute__((noinline, cold)) void control_current_pf_fault_sq(
 		const motor_all_state_t *motor, float mod_mag_sq, float v_23, float v_scale) {
 	const float mod_mag = sqrtf(mod_mag_sq);
 	control_current_pf_fault(motor, mod_mag * v_23, mod_mag * v_scale);
 }
+#endif
 #endif
 
 static __attribute__((noinline)) void control_current_pwm_mode(
@@ -5493,6 +5521,7 @@ FOC_ICODERAM static void control_2dof(motor_all_state_t *motor, float dt, float 
 #ifdef HFI_SAT_FOC
 FOC_ICODERAM static __attribute__((noinline)) bool control_current_hfi_sat_out(
 		motor_all_state_t *motor, hfi_foc_t *sat, float voltage_normalize) {
+#ifdef USE_STDPERIPH_DRIVER
 	hfi_vec_t mod;
 	if (!hfi_foc_voltage_v0_mod(sat, motor, voltage_normalize, &mod)) {
 #ifdef HW_HAS_DUAL_MOTORS
@@ -5516,6 +5545,32 @@ FOC_ICODERAM static __attribute__((noinline)) bool control_current_hfi_sat_out(
 #else
 	foc_svm_apply(mod.x, mod.y, motor, TIM1);
 #endif
+#else
+	uint32_t pwm[3];
+	if (!hfi_foc_voltage_v0(sat, motor, voltage_normalize, pwm)) {
+#ifdef HW_HAS_DUAL_MOTORS
+		hfi_stop(motor != &m_motor_1);
+#else
+		hfi_stop(false);
+#endif
+		return false;
+	}
+#ifdef HW_HAS_DUAL_MOTORS
+	if (motor == &m_motor_1) {
+		CURRENT_FILTER_OFF();
+		TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
+	} else {
+		CURRENT_FILTER_OFF_M2();
+		TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
+	}
+#else
+	CURRENT_FILTER_OFF();
+	TIMER_UPDATE_DUTY_M1(pwm[0], pwm[1], pwm[2]);
+#ifdef HW_HAS_DUAL_PARALLEL
+	TIMER_UPDATE_DUTY_M2(pwm[0], pwm[1], pwm[2]);
+#endif
+#endif
+#endif
 	motor->m_cc_was_hfi = true;
 	if (motor->m_pwm_mode != FOC_PWM_ENABLED && !virtual_motor_is_connected()) {
 		start_pwm_hw(motor);
@@ -5533,6 +5588,7 @@ static __attribute__((noinline, cold)) void control_current_clear_hfi(motor_all_
 	motor->m_hfi.double_integrator = 0.0f;
 }
 
+#if defined(USE_STDPERIPH_DRIVER)
 FOC_AUX static __attribute__((noinline, cold)) void control_current_do_hfi_cold(
 		motor_all_state_t *motor, float dt, float voltage_normalize, float s, float c) {
 	if (motor->m_audio.mode != MC_AUDIO_OFF) {
@@ -5546,6 +5602,7 @@ FOC_AUX static __attribute__((noinline, cold)) void control_current_do_hfi_cold(
 	foc_svm_apply(motor->m_motor_state.mod_alpha_raw, motor->m_motor_state.mod_beta_raw, motor, TIM1);
 #endif
 }
+#endif
 
 FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	motor_state_t *state_m = &motor->m_motor_state;
@@ -5625,7 +5682,11 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	//    voltage_normalize = 1/(2/3*V_bus)
 	// This includes overmodulation and therefore cannot be made in any direction.
 	// Note that this scaling is different from max_v_mag, which is without over modulation.
+#ifdef USE_STDPERIPH_DRIVER
 	const float voltage_normalize = 1.5f * motor->m_vbus_inv;
+#else
+	const float voltage_normalize = 1.5f * foc_vbus_inv_update(motor, state_m->v_bus);
+#endif
 
 	if (!foc_1dof_update(motor, dt, v_lin)) {
 		if (UTILS_UNLIKELY(was_1dof)) {
@@ -5685,6 +5746,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 #endif
 	float mod_alpha_out = state_m->mod_alpha_raw;
 	float mod_beta_out = state_m->mod_beta_raw;
+#if defined(USE_STDPERIPH_DRIVER)
 	if (UTILS_LIKELY(
 #ifdef HFI_SAT_FOC
 			!sat->injecting &&
@@ -5705,6 +5767,9 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 		mod_alpha_out = clipped.a;
 		mod_beta_out = clipped.b;
 	}
+#else
+	foc_svm_limit(&mod_alpha_out, &mod_beta_out, conf_now->l_max_duty);
+#endif
 	update_valpha_vbeta(motor, mod_alpha_out, mod_beta_out, voltage_normalize, true);
 
 	FOC_PROFILE_LINE_FINE();
@@ -5718,6 +5783,7 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 	}
 #endif
 
+#if defined(USE_STDPERIPH_DRIVER)
 	if (UTILS_UNLIKELY(motor->m_audio.mode != MC_AUDIO_OFF || do_hfi)) {
 		if (UTILS_LIKELY(!do_hfi)) {
 			audio_inject(motor, dt, voltage_normalize, s, c);
@@ -5739,6 +5805,53 @@ FOC_ICODERAM static void control_current(motor_all_state_t *motor, float dt) {
 			control_current_clear_hfi(motor);
 		}
 	}
+#else
+	if (motor->m_audio.mode != MC_AUDIO_OFF) {
+		audio_inject(motor, dt, voltage_normalize, s, c);
+	}
+
+	FOC_PROFILE_LINE_FINE();
+
+	// HFI
+	if (do_hfi) {
+		hfi_inject(motor, dt, voltage_normalize);
+	} else {
+#ifdef HW_HAS_DUAL_MOTORS
+		if (motor == &m_motor_2) {
+			CURRENT_FILTER_ON_M2();
+		} else {
+			CURRENT_FILTER_ON();
+		}
+#else
+		CURRENT_FILTER_ON();
+#endif
+		if (UTILS_UNLIKELY(prev_hfi)) {
+			control_current_clear_hfi(motor);
+		}
+	}
+
+	FOC_PROFILE_LINE_FINE();
+
+	// Set output (HW Dependent)
+	uint32_t duty1, duty2, duty3;
+
+	// Calculate the duty cycles for all the phases. This also injects a zero modulation signal to
+	// be able to fully utilize the bus voltage. See https://microchipdeveloper.com/mct5001:start
+	foc_svm_ram(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, &duty1, &duty2, &duty3);
+
+	FOC_PROFILE_LINE_FINE();
+
+	if (motor == &m_motor_1) {
+		TIMER_UPDATE_DUTY_M1(duty1, duty2, duty3);
+#ifdef HW_HAS_DUAL_PARALLEL
+		TIMER_UPDATE_DUTY_M2(duty1, duty2, duty3);
+#endif
+	} else {
+#ifndef HW_HAS_DUAL_PARALLEL
+		TIMER_UPDATE_DUTY_M2(duty1, duty2, duty3);
+#endif
+	}
+#endif
 
 	FOC_PROFILE_LINE_FINE();
 
@@ -5972,7 +6085,11 @@ static __attribute__((noinline)) void update_valpha_vbeta_pf_slow(
 	UTILS_NAN_ZERO(v_mag_filt);
 	state_m->v_mag_filter = v_mag_filt;
 
+#ifdef USE_STDPERIPH_DRIVER
 	if (abs_speed < motor->p_pf_max_rad) {
+#else
+	if (RADPS2RPM_f(abs_speed) < conf_now->foc_phase_filter_max_erpm) {
+#endif
 		float mod_mag = 0.0f;
 
 		if (UTILS_LIKELY(mod_mag_sq > mod_min_sq)) {
@@ -6040,7 +6157,7 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 
 		const float abs_speed = fabsf(motor->m_speed_est_fast);
 		float filter_const = 1.0f;
-#ifdef HW_HAS_PHASE_FILTERS
+#if defined(USE_STDPERIPH_DRIVER) && defined(HW_HAS_PHASE_FILTERS)
 		if (abs_speed < fk->pf_10k_rad) {
 			// Same as utils_map(abs_rpm, 0.0, 10000.0, 0.01, 1.0) without the division
 			filter_const = fk->hall_p01 + abs_speed * fk->pf_slope;
@@ -6079,7 +6196,15 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 			// v_mag_filter is only read while phase filters are active. Keep a
 			// deceleration warm-up band above foc_phase_filter_max_erpm and skip
 			// the ADC reads + Clarke + VSQRT above that speed or when disabled.
+#ifdef USE_STDPERIPH_DRIVER
 			if (abs_speed < motor->p_pf_warmup_rad) {
+#else
+			const float pf_max = conf_now->foc_phase_filter_max_erpm;
+			const float abs_rpm = conf_now->foc_phase_filter_enable ? RADPS2RPM_f(abs_speed) : 0.0f;
+			if (conf_now->foc_phase_filter_enable && pf_max > 0.0f &&
+					abs_rpm < pf_max * 1.15f + 200.0f) {
+#endif
+#ifdef USE_STDPERIPH_DRIVER
 				int32_t v0, v1, v2;
 #ifdef HW_HAS_DUAL_MOTORS
 #ifdef HW_HAS_3_SHUNTS
@@ -6106,9 +6231,50 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 						(float)ADC_VOLTS_PH_FACTOR * (float)(V_REG / 4096.0);
 				const float v_alpha = (float)(2 * v0 - v1 - v2) * (ph_adc * (1.0f / 3.0f)) - motor->p_v_alpha_ofs;
 				const float v_beta  = (float)(v1 - v2) * (ph_adc * (float)ONE_BY_SQRT3) - motor->p_v_beta_ofs;
+#else
+				const float *ofs_volt = conf_now->foc_offsets_voltage;
+				float Va, Vb, Vc;
+#ifdef HW_HAS_DUAL_MOTORS
+#ifdef HW_HAS_3_SHUNTS
+				if (&m_motor_1 != motor) {
+					Va = ADC_V_L4_VOLTS - ofs_volt[0];
+					Vb = ADC_V_L5_VOLTS - ofs_volt[1];
+					Vc = ADC_V_L6_VOLTS - ofs_volt[2];
+				} else {
+					Va = ADC_V_L1_VOLTS - ofs_volt[0];
+					Vb = ADC_V_L2_VOLTS - ofs_volt[1];
+					Vc = ADC_V_L3_VOLTS - ofs_volt[2];
+				}
+#else
+				if (&m_motor_1 != motor) {
+					Va = ADC_V_L4_VOLTS - ofs_volt[0];
+					Vb = ADC_V_L6_VOLTS - ofs_volt[2];
+					Vc = ADC_V_L5_VOLTS - ofs_volt[1];
+				} else {
+					Va = ADC_V_L1_VOLTS - ofs_volt[0];
+					Vb = ADC_V_L3_VOLTS - ofs_volt[2];
+					Vc = ADC_V_L2_VOLTS - ofs_volt[1];
+				}
+#endif
+#else
+#ifdef HW_HAS_3_SHUNTS
+				Va = ADC_V_L1_VOLTS - ofs_volt[0];
+				Vb = ADC_V_L2_VOLTS - ofs_volt[1];
+				Vc = ADC_V_L3_VOLTS - ofs_volt[2];
+#else
+				Va = ADC_V_L1_VOLTS - ofs_volt[0];
+				Vb = ADC_V_L3_VOLTS - ofs_volt[2];
+				Vc = ADC_V_L2_VOLTS - ofs_volt[1];
+#endif
+#endif
+				const float ph_scale = ((float)(VIN_R1 + VIN_R2) / (float)VIN_R2) * (float)ADC_VOLTS_PH_FACTOR;
+				const float v_alpha = (ph_scale * (1.0f / 3.0f)) * (2.0f * Va - Vb - Vc);
+				const float v_beta = (ph_scale * (float)ONE_BY_SQRT3) * (Vb - Vc);
+#endif
 
 				const float v_mag_sq = SQ(v_alpha) + SQ(v_beta);
 				const float mod_mag_sq = SQ(mod_alpha) + SQ(mod_beta);
+#ifdef USE_STDPERIPH_DRIVER
 				if (UTILS_LIKELY(abs_speed < motor->p_pf_max_rad &&
 						mod_mag_sq > fk->pf_min_mod_sq && v_mag_sq > fk->pf_min_v_sq)) {
 					float v_scale;
@@ -6137,6 +6303,28 @@ static inline __attribute__((always_inline)) void update_valpha_vbeta(motor_all_
 					update_valpha_vbeta_pf_slow(motor, mod_alpha, mod_beta, v_alpha, v_beta,
 							v_mag_sq, mod_mag_sq, filter_const, abs_speed, v_23);
 				}
+#else
+				const float mod_min_sq = 0.04f * 0.04f;
+				if (UTILS_LIKELY(filter_const >= 1.0f && abs_rpm < pf_max &&
+						mod_mag_sq > mod_min_sq && v_mag_sq > 1e-12f)) {
+					const float p = foc_fast_rsqrt(&g_foc_k, v_mag_sq * mod_mag_sq);
+					const float v_scale = (1.1f * v_mag_sq) * p;
+					state_m->v_alpha = mod_alpha * v_scale;
+					state_m->v_beta = mod_beta * v_scale;
+					state_m->is_using_phase_filters = true;
+					if (UTILS_UNLIKELY(!conf_now->foc_phase_filter_disable_fault)) {
+						const float diff_s = v_23 - v_scale;
+						const float tol = conf_now->l_max_vin * 0.05f;
+						if (UTILS_UNLIKELY(mod_mag_sq * (diff_s * diff_s) > tol * tol)) {
+							const float mod_mag = sqrtf(mod_mag_sq);
+							control_current_pf_fault(motor, mod_mag * v_23, mod_mag * v_scale);
+						}
+					}
+				} else {
+					update_valpha_vbeta_pf_slow(motor, mod_alpha, mod_beta, v_alpha, v_beta,
+							v_mag_sq, mod_mag_sq, filter_const, abs_speed, v_23);
+				}
+#endif
 			} else {
 				state_m->v_alpha = mod_alpha * v_23;
 				state_m->v_beta = mod_beta * v_23;
@@ -6539,8 +6727,13 @@ static float control_loop_off(motor_all_state_t *motor_now, float dt, bool is_se
 	return phase_wrapped;
 }
 
+#ifdef USE_STDPERIPH_DRIVER
 FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 		motor_all_state_t *motor, float dt, float voltage_normalize, float s, float c, bool apply_svm) {
+#else
+FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
+		motor_all_state_t *motor, float dt, float voltage_normalize, float s, float c) {
+#endif
 	mc_audio_state *audio = &motor->m_audio;
 	motor_state_t *state_m = &motor->m_motor_state;
 	if (audio->mode == MC_AUDIO_TABLE) {
@@ -6553,7 +6746,9 @@ FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 		}
 		audio_update_fast_mode(audio);
 		if (audio->fast_mode == 3u
+#ifdef USE_STDPERIPH_DRIVER
 				&& apply_svm
+#endif
 		) {
 			audio_inject(motor, dt, voltage_normalize, s, c);
 			return;
@@ -6589,6 +6784,7 @@ FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 		}
 		state_m->mod_alpha_raw = ma;
 		state_m->mod_beta_raw  = mb;
+#ifdef USE_STDPERIPH_DRIVER
 		if (apply_svm) {
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_DUAL_PARALLEL)
 			foc_svm_apply(ma, mb, motor, motor == &m_motor_1 ? TIM1 : TIM8);
@@ -6596,9 +6792,11 @@ FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 			foc_svm_apply(ma, mb, motor, TIM1);
 #endif
 		}
+#endif
 		return;
 	}
 	if (audio->mode != MC_AUDIO_SAMPLED) {
+#ifdef USE_STDPERIPH_DRIVER
 		if (apply_svm) {
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_DUAL_PARALLEL)
 			foc_svm_apply(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, motor == &m_motor_1 ? TIM1 : TIM8);
@@ -6606,12 +6804,14 @@ FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 			foc_svm_apply(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, TIM1);
 #endif
 		}
+#endif
 		return;
 	}
 	const int idx = audio->sample_table_now;
 	const int8_t *table = audio->sample_table[idx];
 
 	if (!table || !audio->sample_table_filled[idx]) {
+#ifdef USE_STDPERIPH_DRIVER
 		if (apply_svm) {
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_DUAL_PARALLEL)
 			foc_svm_apply(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, motor == &m_motor_1 ? TIM1 : TIM8);
@@ -6619,6 +6819,7 @@ FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 			foc_svm_apply(state_m->mod_alpha_raw, state_m->mod_beta_raw, motor, TIM1);
 #endif
 		}
+#endif
 		return;
 	}
 
@@ -6644,6 +6845,7 @@ FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 	}
 	state_m->mod_alpha_raw = ma;
 	state_m->mod_beta_raw  = mb;
+#ifdef USE_STDPERIPH_DRIVER
 	if (apply_svm) {
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_DUAL_PARALLEL)
 		foc_svm_apply(ma, mb, motor, motor == &m_motor_1 ? TIM1 : TIM8);
@@ -6651,13 +6853,18 @@ FOC_AUX static __attribute__((noinline)) void audio_inject_cold(
 		foc_svm_apply(ma, mb, motor, TIM1);
 #endif
 	}
+#endif
 }
 
 static void audio_inject(motor_all_state_t *motor, float dt, float voltage_normalize, float s, float c) {
 	mc_audio_state *audio = &motor->m_audio;
 
 	if (UTILS_UNLIKELY(audio->fast_mode != 3u || dt != audio->last_dt)) {
+#ifdef USE_STDPERIPH_DRIVER
 		audio_inject_cold(motor, dt, voltage_normalize, s, c, true);
+#else
+		audio_inject_cold(motor, dt, voltage_normalize, s, c);
+#endif
 		return;
 	}
 
@@ -6694,10 +6901,12 @@ static void audio_inject(motor_all_state_t *motor, float dt, float voltage_norma
 	}
 	state_m->mod_alpha_raw = ma;
 	state_m->mod_beta_raw  = mb;
+#ifdef USE_STDPERIPH_DRIVER
 #if defined(HW_HAS_DUAL_MOTORS) && !defined(HW_HAS_DUAL_PARALLEL)
 	foc_svm_apply(ma, mb, motor, motor == &m_motor_1 ? TIM1 : TIM8);
 #else
 	foc_svm_apply(ma, mb, motor, TIM1);
+#endif
 #endif
 }
 

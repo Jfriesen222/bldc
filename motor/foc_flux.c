@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Flux observer for a salient machine with magnetic saturation.
+#ifdef USE_STDPERIPH_DRIVER
 #include "conf_general.h"
 #include "utils_sys.h"
+#endif
 #include "foc_math.h"
 #include <math.h>
 #include "hfi_math.h"
@@ -52,7 +54,9 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model,
 	// inductance.
 	model->ipm = model->leak < .5f * model->ld &&
 			model->knee * model->coupling * model->iron0 > model->cross_lq * model->cross_lq;
+#ifdef USE_STDPERIPH_DRIVER
 	utils_sys_lock_cnt();
+#endif
 	live->ld = model->ld;
 	live->lq = model->lq;
 	live->leak = model->leak;
@@ -84,7 +88,9 @@ HFI_COLD_OS static void publish(foc_flux_state_t *live, foc_flux_state_t *model,
 	live->half_dt = model->half_dt;
 	live->ipm = model->ipm;
 	live->lq_set = model->lq_set;
+#ifdef USE_STDPERIPH_DRIVER
 	utils_sys_unlock_cnt();
+#endif
 }
 
 HFI_COLD_OS void foc_flux_configure(motor_all_state_t *motor) {
@@ -363,7 +369,11 @@ static inline __attribute__((always_inline)) void foc_flux_step(motor_all_state_
 
 	// Stage 2 (stationary frame): voltage, dead-time, and resistance integration.
 	float v_bus = st->v_bus;
+#ifdef USE_STDPERIPH_DRIVER
 	float vbus_inv = motor->m_vbus_inv;
+#else
+	float vbus_inv = foc_vbus_inv_update(motor, v_bus);
+#endif
 	float inv = f->ld_inv_dead_dt * vbus_inv;
 	float ia_inv = i_alpha * inv;
 	float ib_inv = i_beta * inv;

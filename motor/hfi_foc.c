@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#ifdef USE_STDPERIPH_DRIVER
 #include "conf_general.h"
+#endif
 #include "hfi_foc.h"
 #include "ema.h"
 #include "hfi_math.h"
@@ -488,7 +490,11 @@ static inline __attribute__((always_inline)) void limits_apply_ceiling(hfi_foc_t
 	const mc_configuration *conf = m->m_conf;
 	float ceiling = min_f(.95f, conf->l_max_duty);
 	h->ceiling_s3 = ceiling * fk->sqrt3_by_2;
+#ifdef USE_STDPERIPH_DRIVER
 	float limit = ceiling - min_f(volts * fk->sqrt3 * m->m_vbus_inv, .5f * ceiling);
+#else
+	float limit = ceiling - min_f(volts * ((float)SQRT3_BY_2 * 2.f) / st->v_bus, .5f * ceiling);
+#endif
 	if (UTILS_UNLIKELY(m->p_overmod_radius > 1.f)) {
 		// control_current multiplies max_duty by this factor.
 		limit *= m->p_overmod_radius_inv;
@@ -600,11 +606,13 @@ static inline __attribute__((always_inline)) bool voltage_v0_core(hfi_foc_t *h, 
 			st->phase_cos, st->phase_sin);
 }
 
+#ifdef USE_STDPERIPH_DRIVER
 HFI_ICODE bool hfi_foc_voltage_v0_mod(hfi_foc_t *h, motor_all_state_t *m, float norm, hfi_vec_t *mod) {
 	return voltage_v0_core(h, m, norm, mod);
 }
+#endif
 
-#ifdef HW_HAS_DUAL_PARALLEL
+#if !defined(USE_STDPERIPH_DRIVER) || defined(HW_HAS_DUAL_PARALLEL)
 // norm is 1.5 over the bus voltage, which the current controller has.
 HFI_ICODE_SINGLE bool hfi_foc_voltage_v0(hfi_foc_t *h, motor_all_state_t *m, float norm, uint32_t duty[3]) {
 	hfi_vec_t mod;
