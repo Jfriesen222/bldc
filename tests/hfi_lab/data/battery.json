@@ -1,0 +1,22 @@
+{
+  "hw": "60_MK3",
+  "firmware": "8.0",
+  "motor": "6374, connected, undriven",
+  "supply": "battery",
+  "bus_v": 24.5,
+  "temp_c": 24.2,
+  "duty": 0,
+  "erpm": 0,
+  "fault": 0,
+  "foc_f_zv": 30000,
+  "foc_control_sample_mode": 0,
+  "foc_current_sample_mode": 0,
+  "offsets": [
+    2050.81591796875,
+    2051.7080078125,
+    2052.169921875
+  ],
+  "block_size": 1000,
+  "blocks": 24,
+  "sample_hz": 15000
+}

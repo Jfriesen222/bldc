@@ -1,0 +1,18 @@
+{
+  "start_ms": 6.5,
+  "start_error": -1.1764508146203525,
+  "rms_deg": 2.310722255990961,
+  "max_deg": 3.598265137144381,
+  "peak_A": 51.30604015084857,
+  "c_error_A": 0.156297001977716,
+  "max_c_error_A": 0.5384954092235518,
+  "torque_error_Nm": 0.01843091807207232,
+  "steps": 5715,
+  "positive_iq": 43.286828888469024,
+  "positive_rms": 3.243707525675469,
+  "negative_iq": -30.451114306986675,
+  "negative_rms": 0.6548281933525423,
+  "torque_sign": "Mechanical mesh rotates by -electrical angle/7. Report motor torque in drive coordinates.",
+  "positive_torque": 1.9526483646245072,
+  "positive_shadow_torque": 1.9401672061750006
+}
